@@ -300,7 +300,7 @@ export class AgyConnector implements Connector {
       if (data.step_update?.step_type !== 'tool') return null;
       const step = data.step_update;
       const conversationId = typeof step.conversation_id === 'string' ? step.conversation_id : typeof data.conversation_id === 'string' ? data.conversation_id : '';
-      return { toolStep: { conversationId, stepIdx: typeof step.step_index === 'number' ? step.step_index : -1 } };
+      return { toolStep: { conversationId, stepIdx: typeof step.step_index === 'number' ? step.step_index : -1, state: typeof step.state === 'string' ? step.state : undefined } };
     }
     if (data.event !== 'result' || !data.result) return null;
     const result = data.result;

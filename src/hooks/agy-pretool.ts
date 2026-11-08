@@ -82,7 +82,7 @@ export async function main(input?: string) {
     let key = ':';
     try {
       const payload = JSON.parse(raw) as { conversationId?: unknown; stepIdx?: unknown };
-      key = `${typeof payload.conversationId === 'string' ? payload.conversationId : ''}:${typeof payload.stepIdx === 'number' ? payload.stepIdx : ''}`;
+      key = `${typeof payload.conversationId === 'string' ? payload.conversationId : ''}:${typeof payload.stepIdx === 'number' ? payload.stepIdx : -1}`;
     } catch { /* malformed input is denied below; the step key stays blank */ }
     appendFileSync(marker, `${key}\n`);
     // The child can call a hook before asynchronous process identity capture marks it running.

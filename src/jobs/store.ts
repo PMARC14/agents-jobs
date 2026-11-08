@@ -151,19 +151,28 @@ export class JobStore {
       .sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  /** One unreadable job must never fail a listing: another server may prune it mid-scan. */
+  /**
+   * A job another server pruned mid-scan is simply gone, and a corrupt record cannot be repaired by
+   * waiting. A locked record may be a running job, so it is retried past atomicWrite's 2 s window and
+   * then fails the scan: scheduling from a partial list could double-start a job or reuse its slot.
+   */
   private readForList(id: string): JobMeta | undefined {
-    for (let attempt = 0; attempt < 5; attempt++) {
+    const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    for (let attempt = 0; ; attempt++) {
       try {
         return this.get(id);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code ?? '';
-        // Windows reports these briefly while meta.json is atomically replaced.
-        if (!['EBUSY', 'EPERM', 'EACCES'].includes(code)) return undefined;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        if (error instanceof SyntaxError) return undefined; // Writes are atomic: this will not resolve itself.
+        const locked = ['EBUSY', 'EPERM', 'EACCES'].includes(code);
+        if (!locked && !existsSync(this.dir(id))) return undefined;
+        if (attempt >= 25) {
+          if (locked) throw error;
+          return undefined;
+        }
+        pause();
       }
     }
-    return undefined;
   }
 
   save(meta: JobMeta, owner: Owner): void {
