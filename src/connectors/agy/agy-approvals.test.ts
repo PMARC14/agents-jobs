@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, symlinkSync, unlinkSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import spawn from 'cross-spawn';
@@ -46,7 +46,7 @@ function setup() {
         PreToolUse: [
           {
             matcher: '*',
-            hooks: [{ type: 'command', command: agyHookCommand(), timeout: AGY_HOOK_TIMEOUT_SEC }],
+            hooks: [{ type: 'command', command: agyHookCommand(hooksConfigPath), timeout: AGY_HOOK_TIMEOUT_SEC }],
           },
         ],
       },
@@ -124,12 +124,13 @@ test('hook installer preserves named hooks, backs up, is idempotent and uninstal
     assert.deepEqual(JSON.parse(installed).other, JSON.parse(original).other);
     assert.equal(
       JSON.parse(installed)['agent-jobs-approvals'].PreToolUse[0].hooks[0].command,
-      agyHookCommand()
+      agyHookCommand(config)
     );
     const noJobEnv = { ...process.env };
     delete noJobEnv.AGENT_JOB_ID;
     delete noJobEnv.AGENT_JOBS_HOME;
-    const invoked = spawn.sync(agyHookCommand(), [], {
+    const invoked = spawn.sync(agyHookCommand(config), [], {
+      cwd: dirname(config),
       shell: true,
       env: noJobEnv,
       input: hookInput,
@@ -137,7 +138,7 @@ test('hook installer preserves named hooks, backs up, is idempotent and uninstal
       windowsHide: true,
     });
     assert.equal(invoked.status, 0, invoked.stderr);
-    assert.equal(invoked.stdout, '{}\n');
+    assert.equal(invoked.stdout, '');
     assert.equal(existsSync(process.env.AGY_HOOKS_SHIM_PATH!), true);
     assert.equal(readdirSync(f.home).filter(name => name.includes('.backup-')).length, 1);
     assert.equal(run().status, 0);
@@ -174,7 +175,7 @@ test('on-request requires an enabled, current hook with enough timeout; never re
     }
     const { jobId } = await f.manager.start({ ...launch, approvals: 'never' });
     await until(() => f.manager.store.get(jobId).state === 'completed');
-    assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), {});
+    assert.equal((await f.manager.result(jobId)).final, '');
   } finally {
     await f.cleanup();
   }
@@ -202,7 +203,7 @@ test('hook returns an immediate no-op without either job environment variable an
         timeout: 5000,
       });
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout, '{}\n');
+      assert.equal(result.stdout, '');
       assert.equal(
         readdirSync(store.dir('test-job')).some(name => /approval|lock/.test(name)),
         false
@@ -545,7 +546,7 @@ test('hook no-op paths drain a large stdin payload instead of exiting early', as
     const never = runHook(env, big);
     for (const run of [await noEnv.done, await never.done]) {
       assert.equal(run.code, 0);
-      assert.equal(run.output, '{}\n');
+      assert.equal(run.output, '');
       assert.equal(run.writeError, undefined);
     }
   } finally {
@@ -575,7 +576,7 @@ test('hook retries an unreadable meta.json, and denies only a job already confir
     assert.equal(JSON.parse((await runHook(env, input).done).output).decision, 'deny');
     // Persistent, never confirmed: no-op.
     unlinkSync(marker);
-    assert.equal((await runHook(env, input).done).output, '{}\n');
+    assert.equal((await runHook(env, input).done).output, '');
   } finally {
     f.cleanup();
   }

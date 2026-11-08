@@ -43,7 +43,10 @@ async function readMeta(path: string): Promise<{ job?: Meta; error?: unknown }> 
  * here. Every path reads stdin to EOF first, so the writer never sees EPIPE.
  */
 export async function main(input?: string) {
-  const print = (value: object) => process.stdout.write(JSON.stringify(value) + '\n');
+  // agy reads empty output as "no opinion" but an empty object as a deny.
+  const print = (value: object) => {
+    if (Object.keys(value).length) process.stdout.write(JSON.stringify(value) + '\n');
+  };
   const raw = input ?? (await readStdin());
   const { AGENT_JOB_ID: id, AGENT_JOBS_HOME: home } = process.env;
   // Machine-wide fast path: no mailbox locks, process probes or server imports.
