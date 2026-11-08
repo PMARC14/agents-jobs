@@ -458,7 +458,7 @@ test('on-request session permissions allow commands and edits so hook deny remai
 
 // A fake agy that starts tool steps, each optionally followed (after hookDelayMs) by one real hook call
 // carrying that step's conversation ID and index, then ends the job after endMs.
-interface FakeStep { idx: number; hookDelayMs?: number; hookStepIdx?: number }
+interface FakeStep { idx: number; hookDelayMs?: number; hookStepIdx?: number; finalState?: string }
 function toolFake(script: string, steps: FakeStep[], endMs = 3500) {
   writeFileSync(
     script,
@@ -471,8 +471,11 @@ function toolFake(script: string, steps: FakeStep[], endMs = 3500) {
       started = true;
       for (const step of steps) {
         console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'conv-1', step_index: step.idx, state: 'ACTIVE', step_type: 'tool', tool_name: 'view_file', tool_info: { name: 'view_file', parameters: {} } } }));
-        if (step.hookDelayMs !== undefined) setTimeout(() => {
+        const done = () => console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'conv-1', step_index: step.idx, state: step.finalState ?? 'DONE', step_type: 'tool', tool_name: 'view_file' } }));
+        if (step.hookDelayMs === undefined) setTimeout(done, 300);
+        else setTimeout(() => {
           const hook = spawn(process.execPath, [process.argv[2], 'hook', 'agy-pretool'], { windowsHide: true });
+          hook.on('exit', done);
           hook.stdin.end(JSON.stringify({ conversationId: 'conv-1', stepIdx: step.hookStepIdx ?? step.idx, toolCall: { name: 'view_file', args: { AbsolutePath: process.argv[2] } } }));
         }, step.hookDelayMs);
       }
@@ -514,6 +517,17 @@ test('on-request agy job passes when every tool step is acknowledged, whenever i
   assert.equal(job.state, 'completed');
   assert.equal(job.reason, undefined);
   assert.deepEqual([...lines].sort(), ['conv-1:2', 'conv-1:4']);
+});
+
+test('a slow hook does not kill a healthy step: only a finished unacknowledged step is proof', async () => {
+  const { job, lines } = await runToolFake([{ idx: 2, hookDelayMs: 3000 }], 5000);
+  assert.equal(job.state, 'completed');
+  assert.deepEqual(lines, ['conv-1:2']);
+});
+
+test('a step cancelled before its hook runs does not fail the job', async () => {
+  const { job } = await runToolFake([{ idx: 2, finalState: 'CANCELLED' }]);
+  assert.equal(job.state, 'completed');
 });
 
 test('a first acknowledged step does not excuse a later unacknowledged step', async () => {

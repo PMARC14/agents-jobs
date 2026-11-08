@@ -104,7 +104,7 @@ export interface JobEvent {
   error?: string;
   usageLimit?: { resetAt?: number; model?: string };
   /** A tool step began; the manager checks that the approval hook acknowledged this exact step. */
-  toolStep?: { conversationId: string; stepIdx: number };
+  toolStep?: { conversationId: string; stepIdx: number; state?: string };
 }
 
 export interface Connector {

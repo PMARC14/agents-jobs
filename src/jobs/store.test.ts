@@ -176,6 +176,10 @@ test('list survives a job that disappears, is briefly locked, or is corrupt mid-
       if (id === 'busy' && busy++ === 0) throw Object.assign(new Error('busy'), { code: 'EPERM' });
       return get(id);
     };
+    // A record that stays locked may be a running job, so the scan fails instead of hiding it.
+    const locked = new JobStore(f.home);
+    locked.get = () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); };
+    assert.throws(() => locked.list(), /locked/);
     assert.deepEqual(store.list().map(job => job.id).sort(), ['busy', 'fine']);
   } finally {
     f.cleanup();
