@@ -549,14 +549,23 @@ export class JobManager {
     return { delivered };
   }
 
-  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }): Promise<{ responded: boolean; qid?: string }> {
+  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }): Promise<{ responded: boolean; qid?: string; expired?: boolean }> {
     await this.initialize();
     const job = this.store.get(jobId);
+    // The worker's own timeout may have expired the question, or the job may have stopped. Report it
+    // instead of failing, so the caller still tracks the job to its next event.
+    const expired = { responded: false, expired: true };
     if (typeof decision === 'object') {
       const active = this.active.get(jobId);
-      if (job.state !== 'running' || active?.cancelled) throw new Error('No pending question for this running job');
+      if (active?.cancelled) throw new Error('No pending question for this running job');
+      if (!job.awaitingInput) return expired;
       const qid = job.awaitingInput?.qid;
       try { answerBridge(this.store, job, decision.answer, decision.qid); }
+      catch (error) {
+        // The owner's job whose question the worker's own timeout removed: report it, keep the wake.
+        if (active && String((error as Error)?.message) === 'Question expired; no answer delivered') return expired;
+        throw error;
+      }
       finally {
         // Only the owning server writes job metadata. A foreign responder publishes just the answer
         // file; the owner's sampler clears awaitingInput when it sees the answer (or expiry).
@@ -571,6 +580,7 @@ export class JobManager {
       return { responded: true, qid };
     }
     if (!this.owns(job)) throw new Error('Only the owning server can respond to this job');
+    if (!job.pendingApproval && !job.awaitingInput) return expired;
     if (!['accept', 'acceptForSession', 'decline', 'cancel'].includes(decision)) throw new Error('Invalid approval decision');
     const active = this.active.get(jobId);
     // A pending Codex elicitation is a question, not an approval; decline and cancel answer it.
@@ -778,19 +788,21 @@ export class JobManager {
     // On-request agy jobs hold broad session permissions and rely on the PreToolUse hook as the gate.
     // The hook leaves a marker in the job folder; a tool step without one means the hook is not running.
     const hookMarker = join(this.store.dir(job.id), HOOK_MARKER);
-    let hookConfirmed = false;
     let hookInactive = false;
-    let hookWatch: NodeJS.Timeout | undefined;
-    const watchHook = () => {
-      if (hookConfirmed || hookWatch || hookInactive) return;
-      if (existsSync(hookMarker)) { hookConfirmed = true; return; }
-      hookWatch = setTimeout(() => {
-        hookWatch = undefined;
-        if (workerDone) return;
-        if (existsSync(hookMarker)) { hookConfirmed = true; return; }
+    // Each tool step must be acknowledged by its own `<conversationId>:<stepIdx>` line in hook-seen.
+    const pendingSteps = new Map<string, NodeJS.Timeout>();
+    const acknowledged = (key: string) => {
+      try { return readFileSync(hookMarker, 'utf8').split(/\r?\n/).includes(key); }
+      catch { return false; }
+    };
+    const watchHook = (key: string) => {
+      if (hookInactive || pendingSteps.has(key) || acknowledged(key)) return;
+      pendingSteps.set(key, setTimeout(() => {
+        if (workerDone || hookInactive) return;
+        if (acknowledged(key)) { pendingSteps.delete(key); return; }
         hookInactive = true;
         void workerProcess?.stop();
-      }, HOOK_GRACE_MS);
+      }, HOOK_GRACE_MS));
     };
     let workerProcess: RunningProcess | undefined;
     try {
@@ -817,7 +829,7 @@ export class JobManager {
       const receive = (parsed: JobEvent | null) => {
         if (!parsed) return;
         if (parsed.toolStep) {
-          if (job.connector === 'agy' && job.approvals === 'on-request') watchHook();
+          if (job.connector === 'agy' && job.approvals === 'on-request') watchHook(`${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`);
           return;
         }
         if (parsed.reasoning) {
@@ -887,7 +899,12 @@ export class JobManager {
       const finished = process.done
         .then(async outcome => {
           workerDone = true;
-          clearTimeout(hookWatch);
+          // A step still unacknowledged when the job ends inside its grace period also fails closed.
+          for (const [key, timer] of pendingSteps) {
+            clearTimeout(timer);
+            if (!acknowledged(key)) hookInactive = true;
+          }
+          pendingSteps.clear();
           job.pendingApproval = undefined;
           job.awaitingInput = undefined;
           killFailed = outcome.killFailed ?? false;

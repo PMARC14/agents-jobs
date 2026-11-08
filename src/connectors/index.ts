@@ -10,7 +10,7 @@ export interface ConnectorEntry {
   prefix: string;
   connector: Connector;
   unsupported: Record<string, readonly unknown[]>;
-  usage(args: { refresh: boolean; tallies: boolean }): Promise<unknown>;
+  usage(args: { refresh: boolean; tallies: boolean; automatic?: boolean }): Promise<unknown>;
 }
 const codex = new CodexConnector();
 const agy = new AgyConnector();
@@ -22,7 +22,7 @@ export const connectors: ConnectorEntry[] = [
     connector: agy,
     unsupported: agy.unsupportedOptions,
     async usage(args) {
-      const quota = await fetchAgyQuota({ refresh: args.refresh, explicit: true });
+      const quota = await fetchAgyQuota({ refresh: args.refresh, explicit: !args.automatic, automatic: args.automatic });
       return args.tallies ? { ...quota, tallies: computeAgyUsage() } : quota;
     },
   },

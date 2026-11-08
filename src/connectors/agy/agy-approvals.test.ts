@@ -456,62 +456,85 @@ test('on-request session permissions allow commands and edits so hook deny remai
   }
 });
 
-// A fake agy that starts a tool step, then (optionally, after hookDelayMs) runs the real hook once.
-function toolFake(script: string, hookDelayMs?: number) {
+// A fake agy that starts tool steps, each optionally followed (after hookDelayMs) by one real hook call
+// carrying that step's conversation ID and index, then ends the job after endMs.
+interface FakeStep { idx: number; hookDelayMs?: number; hookStepIdx?: number }
+function toolFake(script: string, steps: FakeStep[], endMs = 3500) {
   writeFileSync(
     script,
     String.raw`
     const { spawn } = require('node:child_process');
-    const delay = ${hookDelayMs ?? -1};
+    const steps = ${JSON.stringify(steps)};
     let started = false;
     require('node:readline').createInterface({ input: process.stdin }).on('line', () => {
       if (started) return;
       started = true;
-      console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'view_file', tool_info: { name: 'view_file', parameters: {} } } }));
-      if (delay >= 0) setTimeout(() => {
-        const hook = spawn(process.execPath, [process.argv[2], 'hook', 'agy-pretool'], { windowsHide: true });
-        hook.stdin.end(JSON.stringify({ toolCall: { name: 'view_file', args: { AbsolutePath: process.argv[2] } } }));
-      }, delay);
-      setTimeout(() => console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } })), 3500);
+      for (const step of steps) {
+        console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'conv-1', step_index: step.idx, state: 'ACTIVE', step_type: 'tool', tool_name: 'view_file', tool_info: { name: 'view_file', parameters: {} } } }));
+        if (step.hookDelayMs !== undefined) setTimeout(() => {
+          const hook = spawn(process.execPath, [process.argv[2], 'hook', 'agy-pretool'], { windowsHide: true });
+          hook.stdin.end(JSON.stringify({ conversationId: 'conv-1', stepIdx: step.hookStepIdx ?? step.idx, toolCall: { name: 'view_file', args: { AbsolutePath: process.argv[2] } } }));
+        }, step.hookDelayMs);
+      }
+      setTimeout(() => console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } })), ${endMs});
     });
   `
   );
 }
 
-test('on-request agy job fails closed when no tool step is preceded by a hook call', async () => {
+async function runToolFake(steps: FakeStep[], endMs?: number) {
   const f = setup();
   try {
-    toolFake(f.script);
+    toolFake(f.script, steps, endMs);
     const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, approvals: 'on-request' });
-    await until(() => f.manager.store.get(jobId).state === 'failed', 'fail closed', 15000);
-    const job = f.manager.store.get(jobId);
-    assert.equal(job.reason, 'approval_hook_inactive');
-    assert.equal(job.failureReason, 'approval_hook_inactive');
-    assert.match(job.error!, /scripts\/install-agy-hooks\.sh/);
-    assert.equal(existsSync(join(f.manager.store.dir(jobId), 'hook-seen')), false);
+    await until(() => ['failed', 'completed'].includes(f.manager.store.get(jobId).state), 'job ends', 20000);
+    const marker = join(f.manager.store.dir(jobId), 'hook-seen');
+    const lines = existsSync(marker) ? readFileSync(marker, 'utf8').split('\n').filter(Boolean) : [];
+    return { job: f.manager.store.get(jobId), lines };
   } finally {
     await f.cleanup();
   }
+}
+
+function assertFailsClosed(job: { state: string; reason?: string; failureReason?: string; error?: string }) {
+  assert.equal(job.state, 'failed');
+  assert.equal(job.reason, 'approval_hook_inactive');
+  assert.equal(job.failureReason, 'approval_hook_inactive');
+  assert.match(job.error!, /scripts\/install-agy-hooks\.sh/);
+}
+
+test('on-request agy job fails closed when a tool step has no hook call', async () => {
+  const { job, lines } = await runToolFake([{ idx: 2 }]);
+  assertFailsClosed(job);
+  assert.deepEqual(lines, []);
 });
 
-for (const delay of [0, 1000])
-  test(`on-request agy job passes when the hook marker appears (hook ${delay} ms after the tool step)`, async () => {
-    const f = setup();
-    try {
-      toolFake(f.script, delay);
-      const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, approvals: 'on-request' });
-      await until(() => f.manager.store.get(jobId).state === 'completed', 'completed', 15000);
-      assert.equal(f.manager.store.get(jobId).reason, undefined);
-      assert.equal(existsSync(join(f.manager.store.dir(jobId), 'hook-seen')), true);
-    } finally {
-      await f.cleanup();
-    }
-  });
+test('on-request agy job passes when every tool step is acknowledged, whenever its hook call lands', async () => {
+  const { job, lines } = await runToolFake([{ idx: 2, hookDelayMs: 0 }, { idx: 4, hookDelayMs: 1000 }]);
+  assert.equal(job.state, 'completed');
+  assert.equal(job.reason, undefined);
+  assert.deepEqual([...lines].sort(), ['conv-1:2', 'conv-1:4']);
+});
+
+test('a first acknowledged step does not excuse a later unacknowledged step', async () => {
+  const { job } = await runToolFake([{ idx: 2, hookDelayMs: 0 }, { idx: 4 }]);
+  assertFailsClosed(job);
+});
+
+test('a hook call for another step index does not acknowledge a step', async () => {
+  const { job } = await runToolFake([{ idx: 4, hookDelayMs: 0, hookStepIdx: 2 }]);
+  assertFailsClosed(job);
+});
+
+test('an unacknowledged final step that ends the job inside the grace period fails closed', async () => {
+  const { job } = await runToolFake([{ idx: 2, hookDelayMs: 0 }, { idx: 4 }], 600);
+  assertFailsClosed(job);
+});
 
 test('jobs with approvals never are not subject to the hook check', async () => {
   const f = setup();
   try {
-    toolFake(f.script);
+    toolFake(f.script, [{ idx: 2 }]);
     const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, approvals: 'never' });
     await until(() => f.manager.store.get(jobId).state === 'completed', 'completed', 15000);
   } finally {
