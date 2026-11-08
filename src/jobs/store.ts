@@ -67,6 +67,16 @@ export function atomicWrite(path: string, data: string | Buffer): void {
   }
 }
 
+/** Immutable record written after a job's outputs; the authority on how it ended. */
+export interface ExitSentinel {
+  outcome: 'exit' | 'cancel' | 'timeout' | 'error';
+  code: number | null;
+  signal: string | null;
+  finishedAt: number;
+  state: 'completed' | 'failed' | 'killed';
+  reason?: string;
+}
+
 export function failureReason(job: JobMeta): FailureReason | undefined {
   if (job.state === 'queued' || job.state === 'running') return undefined;
   if (job.verify && !job.verify.passed && job.state === 'completed') return 'verify_failed';
@@ -94,6 +104,20 @@ export class JobStore {
 
   path(id: string, name: JobFile): string {
     return join(this.dir(id), files[name]);
+  }
+
+  /** Writes exit.json once, atomically; an existing sentinel is never rewritten. */
+  writeExit(id: string, sentinel: ExitSentinel): void {
+    const path = join(this.dir(id), 'exit.json');
+    if (existsSync(path)) return;
+    atomicWrite(path, JSON.stringify(sentinel));
+  }
+
+  readExit(id: string): ExitSentinel | undefined {
+    try {
+      const value = JSON.parse(readFileSync(join(this.dir(id), 'exit.json'), 'utf8'));
+      return ['completed', 'failed', 'killed'].includes(value?.state) && Number.isFinite(value.finishedAt) ? value : undefined;
+    } catch { return undefined; }
   }
 
   create(meta: JobMeta, prompt: string): void {
