@@ -37,6 +37,8 @@ import { createWorktree, collectWorktree, mainCheckoutState, diffMainCheckout, t
 import { WakeHold } from './wakehold.js';
 import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
+import { advisory, finishUsage, stampUsage } from './scheduling.js';
+import { changedFiles, claudeToWorkerHandoff, failoverHandoff, workerToClaudeHandoff, type JobHandoffInput } from './handoff.js';
 
 export interface StartOptions {
   prompt?: string;
@@ -58,6 +60,12 @@ export interface StartOptions {
   verifyTimeoutMin?: number;
   idempotencyKey?: string;
   priority?: 'normal' | 'optional';
+  /** Advisory scheduling label; recorded with the job and used to learn estimated cost. */
+  category?: string;
+  /** Hand-off from Claude Code: summary text and an optional read-only transcript path. */
+  handoff?: { summary: string; transcriptPath?: string };
+  /** Continue a stopped job: a different connector gets a hand-off summary, the same one its native session. */
+  handoffFrom?: string;
 }
 
 const sleep = (ms: number) => new Promise(resolveResult => setTimeout(resolveResult, ms));
@@ -313,7 +321,20 @@ export class JobManager {
       throw new Error(`${connector} is disabled in agent-jobs config`);
     if ((options.prompt === undefined) === (options.promptFile === undefined))
       throw new Error('Provide exactly one of prompt or promptFile');
-    const prompt = options.prompt ?? readFileSync(options.promptFile!, 'utf8');
+    let prompt = options.prompt ?? readFileSync(options.promptFile!, 'utf8');
+    let handoffFrom: string | undefined;
+    let resumeSession = options.resumeSession;
+    if (options.handoff && options.handoffFrom) throw new Error('Provide handoff or handoffFrom, not both');
+    if (options.handoff) {
+      prompt = claudeToWorkerHandoff(options.handoff) + prompt;
+      handoffFrom = 'claude';
+    } else if (options.handoffFrom && !followUpOf) {
+      const from = this.store.get(options.handoffFrom);
+      if (!terminal(from) && from.state !== 'paused') throw new Error('handoffFrom must name a stopped, paused or failed job');
+      handoffFrom = from.id;
+      if (from.connector === connector && from.sessionId) resumeSession ??= from.sessionId;
+      else prompt = (await this.failoverText(from)) + prompt;
+    }
     const timeoutMin = options.timeoutMin ?? 120;
     if (!Number.isFinite(timeoutMin) || timeoutMin <= 0)
       throw new Error('timeoutMin must be positive');
@@ -365,7 +386,8 @@ export class JobManager {
         model,
         effort,
         label: options.label,
-        resumeSession: options.resumeSession,
+        resumeSession,
+        handoffFrom,
         transport: options.transport ?? this.config.connectors[this.connector.id]?.defaultTransport ?? this.connector.defaultTransport ?? 'exec',
         approvalTimeoutMin: options.approvalTimeoutMin ?? 30,
         approvals: options.approvals ?? 'never',
@@ -423,15 +445,22 @@ export class JobManager {
             approvals: options.approvals ?? original.approvals ?? 'never',
             followUpOf,
           };
+          meta.usage = stampUsage(this.config.home, meta, options.category);
           this.store.create(meta, prompt);
           // A follow-up supersedes a paused job's automatic retry, like requeue does.
           if (original.state === 'paused') this.supersede(original, id);
-        } else this.store.create(meta, prompt);
+        } else {
+          meta.usage = stampUsage(this.config.home, meta, options.category);
+          this.store.create(meta, prompt);
+        }
       };
       create();
       // Promotion is asynchronous; returning queued also covers spawn-in-progress.
       void this.pump().catch(error => this.logger.warn('Job queue error', error));
-      return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort, warning: worktree?.warning };
+      let schedule: ReturnType<typeof advisory> | undefined;
+      try { schedule = advisory(this.config.home, this.store.list(), meta.usage?.pools ?? [], meta); }
+      catch (error) { this.logger.warn('Scheduling advisory failed', error); }
+      return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort, warning: worktree?.warning, ...(schedule ? { advisory: schedule } : {}) };
     });
   }
 
@@ -707,6 +736,7 @@ export class JobManager {
           if (job.worktree && !job.worktree.removed) busyWorktrees.add(job.worktree.path);
           // Reserve before spawning, under the same lock used by both forks.
           await this.recordBaseline(job);
+          if (job.usage) job.usage = stampUsage(this.config.home, job, job.usage.category);
           job.reserved = true;
           job.manualRequeue = false;
           this.store.save(job, this.owner);
@@ -946,6 +976,41 @@ export class JobManager {
         finishedAt: job.finishedAt!, state: job.state, ...(job.reason ? { reason: job.reason } : {}),
       });
     this.store.save(job, this.owner);
+    await this.releaseUsage(job);
+  }
+
+  /** Release the job's commitments and learn from its usage delta; advisory, so failures are logged only. */
+  private async releaseUsage(job: JobMeta): Promise<void> {
+    if (!job.usage) return;
+    try {
+      await this.refreshUsage();
+      await withLock(this.config.home, () => {
+        const usage = finishUsage(this.config.home, job, this.store.list());
+        if (usage && usage !== job.usage) { job.usage = usage; this.store.save(job, this.owner); }
+      });
+    } catch (error) { this.logger.warn(`Job ${job.id} usage release failed`, error); }
+  }
+
+  private async handoffInput(job: JobMeta): Promise<JobHandoffInput> {
+    const read = (name: 'prompt' | 'final') => { try { return this.store.read(job.id, name); } catch { return ''; } };
+    let notes = '';
+    try { notes = this.store.tail(job.id, 'notes', 5); } catch { /* No notes file. */ }
+    return {
+      job, prompt: read('prompt'), final: read('final'), notes: job.progressNote ?? notes,
+      files: await changedFiles(job),
+      resumeCommand: job.sessionId && job.connector === this.connector.id ? this.connector.resumeCommand?.(job.sessionId) : undefined,
+    };
+  }
+
+  private async failoverText(job: JobMeta): Promise<string> {
+    return failoverHandoff(await this.handoffInput(job));
+  }
+
+  /** Compact hand-off (about 2 KB) for Claude Code to continue a worker's job. */
+  async handoffResult(jobId: string) {
+    await this.initialize();
+    const job = this.store.get(jobId);
+    return { jobId, state: job.state, handoff: workerToClaudeHandoff({ ...(await this.handoffInput(job)), question: job.awaitingInput?.question }) };
   }
 
   private get collectWindows() { return join(this.config.home, 'collect-windows.json'); }
@@ -1170,6 +1235,8 @@ export class JobManager {
     await this.initialize();
     // The slow availability check stays outside the lock; the record is read again inside it.
     if (agent === this.connector.id) await this.available();
+    const source = this.store.get(jobId);
+    const handoff = agent !== source.connector && !source.worktree?.removed ? await this.failoverText(source) : '';
     const result = await withLock(this.config.home, () => {
       const original = this.store.get(jobId);
       if (!['paused', 'lost', 'failed'].includes(original.state) && !(original.state === 'killed' && original.reason === 'stalled') && !(original.state === 'completed' && original.verify?.passed === false))
@@ -1224,13 +1291,15 @@ export class JobManager {
         finishedAt: undefined,
         finalPath: this.store.path(id, 'final'),
       };
+      meta.usage = stampUsage(this.config.home, meta, original.usage?.category);
+      if (handoff) meta.handoffFrom = original.id;
       meta.pauseCleared = false;
       const targetConnector = this.connectorFor(agent);
       Object.assign(meta, targetConnector?.normalizeOptions?.({ model: this.selectModel(meta.model, agent), effort: meta.effort }));
       targetConnector?.validateLaunch?.(meta);
       meta.manualRequeue = true;
       meta.requeuedFrom = original.id;
-      this.store.create(meta, this.store.read(jobId, 'prompt'));
+      this.store.create(meta, handoff + this.store.read(jobId, 'prompt'));
       // Publishing the replacement and suppressing the original's retry are one critical section.
       if (original.state === 'paused') this.supersede(original, id);
       return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort };

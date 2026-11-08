@@ -30,7 +30,7 @@ Replace `<p>` with `codex` or `agy`.
 | `<p>_agent_read` | Page saved `prompt`, `stdout`, `stderr`, `final`, `patch`, `verify`, `reasoning` or `notes`. |
 | `<p>_agent_retry` | Replace paused, lost, failed or stalled work; optional model or target `agent`. |
 | `<p>_agent_collect` | Save a binary patch, then optionally remove a stopped worktree and branch. |
-| `<p>_usage` | Read cached quota, used percentages, reset times and meters. |
+| `<p>_usage` | Read cached quota, used percentages, reset times and meters, plus the advisory `scheduling` summary. |
 
 Results and file pages cap text at 20,000 characters. Stopped jobs without final text include bounded diagnostics. `health` reports all connectors, `selftest` checks both prefixes with fake jobs, and `debug_log` reads the bounded, redacted server traffic log.
 
@@ -48,6 +48,9 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | `worktree`, `label` | Optional isolated Git worktree based on HEAD; label is sanitized. |
 | `resumeSession` | Native session to resume in `cwd`. |
 | `priority` | `normal` or `optional`; optional work observes usage ceilings. |
+| `category` | Advisory scheduling label recorded with the job; see Scheduling. |
+| `handoff` | `{ summary, transcriptPath? }` from Claude Code; see Hand-offs. |
+| `handoffFrom` | Stopped job to continue; see Hand-offs. |
 | `idempotencyKey` | Reuse a matching recent launch. |
 | `verify`, `verifyTimeoutMin` | Run a shell check after success; requires a non-read mode; default 10 minutes. |
 
@@ -95,6 +98,20 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 Disabled or missing CLIs keep their tools listed and return clear launch errors. The other connector continues operating. Configuration loads at startup. `AGENT_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation; other servers can read output and answer persisted questions.
 
 Quota pauses persist by connector/model, retry after known reset times and require explicit retry when unknown. Recently passed clock-only resets retry after 60 seconds; older times roll to tomorrow. Usage probes share a machine cache and failure backoff. `usage.intervalMin` and `usage.batteryIntervalMin` default to 15 and 30 minutes; corresponding `AGENT_JOBS_USAGE_INTERVAL_MIN` and `AGENT_JOBS_USAGE_BATTERY_INTERVAL_MIN` override them. Job edges refresh at most once per minute. Codex falls back to session logs. Agy `refresh` respects caching; `tallies` adds local job token totals. Codex ignores these compatibility options.
+
+## Scheduling
+
+Advisory only: nothing blocks or delays a launch. Pools come from `pools` in `<home>/models.json` (model patterns and windows); observed usage comes from the shared connector caches (`codex`, `agy-<group>`). Pools without a cache, such as native Claude, read as unavailable.
+
+- At launch, under the machine lock, the job records `usage`: category, resolved model and effort, pools, start snapshot references and an estimated commitment per window (`unknown` when nothing is learned). Commitments of queued and running jobs add; settling releases them and records end snapshot references.
+- The launch response carries `advisory`, and `<p>_usage` carries `scheduling`: per pool window the observed used percentage, snapshot age, reset, active commitments, unknown-cost job count, the proposed job's estimate with confidence (`unknown`, `provisional` below three samples, then `moderate`) and sample range, and warnings. A window whose reset has passed reads `unknown — reset passed`, never 0%. Commitments are conservative and may double-count usage already observed.
+- Estimates live in `<home>/usage-estimates.json`, keyed by category, model and effort. Only isolated same-window deltas train them: no other job in the pool overlapped the run, the reset did not change, the delta is not negative, and both snapshots bracket the run. Overlapping runs are kept as aggregate observations without splitting cost between jobs.
+
+## Hand-offs
+
+- **Failover.** `<p>_agent_retry` with a different `agent`, or a launch with `handoffFrom: <jobId>` on a different connector, starts the new prompt with a hand-off of about 4 KB: original task, last agent message, progress notes, files changed (`git status`, plus commits since the base for worktrees), what remains and the old job's resume line. A launch with `handoffFrom` on the same connector resumes the native session without a summary. The job records `handoffFrom`.
+- **Claude Code to worker.** `handoff` prepends the summary and "read the transcript at the path for detail; it is read-only". The path must be an existing file and is never copied. The job records `handoffFrom: claude`.
+- **Worker to Claude Code.** `<p>_agent_result` with `handoff: true` returns about 2 KB: state, work done, files changed, open questions and the native resume line.
 
 Wake holds inhibit sleep while jobs run; Windows Modern Standby can also hold the display. Set `wakeHold: false` to disable.
 

@@ -180,7 +180,8 @@ test('saved pauses survive restart and can be handed to the sibling connector un
     await b.initialize();
     const result = await b.result(queued.jobId, 10);
     assert.equal(result.state, 'completed');
-    assert.equal(result.final, 'saved full prompt');
+    // A different connector gets a hand-off summary ahead of the saved prompt.
+    assert.match(result.final, /^## Hand-off from job paused \(codex\)[\s\S]*## Task\nsaved full prompt$/);
     assert.equal(store.get(queued.jobId).connector, 'agy');
   } finally {
     await Promise.all([a.dispose(), b.dispose()]);

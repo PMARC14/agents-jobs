@@ -1,4 +1,5 @@
 import type { StdinPlan } from './stdin.js';
+import type { JobUsage } from './scheduling.js';
 
 export interface JobLogger {
   warn(message: string, ...details: unknown[]): void;
@@ -86,6 +87,10 @@ export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   supersededBy?: string;
   /** Working directory supplied before creating an isolated worktree. */
   originalCwd?: string;
+  /** Advisory scheduling record: category, model, pools, commitments and snapshot references. */
+  usage?: JobUsage;
+  /** Job this one continues from another connector, or `claude` for a Claude Code hand-off. */
+  handoffFrom?: string;
   /** Set at settle when a worktree job changed the main checkout; a warning, not a failure. */
   worktreeEscape?: { changed: string[]; headMoved: boolean };
 }
