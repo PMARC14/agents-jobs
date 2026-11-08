@@ -292,8 +292,8 @@ test('answering an expired mailbox clears stale pending metadata and reports no 
     const jobId = 'expired-mailbox', qid = 'expired-question';
     s.manager.store.create(meta(s.home, { id: jobId, state: 'running',
       awaitingInput: { qid, question: 'expired?', askedAt: Date.now() } }), 'fake');
-    await assert.rejects(s.manager.respond(jobId, { answer: 'late', qid }), /question expired; no answer delivered/i);
-    // Foreign: reported, answer not delivered, metadata left for the owner's sampler to clear.
+    assert.deepEqual(await s.manager.respond(jobId, { answer: 'late', qid }), { responded: false, expired: true });
+    // Foreign: reported so the caller keeps tracking the job; answer not delivered, metadata left for the owner's sampler.
     assert.equal(existsSync(join(s.manager.store.dir(jobId), `answer-${qid}.json`)), false);
   } finally { await s.cleanup(); }
 });

@@ -47,7 +47,10 @@ const shimSource = [
   `let raw = '';`,
   `process.stdin.setEncoding('utf8');`,
   `try { for await (const chunk of process.stdin) if (raw.length <= 1048576) raw += chunk; } catch { /* keep what was read */ }`,
-  `try { const mod = await import(target); await mod.main(raw); }`,
+  // A rebuild briefly swaps dist; retry so a tool call during that moment still reaches the hook.
+  `let mod;`,
+  `for (let i = 0; i < 4 && !mod; i++) { try { mod = await import(target + (i ? '?retry=' + i : '')); } catch { if (i < 3) await new Promise(done => setTimeout(done, 250)); } }`,
+  `try { if (!mod) throw new Error('hook unavailable'); await mod.main(raw); }`,
   `catch {`,
   `  // Empty output means no opinion; {} would be a deny. Deny only a job identified as on-request.`,
   `  try {`,

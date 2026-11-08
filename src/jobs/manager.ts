@@ -92,7 +92,8 @@ async function verifyShell(): Promise<string> {
 const quiet: JobLogger = { warn() {} };
 const DETECT_TTL_MS = 60_000;
 /** After a tool step starts, how long the approval hook's marker may take to appear (checked again after). */
-const HOOK_GRACE_MS = 2_000;
+// Backstop for a step that never finishes; a finished step is checked at once.
+const HOOK_GRACE_MS = 30_000;
 const GIT_BOUND_MS = 10_000;
 /** Resolves to the promise's value, or undefined after `ms`; the promise keeps running but its result is dropped. */
 function bounded<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
@@ -558,12 +559,14 @@ export class JobManager {
     if (typeof decision === 'object') {
       const active = this.active.get(jobId);
       if (active?.cancelled) throw new Error('No pending question for this running job');
+      if (job.pendingApproval) throw new Error('This job is waiting for an approval; answer it with decision');
+      if (job.state === 'queued') throw new Error('No pending question for this running job');
       if (!job.awaitingInput) return expired;
       const qid = job.awaitingInput?.qid;
       try { answerBridge(this.store, job, decision.answer, decision.qid); }
       catch (error) {
-        // The owner's job whose question the worker's own timeout removed: report it, keep the wake.
-        if (active && String((error as Error)?.message) === 'Question expired; no answer delivered') return expired;
+        // A question the worker's own timeout removed: report it, keep the wake.
+        if (String((error as Error)?.message) === 'Question expired; no answer delivered') return expired;
         throw error;
       }
       finally {
@@ -589,7 +592,11 @@ export class JobManager {
     if (job.connector === 'agy' && job.approvals === 'on-request') {
       if (job.state !== 'running' || !job.pendingApproval || !active || active.cancelled)
         throw new Error('No pending approval for this running job');
-      answerApproval(this.store.dir(jobId), job.pendingApproval.id, decision);
+      try { answerApproval(this.store.dir(jobId), job.pendingApproval.id, decision); }
+      catch (error) {
+        if (String((error as Error)?.message) === 'Approval expired; no decision delivered') return expired;
+        throw error;
+      }
       active.sample?.();
       return { responded: true };
     }
@@ -795,8 +802,13 @@ export class JobManager {
       try { return readFileSync(hookMarker, 'utf8').split(/\r?\n/).includes(key); }
       catch { return false; }
     };
-    const watchHook = (key: string) => {
-      if (hookInactive || pendingSteps.has(key) || acknowledged(key)) return;
+    const forgetStep = (key: string) => { clearTimeout(pendingSteps.get(key)); pendingSteps.delete(key); };
+    const watchHook = (key: string, state?: string) => {
+      if (hookInactive) return;
+      if (acknowledged(key) || (state && /CANCEL|ABORT/i.test(state))) { forgetStep(key); return; }
+      // The hook runs before its tool, so a finished step without an acknowledgement is proof, not timing.
+      if (state === 'DONE') { forgetStep(key); hookInactive = true; void workerProcess?.stop(); return; }
+      if (pendingSteps.has(key)) return;
       pendingSteps.set(key, setTimeout(() => {
         if (workerDone || hookInactive) return;
         if (acknowledged(key)) { pendingSteps.delete(key); return; }
@@ -829,7 +841,7 @@ export class JobManager {
       const receive = (parsed: JobEvent | null) => {
         if (!parsed) return;
         if (parsed.toolStep) {
-          if (job.connector === 'agy' && job.approvals === 'on-request') watchHook(`${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`);
+          if (job.connector === 'agy' && job.approvals === 'on-request') watchHook(`${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`, parsed.toolStep.state);
           return;
         }
         if (parsed.reasoning) {
