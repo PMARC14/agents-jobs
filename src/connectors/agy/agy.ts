@@ -8,6 +8,7 @@ import { fetchModels } from './modelList.js';
 import type { UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { CLI, DEFAULT_MODEL, MODELS, REVIEW_MODEL } from './constants.js';
 import { usageIntervals } from '../../jobs/config.js';
+import { agyHooksPath, requireAgyHook } from '../../hooks/agy-registration.js';
 import {
   fetchAgyQuota,
   getAgyUsage,
@@ -43,6 +44,7 @@ export interface AgyConnectorOptions {
   usageCache?: UsageCacheOptions;
   /** Global config override for isolated tests; agy itself always reads the global path. */
   mcpConfigPath?: string;
+  hooksConfigPath?: string;
   defaultModel?: string;
 }
 
@@ -51,12 +53,12 @@ export class AgyConnector implements Connector {
   readonly defaultTransport = 'exec' as const;
   readonly unsupportedOptions = {
     transport: ['app-server'],
-    approvals: ['on-request'],
     effort: ['ultra'],
   };
   readonly defaultModel: string;
   readonly reviewModel = REVIEW_MODEL;
   private readonly mcpConfigPath: string;
+  private readonly hooksConfigPath: string;
   private cachedVersion?: string;
   private versionTimestamp = 0;
   bridgeInstalled(): boolean {
@@ -88,6 +90,15 @@ export class AgyConnector implements Connector {
     this.usageCache = options.usageCache ?? {};
     this.mcpConfigPath =
       options.mcpConfigPath ?? join(homedir(), '.gemini', 'config', 'mcp_config.json');
+    this.hooksConfigPath = options.hooksConfigPath ?? agyHooksPath();
+  }
+
+  normalizeOptions({ model = this.defaultModel, effort }: Pick<JobSpec, 'model' | 'effort'>) {
+    return { model: effort ? model.replace(/-(?:low|medium|high|xhigh|max)$/i, '') : model, effort };
+  }
+
+  validateLaunch(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'>) {
+    if (job.approvals === 'on-request') requireAgyHook(this.hooksConfigPath, job.approvalTimeoutMin ?? 30);
   }
 
   async refreshUsage(): Promise<void> {
@@ -160,6 +171,7 @@ export class AgyConnector implements Connector {
   }
 
   build(job: JobSpec): ReturnType<Connector['build']> & { env: NodeJS.ProcessEnv } {
+    this.validateLaunch(job);
     const prompt = this.bridgeInstalled()
       ? `If you need a decision or information from the orchestrator, call \`ask_orchestrator\`; use \`report_progress\` for milestone notes.\n\n${job.prompt}`
       : job.prompt;
@@ -167,6 +179,7 @@ export class AgyConnector implements Connector {
       model: job.model ?? this.defaultModel,
       mode: job.mode,
       effort: job.effort as AgyEffort | undefined,
+      approvals: job.approvals,
       conversationId: job.resumeSession,
       addDirs: this.sandboxDirs(job),
       workingDir: job.cwd,

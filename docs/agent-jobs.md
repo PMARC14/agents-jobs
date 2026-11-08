@@ -24,7 +24,7 @@ Replace `<p>` with `codex` or `agy`.
 | `<p>_agent_follow` | Wait for the next stop, pause, question or approval. Explicit `maxWaitSec`: default 1800, maximum 7200. |
 | `<p>_agent_message` | Steer a running worker; resume a stopped native session as a new job. Queued jobs reject messages. |
 | `<p>_agent_resume` | Resume a stopped session with a nonblank message. |
-| `<p>_agent_answer` | Answer with `answer` and optional `qid`, or respond to a Codex approval with `decision`. |
+| `<p>_agent_answer` | Answer with `answer` and optional `qid`, or respond to a pending approval with `decision`. |
 | `<p>_agent_stop` | Stop an owned process tree; wait up to 10 seconds and report unconfirmed cleanup. |
 | `<p>_agent_list` | List recent jobs across connectors; default 50, maximum 100. |
 | `<p>_agent_read` | Page saved `prompt`, `stdout`, `stderr`, `final`, `patch`, `verify`, `reasoning` or `notes`. |
@@ -39,10 +39,10 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | Setting | Rule |
 | --- | --- |
 | `mode` | `read` by default; also `write`, `trusted`, `full`. Request `full` explicitly. |
-| `model`, `effort` | Omission uses connector defaults. Agy rejects `ultra`. |
+| `model`, `effort` | Omission uses connector defaults. With explicit effort, agy strips a model's `-low`, `-medium`, `-high`, `-xhigh` or `-max` suffix. Codex preserves the pair. Metadata and immediate results report the resolved pair. Agy rejects `ultra`. |
 | `transport` | Codex: `app-server` by default, or `exec`; agy accepts `exec` and rejects `app-server`. |
-| `approvals` | `never` by default. Codex app-server supports `on-request`; agy rejects it. |
-| `approvalTimeoutMin` | Codex app-server declines unanswered approvals after 30 minutes by default; ignored by agy. |
+| `approvals` | `never` by default. Codex app-server and agy support `on-request`. Agy requires the [approval hook](#agy-approval-hook). |
+| `approvalTimeoutMin` | Decline unanswered approvals and Codex MCP elicitations after 30 minutes by default. Agy rejects values above the registered hook ceiling. |
 | `timeoutMin` | Positive wall-clock limit, default 120 minutes; cleanup covers descendants. |
 | `stallTimeoutMin`, `onStall` | Default 10 minutes and `report`; zero disables stall detection, `kill` stops stalled jobs. |
 | `worktree`, `label` | Optional isolated Git worktree based on HEAD; label is sanitized. |
@@ -51,7 +51,7 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | `idempotencyKey` | Reuse a matching recent launch. |
 | `verify`, `verifyTimeoutMin` | Run a shell check after success; requires a non-read mode; default 10 minutes. |
 
-Codex modes use read-only, workspace-write, or danger-full-access sandboxes. Full mode forces approval policy `never`. Exec retains its headless approval behavior. Agy uses plan mode for reads, accept-edits plus sandbox for writes, and accept-edits without sandbox for trusted work. Full bypasses permission checks. On Windows, trusted mode supports Git Bash/MSYS2 commands that fail inside CLI sandboxes.
+Codex modes use read-only, workspace-write, or danger-full-access sandboxes. Full mode forces approval policy `never`. Exec retains its headless approval behavior. With `approvals: never`, agy uses plan mode for reads, accept-edits plus sandbox for writes, and accept-edits without sandbox for trusted work. Full bypasses permission checks. On Windows, trusted mode supports Git Bash/MSYS2 commands that fail inside CLI sandboxes.
 
 Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim resolution and process-tree cleanup. Agy read mode requests a recovery turn only after an empty first response or denied actions; an empty recovery response preserves earlier text.
 
@@ -59,7 +59,9 @@ Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim
 
 Codex app-server accepts mid-turn steering. Exec rejects steering while running. Agy queues stream-json user turns. Messages return immediately while steering; messages that resume stopped jobs wait for the next event or return an MCP task. Mode, model, effort and timeout overrides apply only to resumed jobs.
 
-Pending questions and approvals require `<p>_agent_answer`. Supply exactly one of `answer` or `decision`; decisions are `accept`, `acceptForSession`, `decline`, `cancel`. Agy supports bridge questions only. Codex native user-input requests share the bridge mailbox. Question claims prevent competing answers; stale IDs reject.
+Pending questions and approvals require `<p>_agent_answer`. Supply exactly one of `answer` or `decision`; decisions are `accept`, `acceptForSession`, `decline`, `cancel`. Codex native user-input requests and MCP elicitations share the bridge question mailbox. Question claims prevent competing answers; stale IDs reject.
+
+Codex MCP elicitations expose the message as `awaitingInput.question` and enum values as `options`. A single-field form maps your answer to that field in `{ action: "accept", content }`. Use JSON values for boolean, numeric and array fields; use a JSON object for multiple fields. Mismatched field types and enum values decline the elicitation. URL requests expose the URL in the question and accept after your answer. Unanswered elicitations decline without content.
 
 Follow-ups inherit the native session, settings and worktree. Removed worktrees fall back to the original cwd. Retrying or resuming paused work supersedes the old job atomically and preserves its quota pause. Retry handoffs create fresh native sessions on the target connector.
 
@@ -105,6 +107,16 @@ A worktree job must not change the main checkout. Each job records `HEAD` and th
 Results of jobs with a session ID include `resume: { command, sessionId, cwd }`: `codex resume <id>` or `agy --conversation <id>`, run in `cwd`. A connector supplies it with `resumeCommand(sessionId)`.
 
 Workers call `ask_orchestrator` for decisions and `report_progress` for milestone notes. Codex configures the bridge per job. For agy, run `bash scripts/install-agy-bridge.sh`; `--uninstall` removes it. The installer backs up the global MCP config and preserves other servers. `AGY_MCP_CONFIG_PATH` redirects only the installer for tests. Worker identity comes from `AGENT_JOB_ID` and `AGENT_JOBS_HOME`. Without identity the bridge advertises no tools and exits quietly on stdin EOF.
+
+### Agy approval hook
+
+Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final checkout. The installer adds the named `agent-jobs-approvals` entry to `~/.gemini/config/hooks.json`, with a `PreToolUse` matcher of `*`. It backs up changed configuration and preserves other named hooks. `--uninstall` removes only this entry. `AGY_HOOKS_CONFIG_PATH` redirects only the installer for tests.
+
+The registered handler has a 24-hour outer timeout. Each job enforces its exact `approvalTimeoutMin` inside the hook. Set `AGENT_JOBS_AGY_HOOK_TIMEOUT_SEC` when installing to change the ceiling. Launches require an enabled registration pointing to the current build with sufficient timeout.
+
+On-request agy jobs use accept-edits with session allow rules for file access, commands and MCP tools; write mode retains its sandbox. The hook allows file reads and the builder's read-only command allowlist in read mode. Write and trusted modes also allow commands and workspace edits. Edits through symlinks must remain inside the workspace or worktree Git directory. Other calls become `pendingApproval` with kind `commandExecution`, `fileChange` or `permissions`, and finish the waiting task with `event: "approval"`.
+
+`accept` and `acceptForSession` allow the pending call. `decline`, `cancel` and timeout return a hard deny with a reason. Concurrent hook requests serialize through the job mailbox. Without both job identity variables, or with `approvals: never`, the hook returns `{}` and leaves agy's permission rules active.
 
 ## Glossary
 

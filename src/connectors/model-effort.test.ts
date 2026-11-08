@@ -1,0 +1,107 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { AgyConnector } from './agy/agy.js';
+import { CodexConnector } from './codex/codex.js';
+import { JobManager } from '../jobs/manager.js';
+import { fixture, fakeConnector, meta, until } from '../jobs/test-helpers.js';
+
+test('agy resolves explicit effort against suffixed models; Codex retains the requested pair', () => {
+  const agy = new AgyConnector();
+  const codex = new CodexConnector();
+  for (const suffix of ['low', 'medium', 'high', 'xhigh', 'max']) {
+    const requested = { model: `gemini-4-argon-${suffix}`, effort: 'medium' };
+    assert.deepEqual(agy.normalizeOptions(requested), {
+      model: 'gemini-4-argon',
+      effort: 'medium',
+    });
+    assert.deepEqual(codex.normalizeOptions(requested), requested);
+    assert.equal(agy.normalizeOptions({ model: requested.model }).model, requested.model);
+  }
+  assert.equal(
+    agy.normalizeOptions({ model: 'custom-model', effort: 'low' }).model,
+    'custom-model'
+  );
+});
+
+test('cross-connector retries normalize the target pair before returning and persisting', async () => {
+  const f = fixture();
+  const target = new AgyConnector();
+  const manager = new JobManager(fakeConnector(f.script), f.config, undefined, {
+    connectorFor: id => (id === 'agy' ? target : undefined),
+  });
+  try {
+    manager.store.create(
+      meta(f.home, {
+        id: 'failed-source',
+        state: 'failed',
+        model: 'gpt-6-astra',
+        effort: 'medium',
+      }),
+      'saved prompt'
+    );
+    const retry = await manager.requeue('failed-source', 'gemini-4-argon-high', 'agy');
+    assert.equal(retry.model, 'gemini-4-argon');
+    assert.equal(retry.effort, 'medium');
+    assert.equal(manager.store.get(retry.jobId).model, retry.model);
+    assert.equal(manager.store.get(retry.jobId).owner, undefined);
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+for (const id of ['agy', 'codex'] as const) {
+  test(`${id} immediate results, metadata and follow-ups report the connector-resolved pair`, async () => {
+    const f = fixture();
+    const adapter = id === 'agy' ? new AgyConnector() : new CodexConnector();
+    const connector = {
+      ...fakeConnector(f.script, id),
+      normalizeOptions: adapter.normalizeOptions.bind(adapter),
+    };
+    const manager = new JobManager(connector, f.config);
+    const expected = {
+      model: id === 'agy' ? 'gemini-4-argon' : 'gemini-4-argon-high',
+      effort: 'medium',
+    };
+    const pair = (value: { model?: string; effort?: string }) => ({
+      model: value.model,
+      effort: value.effort,
+    });
+    try {
+      const started = await manager.start({
+        cwd: f.home,
+        prompt: '{"final":"ok"}',
+        model: 'gemini-4-argon-high',
+        effort: 'medium',
+        idempotencyKey: 'pair',
+      });
+      assert.deepEqual(pair(started), expected);
+      assert.deepEqual(pair(manager.store.get(started.jobId)), expected);
+      assert.deepEqual(
+        pair(await manager.start({ cwd: f.home, prompt: 'ignored', idempotencyKey: 'pair' })),
+        expected
+      );
+      await until(() => manager.store.get(started.jobId).state === 'completed');
+      assert.deepEqual(pair(await manager.result(started.jobId)), expected);
+      const sent = await manager.send(started.jobId, '{"final":"follow"}', {
+        model: 'gemini-4-argon-max',
+        effort: 'low',
+      });
+      const followed = manager.store.get(sent.jobId);
+      assert.deepEqual(pair(followed), {
+        model: id === 'agy' ? 'gemini-4-argon' : 'gemini-4-argon-max',
+        effort: 'low',
+      });
+      await until(() => manager.store.get(sent.jobId).state === 'completed');
+      manager.store.write({ ...manager.store.get(sent.jobId), state: 'failed' });
+      const retried = await manager.requeue(sent.jobId, 'gemini-4-argon-high');
+      assert.deepEqual(pair(retried), {
+        model: id === 'agy' ? 'gemini-4-argon' : 'gemini-4-argon-high',
+        effort: 'low',
+      });
+    } finally {
+      await manager.dispose();
+      f.cleanup();
+    }
+  });
+}

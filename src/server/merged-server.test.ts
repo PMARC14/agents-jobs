@@ -86,7 +86,6 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
         assert.match(JSON.stringify(result.content), /disabled|not found|unavailable|CODEX_PATH/i);
       }
       for (const [option, value] of [
-        ['approvals', 'on-request'],
         ['transport', 'app-server'],
         ['effort', 'ultra'],
       ]) {

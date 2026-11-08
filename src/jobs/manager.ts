@@ -1,4 +1,5 @@
 import { bridgeSampler, answerBridge } from './bridge.js';
+import { answerApproval, sampleApproval } from './approvals.js';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve, win32 } from 'node:path';
@@ -110,6 +111,7 @@ export class JobManager {
   private readonly kill: typeof killTree;
   private readonly treeAlive: typeof processTreeAlive;
   private readonly resolveVerifyShell: typeof verifyShell;
+  private readonly connectorFor: (id: string) => Connector | undefined;
   private cleanupTried = new Map<string, number>();
   private usageCache = new Map<string | undefined, { at: number; value: number | undefined }>();
   private readonly watchShutdown = new AbortController();
@@ -118,11 +120,12 @@ export class JobManager {
     readonly connector: Connector,
     config = readConfig(),
     private logger = quiet,
-    deps: { killTree?: typeof killTree; verifyShell?: typeof verifyShell; processTreeAlive?: typeof processTreeAlive } = {}
+    deps: { killTree?: typeof killTree; verifyShell?: typeof verifyShell; processTreeAlive?: typeof processTreeAlive; connectorFor?: (id: string) => Connector | undefined } = {}
   ) {
     this.kill = deps.killTree ?? killTree;
     this.treeAlive = deps.processTreeAlive ?? processTreeAlive;
     this.resolveVerifyShell = deps.verifyShell ?? verifyShell;
+    this.connectorFor = deps.connectorFor ?? (id => id === connector.id ? connector : undefined);
     this.config = config;
     this.store = new JobStore(config.home);
     this.hold = new WakeHold(config.home, logger);
@@ -303,7 +306,7 @@ export class JobManager {
     if (options.idempotencyKey && !followUpOf) {
       const existing = await withLock(this.config.home, () => this.store.list().find(job =>
         job.connector === connector && job.idempotencyKey === options.idempotencyKey && Date.now() - job.createdAt < 86400000));
-      if (existing) return { jobId: existing.id, state: existing.state, warning: undefined };
+      if (existing) return { jobId: existing.id, state: existing.state, model: existing.model, effort: existing.effort, warning: undefined };
     }
     if (connector === this.connector.id) await this.available();
     else if (this.config.connectors[connector]?.enabled === false)
@@ -328,10 +331,16 @@ export class JobManager {
     return withLock(this.config.home, async () => {
       if (options.idempotencyKey && !followUpOf) {
         const existing = this.store.list().find(job => job.connector === connector && job.idempotencyKey === options.idempotencyKey && Date.now() - job.createdAt < 86400000);
-        if (existing) return { jobId: existing.id, state: existing.state, warning: undefined };
+        if (existing) return { jobId: existing.id, state: existing.state, model: existing.model, effort: existing.effort, warning: undefined };
       }
       const original = followUpOf ? this.store.get(followUpOf) : undefined;
-      const model = this.selectModel(options.model ?? original?.model, connector);
+      const requested = { model: this.selectModel(options.model ?? original?.model, connector), effort: options.effort ?? original?.effort };
+      const targetConnector = this.connectorFor(connector);
+      const { model, effort } = targetConnector?.normalizeOptions?.(requested) ?? requested;
+      targetConnector?.validateLaunch?.({
+        approvals: options.approvals ?? original?.approvals ?? 'never',
+        approvalTimeoutMin: original?.approvalTimeoutMin ?? options.approvalTimeoutMin ?? 30,
+      });
       if (options.priority === 'optional' && connector === this.connector.id) {
         let usage = this.usageCache.get(model);
         if (!usage || Date.now() - usage.at >= 300000) {
@@ -354,7 +363,7 @@ export class JobManager {
         cwd: worktree?.path ?? resolve(options.cwd),
         mode: options.mode ?? 'read',
         model,
-        effort: options.effort,
+        effort,
         label: options.label,
         resumeSession: options.resumeSession,
         transport: options.transport ?? this.config.connectors[this.connector.id]?.defaultTransport ?? this.connector.defaultTransport ?? 'exec',
@@ -400,8 +409,8 @@ export class JobManager {
             originalCwd: original.originalCwd ?? original.worktree?.root ?? original.cwd,
             worktree: reusable,
             mode: options.mode ?? original.mode,
-            model: this.selectModel(options.model ?? original.model, original.connector),
-            effort: options.effort ?? original.effort,
+            model,
+            effort,
             label: options.label ?? original.label,
             timeoutMin: options.timeoutMin ?? original.timeoutMin,
             stallTimeoutMin: options.stallTimeoutMin ?? original.stallTimeoutMin ?? 10,
@@ -422,7 +431,7 @@ export class JobManager {
       create();
       // Promotion is asynchronous; returning queued also covers spawn-in-progress.
       void this.pump().catch(error => this.logger.warn('Job queue error', error));
-      return { jobId: id, state: meta.state, warning: worktree?.warning };
+      return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort, warning: worktree?.warning };
     });
   }
 
@@ -460,7 +469,7 @@ export class JobManager {
     this.assertSendable(original);
     if (!message.trim()) throw new Error('Follow-up message must not be empty');
     const result = await this.start({ ...overrides, prompt: message, cwd: original.cwd }, jobId);
-    return { jobId: result.jobId, state: result.state, followUpOf: jobId };
+    return { jobId: result.jobId, state: result.state, model: result.model, effort: result.effort, followUpOf: jobId };
   }
 
   async message(
@@ -522,6 +531,13 @@ export class JobManager {
     if (!this.owns(job)) throw new Error('Only the owning server can respond to this job');
     if (!['accept', 'acceptForSession', 'decline', 'cancel'].includes(decision)) throw new Error('Invalid approval decision');
     const active = this.active.get(jobId);
+    if (job.connector === 'agy' && job.approvals === 'on-request') {
+      if (job.state !== 'running' || !job.pendingApproval || !active || active.cancelled)
+        throw new Error('No pending approval for this running job');
+      answerApproval(this.store.dir(jobId), job.pendingApproval.id, decision);
+      active.sample?.();
+      return { responded: true };
+    }
     if (job.state !== 'running' || !job.pendingApproval || !active?.process.respond || active.cancelled)
       throw new Error('No pending approval for this running job');
     active.process.respond(decision);
@@ -644,7 +660,7 @@ export class JobManager {
             job.owner = this.owner;
             job.managerId = this.id;
             try {
-              job.model = this.selectModel(job.model);
+              Object.assign(job, this.connector.normalizeOptions?.({ model: this.selectModel(job.model), effort: job.effort }) ?? { model: this.selectModel(job.model) });
             } catch (error) {
               Object.assign(job, {
                 state: 'failed',
@@ -743,7 +759,7 @@ export class JobManager {
         }
         event = { ...event, ...parsed, usageLimit: parsed.usageLimit ?? event.usageLimit };
         if (parsed.final && !parsed.error) event.error = undefined;
-        let changed = false;
+        let changed = job.connector === 'agy' && job.approvals === 'on-request' && sampleApproval(this.store.dir(job.id), job);
         if (parsed.sessionId) { job.sessionId = parsed.sessionId; changed = true; }
         if ('pendingApproval' in parsed) { job.pendingApproval = parsed.pendingApproval ?? undefined; lastGrowth = Date.now(); changed = true; }
         if (parsed.approvalReason) { job.approvalReason = parsed.approvalReason; job.reason = parsed.approvalReason; changed = true; }
@@ -858,7 +874,11 @@ export class JobManager {
       const sampleBridge = bridgeSampler(this.store, job);
       this.active.set(job.id, { job, process, finished, cancelled: false, sample: () => {
         if (!workerDone && job.state === 'running') {
-          try { if (sampleBridge()) this.store.save(job, this.owner); }
+          try {
+            const bridgeChanged = sampleBridge();
+            const approvalChanged = job.connector === 'agy' && job.approvals === 'on-request' && sampleApproval(this.store.dir(job.id), job);
+            if (bridgeChanged || approvalChanged) this.store.save(job, this.owner);
+          }
           catch (error) { this.logger.warn(`Job ${job.id} bridge sample failed`, error); }
         }
         if (job.pendingApproval || job.awaitingInput) { lastGrowth = Date.now(); return; }
@@ -1041,6 +1061,8 @@ export class JobManager {
       stalledSince: job.stalledSince,
       jobId,
       state: job.state,
+      model: job.model,
+      effort: job.effort,
       verify: job.verify,
       reason: job.reason,
       failureReason: job.failureReason,
@@ -1203,12 +1225,15 @@ export class JobManager {
         finalPath: this.store.path(id, 'final'),
       };
       meta.pauseCleared = false;
+      const targetConnector = this.connectorFor(agent);
+      Object.assign(meta, targetConnector?.normalizeOptions?.({ model: this.selectModel(meta.model, agent), effort: meta.effort }));
+      targetConnector?.validateLaunch?.(meta);
       meta.manualRequeue = true;
       meta.requeuedFrom = original.id;
       this.store.create(meta, this.store.read(jobId, 'prompt'));
       // Publishing the replacement and suppressing the original's retry are one critical section.
       if (original.state === 'paused') this.supersede(original, id);
-      return { jobId: id, state: meta.state };
+      return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort };
     });
     void this.pump().catch(error => this.logger.warn('Job queue error', error));
     return result;

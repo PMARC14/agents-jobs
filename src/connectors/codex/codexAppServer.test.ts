@@ -53,7 +53,10 @@ readline.createInterface({input: process.stdin}).on('line', line => {
     try { options = JSON.parse(m.params.input[0].text.replace(/^If you need a decision[^\n]*\n\n/, '')); } catch { options = {}; }
     reply(m.id, {turn: turn()});
     notify('turn/started', {threadId, turn: turn()});
-    if (options.question) {
+    if (options.elicitation) {
+      send({id:'mcp-elicitation',method:'mcpServer/elicitation/request',params:{serverName:'fake-mcp',threadId,turnId,
+        mode:'form',message:'Choose an environment?',requestedSchema: options.schema || {type:'object',properties:{environment:{type:'string',enum:['staging','production']}},required:['environment']}}});
+    } else if (options.question) {
       send({id:'native-question',method:'item/tool/requestUserInput',params:{threadId,turnId,itemId:'native-item',isBlocking:true,
         questions:[{id:'choice',header:'Choice',question:'Native question?',options:[{label:'A',description:'first'},{label:'B',description:'second'}]}]}});
     } else if (options.approval) {
@@ -83,6 +86,9 @@ readline.createInterface({input: process.stdin}).on('line', line => {
     assert.equal(m.params.turnId, turnId);
     reply(m.id, {});
     if (!options.ignoreInterrupt) notify('turn/completed', {threadId, turn: turn('interrupted')});
+  } else if (m.id === 'mcp-elicitation' && !m.method) {
+    assert.equal(m.result.action === 'accept' || m.result.action === 'decline', true);
+    complete(JSON.stringify(m.result));
   } else if (m.id === 'native-question' && !m.method) {
     assert.deepEqual(Object.keys(m.result.answers), ['choice']);
     complete(m.result.answers.choice.answers[0]);
@@ -673,6 +679,67 @@ test('late completion cannot close a replacement turn and failed replacement clo
     }
   }
 });
+
+test('MCP elicitation ends the waiting task as a question and agent_answer returns form content', async () => {
+  const f = setup();
+  const handlers = new Map<string, any>();
+  const registry: JobTool[] = [];
+  registerJobTools(registry, 'codex', f.manager);
+  const tasks = registerMcpTasks({
+    setRequestHandler(schema: any, handler: any) { handlers.set(schema.shape.method.value, handler); },
+    async notification() {},
+  } as unknown as Server, 'codex', f.manager, { capabilities: {} },
+  async (name, args) => registry.find(tool => tool.name === name)!.execute(args), registry);
+  const result = async (response: any) => {
+    const value = await handlers.get('tasks/result')({ params: { taskId: response.task.taskId } }, { signal: new AbortController().signal });
+    return JSON.parse(value.content[0].text);
+  };
+  try {
+    const launch = await tasks.call('codex_agent', { cwd: f.home, prompt: JSON.stringify({ elicitation: true }), transport: 'app-server' });
+    const event = await result(launch);
+    assert.equal(event.event, 'question');
+    assert.equal(event.awaitingInput.question, 'Choose an environment?');
+    assert.deepEqual(event.awaitingInput.options, ['staging', 'production']);
+    const answered = await tasks.call('codex_agent_answer', { jobId: event.jobId, answer: 'staging', qid: event.awaitingInput.qid });
+    const stopped = await result(answered);
+    assert.equal(stopped.event, 'stopped');
+    assert.deepEqual(JSON.parse(stopped.final), { action: 'accept', content: { environment: 'staging' } });
+    assert.equal(f.manager.store.get(event.jobId).awaitingInput, undefined);
+  } finally { tasks.close(); await f.cleanup(); }
+});
+
+test('unanswered MCP elicitation declines with no content at approvalTimeoutMin', async () => {
+  const f = setup();
+  try {
+    const { jobId } = await f.manager.start({ prompt: JSON.stringify({ elicitation: true }), cwd: f.home, transport: 'app-server', approvalTimeoutMin: 0.03 });
+    const event = await f.manager.watch(jobId, 10, { untilNextEvent: {} });
+    assert.equal(event.event, 'question');
+    await until(() => f.manager.store.get(jobId).state === 'completed');
+    assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), { action: 'decline' });
+    assert.equal(f.manager.store.get(jobId).awaitingInput, undefined);
+  } finally { await f.cleanup(); }
+});
+
+for (const [field, answer, expected, choices] of [
+  [{ type: 'boolean' }, 'true', true, undefined],
+  [{ type: 'integer' }, '42', 42, undefined],
+  [{ type: 'string', oneOf: [{ const: 'a', title: 'Alpha' }, { const: 'b', title: 'Beta' }] }, 'b', 'b', ['a', 'b']],
+  [{ type: 'array', items: { type: 'string', enum: ['a', 'b'] } }, '["a","b"]', ['a', 'b'], ['a', 'b']],
+] as const) {
+  test(`MCP single-field ${field.type} form preserves its wire value`, async () => {
+    const f = setup();
+    try {
+      const { jobId } = await f.manager.start({
+        prompt: JSON.stringify({ elicitation: true, schema: { type: 'object', properties: { value: field }, required: ['value'] } }), cwd: f.home, transport: 'app-server',
+      });
+      const event = await f.manager.watch(jobId, 10, { untilNextEvent: {} });
+      assert.deepEqual(event.awaitingInput?.options, choices);
+      await f.manager.respond(jobId, { answer });
+      await until(() => f.manager.store.get(jobId).state === 'completed');
+      assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), { action: 'accept', content: { value: expected } });
+    } finally { await f.cleanup(); }
+  });
+}
 
 test('native app-server requestUserInput uses the same question mailbox and response flow', async () => {
   const f = setup();

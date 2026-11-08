@@ -23,6 +23,10 @@ export class CodexConnector implements Connector {
   readonly reviewModel = 'gpt-6-astra';
   readonly defaultTransport = 'app-server' as const;
 
+  normalizeOptions(options: Pick<JobSpec, 'model' | 'effort'>) {
+    return { ...options };
+  }
+
   isNoise(line: string): boolean {
     try {
       const event = JSON.parse(line);

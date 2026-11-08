@@ -33,7 +33,7 @@ test('send creates a new resumed follow-up through start, inheriting execution s
     const message = '\nsecond turn\n';
     const result = JSON.parse(await send.execute({ jobId: original.jobId, message }));
     assert.notEqual(result.jobId, original.jobId);
-    assert.deepEqual(result, { jobId: result.jobId, state: 'queued', followUpOf: original.jobId });
+    assert.deepEqual(result, { jobId: result.jobId, state: 'queued', model: 'fake', effort: 'high', followUpOf: original.jobId });
     const saved = manager.store.get(result.jobId);
     assert.equal(saved.followUpOf, original.jobId);
     assert.equal(saved.resumeSession, 'fake-session');
