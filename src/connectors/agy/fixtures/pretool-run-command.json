@@ -1,0 +1,13 @@
+{
+  "toolCall": {
+    "name": "run_command",
+    "args": { "CommandLine": "npm test" }
+  },
+  "stepIdx": 19,
+  "conversationId": "ec33ebf9-0cba-4100-8142-c61503f6c587",
+  "workspacePaths": ["/path/to/workspace"],
+  "transcriptPath": "/path/to/workspace/.gemini/antigravity-cli/transcript.jsonl",
+  "artifactDirectoryPath": "/path/to/workspace/.gemini/antigravity-cli/artifacts",
+  "modelName": "auto",
+  "lastUserInput": "Fix the failing unit test"
+}

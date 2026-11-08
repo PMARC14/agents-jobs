@@ -28,7 +28,9 @@ export const connectors: ConnectorEntry[] = [
   },
 ];
 export const jobManagers = Object.fromEntries(
-  connectors.map(entry => [entry.id, new JobManager(entry.connector, undefined, Logger)])
+  connectors.map(entry => [entry.id, new JobManager(entry.connector, undefined, Logger, {
+    connectorFor: id => connectors.find(candidate => candidate.id === id)?.connector,
+  })])
 );
 export function validateOptions(entry: ConnectorEntry, args: Record<string, unknown>) {
   for (const [option, values] of Object.entries(entry.unsupported)) {

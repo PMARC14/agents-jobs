@@ -7,6 +7,7 @@ import type { JobEvent, JobSpec } from '../../jobs/connector.js';
 import type { ApprovalDecision, StdinHandler, StdinPlan } from '../../jobs/stdin.js';
 import { usageLimit } from '../../jobs/usage-reset.js';
 import { claimQuestion, readAnswerFile, releaseQuestion } from '../../jobs/question-claim.js';
+import { elicitationForm } from './codexElicitation.js';
 
 const wire = (message: object) => JSON.stringify(message) + '\n';
 const input = (text: string) => [{ type: 'text', text, text_elements: [] }];
@@ -18,7 +19,7 @@ const errorEvent = (message: string, code?: string): JobEvent => ({
       : undefined,
 });
 
-/** Protocol discovered with codex-cli 0.166.0 generate-json-schema / generate-ts. */
+/** Protocol discovered with codex-cli 0.167.0 generate-json-schema / generate-ts. */
 export function buildAppServer(
   job: JobSpec,
   exe: string,
@@ -84,7 +85,22 @@ export function buildAppServer(
     };
     const askQuestion = (message: any) => {
       if (nativeQuestions.has(message.id)) return;
-      const questions = message.params?.questions;
+      let elicitation: ReturnType<typeof elicitationForm> | undefined;
+      try {
+        elicitation =
+          message.method === 'mcpServer/elicitation/request'
+            ? elicitationForm(message.params)
+            : undefined;
+      } catch (error) {
+        context.apply({
+          write: wire({ id: message.id, error: { code: -32602, message: String(error) } }),
+        });
+        return;
+      }
+      const timeoutMs = elicitation ? (job.approvalTimeoutMin ?? 30) * 60000 : 1800000;
+      const questions = elicitation
+        ? [{ id: 'elicitation', question: elicitation.question }]
+        : message.params?.questions;
       if (
         !Array.isArray(questions) ||
         !questions.length ||
@@ -104,7 +120,7 @@ export function buildAppServer(
           owner: 'native',
           id: qid,
           ts: Date.now(),
-          timeoutMs: 1800000,
+          timeoutMs,
         })
       ) {
         context.apply({
@@ -120,9 +136,14 @@ export function buildAppServer(
           questionPath,
           JSON.stringify({
             id: qid,
-            question: questions.map(q => `${q.id}: ${q.question}`).join('\n'),
-            options:
-              questions.length === 1 ? questions[0].options?.map((o: any) => o.label) : undefined,
+            question: elicitation
+              ? elicitation.question
+              : questions.map(q => `${q.id}: ${q.question}`).join('\n'),
+            options: elicitation
+              ? elicitation.options
+              : questions.length === 1
+                ? questions[0].options?.map((o: any) => o.label)
+                : undefined,
             askedAt: Date.now(),
           })
         );
@@ -137,6 +158,11 @@ export function buildAppServer(
         return;
       }
       const reply = (answer: string) => {
+        if (elicitation) {
+          context.apply({ write: wire({ id: message.id, result: elicitation.reply(answer) }) });
+          clearQuestion(message.id);
+          return;
+        }
         let keyed: Record<string, unknown> = {};
         if (questions.length > 1) {
           try {
@@ -183,12 +209,17 @@ export function buildAppServer(
         } catch {
           late = undefined;
         }
+        if (elicitation && typeof late !== 'string') {
+          context.apply({ write: wire({ id: message.id, result: { action: 'decline' } }) });
+          clearQuestion(message.id);
+          return;
+        }
         reply(
           typeof late === 'string'
             ? late
             : 'no answer within 1800 s; continue with your best judgement'
         );
-      }, 1800000);
+      }, timeoutMs);
       nativeQuestions.set(message.id, { qid, questions, timer, deadline });
     };
     const publishApproval = () => {
@@ -313,7 +344,10 @@ export function buildAppServer(
           else pending.resolve(message.result);
         }
       } else if (message.id !== undefined && message.method) {
-        if (message.method === 'item/tool/requestUserInput') {
+        if (
+          message.method === 'item/tool/requestUserInput' ||
+          message.method === 'mcpServer/elicitation/request'
+        ) {
           askQuestion(message);
           return;
         }

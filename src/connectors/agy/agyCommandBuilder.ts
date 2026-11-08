@@ -17,6 +17,7 @@ export interface AgyCommandBuilderOptions {
   readonly model?: string;
   readonly mode?: AgyMode;
   readonly effort?: AgyEffort;
+  readonly approvals?: 'never' | 'on-request';
   readonly jsonSchema?: string | Record<string, unknown>;
   readonly skipPermissions?: boolean;
   readonly sandbox?: boolean;
@@ -30,7 +31,6 @@ export interface AgyCommandBuilderOptions {
   readonly logFile?: string;
   readonly concisePrompt?: boolean;
 }
-
 export interface BuildResult {
   args: string[];
   tempFiles: string[];
@@ -73,7 +73,7 @@ const FILE_READ_PERMISSIONS = ['read_file(*)', 'list_dir(*)'];
 /** Read-only commands a read-mode run may use without a prompt.
  * Shell rules are dropped on Windows and in general because agy permission checks
  * fail on unsandboxed command arguments; read mode relies on read_file and list_dir. */
-const READ_ONLY_COMMANDS: string[] = [];
+export const READ_ONLY_COMMANDS: string[] = [];
 
 /** Steers read-mode runs away from shell commands, which can abort the run. */
 const READ_PREFIX =
@@ -181,14 +181,17 @@ export class AgyCommandBuilder {
       );
     }
     const mode = resolveAgyMode(options);
-    // agy rejects --effort with an effort-suffixed model ("gemini-4-argon-high"); an explicit
-    // effort wins, so pass the base model ("gemini-4-argon") with it.
-    const model = options.effort
-      ? stripEffortSuffix(options.model ?? DEFAULT_MODEL)
-      : (options.model ?? DEFAULT_MODEL);
+    const model = options.model ?? DEFAULT_MODEL;
     const args = [CLI.FLAGS.MODEL, model];
     if (mode === 'full') {
       args.push(CLI.FLAGS.SKIP_PERMISSIONS);
+    } else if (options.approvals === 'on-request') {
+      // The hook is the deny gate. Print mode cannot prompt for permissions.
+      args.push(CLI.FLAGS.MODE, 'accept-edits');
+      if (mode === 'write') args.push(CLI.FLAGS.SANDBOX);
+      args.push('--settings', JSON.stringify({
+        permissions: { allow: [...FILE_READ_PERMISSIONS, 'write_file(*)', 'edit_file(*)', 'command(*)', 'mcp(*)'] },
+      }));
     } else if (mode === 'write' || mode === 'trusted') {
       args.push(CLI.FLAGS.MODE, 'accept-edits');
       if (mode === 'write') args.push(CLI.FLAGS.SANDBOX);
@@ -262,9 +265,4 @@ export class AgyCommandBuilder {
       /* The CLI may not have created the log. */
     }
   }
-}
-
-/** "gemini-4-argon-high" -> "gemini-4-argon"; names without an effort suffix are unchanged. */
-function stripEffortSuffix(model: string): string {
-  return model.replace(/-(?:low|medium|high|xhigh|max)$/i, '');
 }
