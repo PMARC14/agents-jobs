@@ -32,7 +32,7 @@ import {
   type RunningProcess,
   runCommand,
 } from './proc.js';
-import { createWorktree, collectWorktree } from './worktree.js';
+import { createWorktree, collectWorktree, mainCheckoutState, diffMainCheckout, type MainCheckoutState } from './worktree.js';
 import { WakeHold } from './wakehold.js';
 import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
@@ -211,6 +211,25 @@ export class JobManager {
       confirmed = false;
       this.logger.warn(`Lost job ${job.id} cleanup failed; keeping its slot`, error);
     });
+    // The sentinel is written after every output and before the record: the job did settle, only
+    // the record update was lost with its server.
+    const sentinel = this.store.readExit(job.id);
+    if (sentinel) {
+      this.store.write({
+        ...job,
+        ...(job.connector === this.connector.id ? { owner: this.owner, managerId: this.id } : {}),
+        state: sentinel.state,
+        reserved: !confirmed,
+        reason: sentinel.reason,
+        exitCode: sentinel.code,
+        finishedAt: sentinel.finishedAt,
+        awaitingInput: undefined,
+        pendingApproval: undefined,
+        orphanPreserved: undefined,
+      });
+      if (confirmed) this.cleanupTried.delete(job.id);
+      return;
+    }
     this.store.write({
       ...job,
       ...(job.connector === this.connector.id ? { owner: this.owner, managerId: this.id } : {}),
@@ -671,6 +690,7 @@ export class JobManager {
           if (job.worktree && !job.worktree.removed && busyWorktrees.has(job.worktree.path)) continue;
           if (job.worktree && !job.worktree.removed) busyWorktrees.add(job.worktree.path);
           // Reserve before spawning, under the same lock used by both forks.
+          await this.recordBaseline(job);
           job.reserved = true;
           job.manualRequeue = false;
           this.store.save(job, this.owner);
@@ -704,6 +724,7 @@ export class JobManager {
       job.progressNote = undefined;
       job.approvalReason = undefined;
       job.exitCode = undefined;
+      job.worktreeEscape = undefined;
       const command = this.connector.build({
         ...job,
         prompt: job.worktree
@@ -898,7 +919,42 @@ export class JobManager {
       job.reason = job.approvalReason;
       await this.recordQuota(job);
     }
+    if (job.state !== 'paused') await this.checkEscape(job);
+    if (!outcome.killFailed && (job.state === 'completed' || job.state === 'failed' || job.state === 'killed'))
+      this.store.writeExit(job.id, {
+        outcome: outcome.kind, code: outcome.code ?? null, signal: outcome.signal ?? null,
+        finishedAt: job.finishedAt!, state: job.state, ...(job.reason ? { reason: job.reason } : {}),
+      });
     this.store.save(job, this.owner);
+  }
+
+  private get collectWindows() { return join(this.config.home, 'collect-windows.json'); }
+  private readWindows(): { start: number; end: number; root: string; changed: string[]; headMoved: boolean }[] {
+    try { return JSON.parse(readFileSync(this.collectWindows, 'utf8')); } catch { return []; }
+  }
+
+  /** Baseline of the main checkout, taken under the queue lock just before the job is reserved. */
+  private async recordBaseline(job: JobMeta): Promise<void> {
+    if (!job.worktree || job.worktree.removed) return;
+    try {
+      atomicWrite(join(this.store.dir(job.id), 'main-baseline.json'), JSON.stringify(await mainCheckoutState(job.worktree.root, this.config.home)));
+    } catch (error) { this.logger.warn(`Job ${job.id} main checkout baseline failed`, error); }
+  }
+
+  /** A worktree job must not change the main checkout. Warns only; never changes the job's state. */
+  private async checkEscape(job: JobMeta): Promise<void> {
+    if (!job.worktree) return;
+    try {
+      const before = JSON.parse(readFileSync(join(this.store.dir(job.id), 'main-baseline.json'), 'utf8')) as MainCheckoutState;
+      const diff = diffMainCheckout(before, await mainCheckoutState(job.worktree.root, this.config.home));
+      const since = job.startedAt ?? job.createdAt;
+      for (const window of this.readWindows()) {
+        if (window.root !== job.worktree.root || window.end < since) continue;
+        diff.changed = diff.changed.filter(path => !window.changed.includes(path));
+        if (window.headMoved) diff.headMoved = false;
+      }
+      if (diff.changed.length || diff.headMoved) job.worktreeEscape = diff;
+    } catch (error) { this.logger.warn(`Job ${job.id} worktree escape check failed`, error); }
   }
 
   // A usage limit adds or extends the connector's pause (no reset time means until lifted). A
@@ -955,8 +1011,10 @@ export class JobManager {
           .map(job => this.status(job.id))
       );
     const job = this.store.get(jobId);
+    const exit = this.store.readExit(jobId);
     return {
       ...job,
+      ...(exit && terminal(job) ? { finishedAt: exit.finishedAt } : {}),
       steers: job.steers ?? 0,
       elapsedSec: ((job.finishedAt ?? Date.now()) - (job.startedAt ?? job.createdAt)) / 1000,
       stderr: this.tail(jobId, 'stderr'),
@@ -994,6 +1052,12 @@ export class JobManager {
       final: final.text,
       truncated: final.total > 20000,
       finalPath: job.finalPath,
+      finishedAt: (terminal(job) ? this.store.readExit(jobId)?.finishedAt : undefined) ?? job.finishedAt,
+      worktreeEscape: job.worktreeEscape,
+      warning: job.worktreeEscape
+        ? `Worktree escape: this job changed the main checkout (${[...job.worktreeEscape.changed.slice(0, 5), ...(job.worktreeEscape.headMoved ? ['HEAD moved'] : [])].join(', ')}${job.worktreeEscape.changed.length > 5 ? `, +${job.worktreeEscape.changed.length - 5} more` : ''}).`
+        : undefined,
+      resume: this.resumeLine(job),
       // Only once a job has stopped with no final text: while it runs, the
       // stdout tail is raw event JSON that would flood the caller's context.
       diagnostics:
@@ -1003,6 +1067,11 @@ export class JobManager {
     };
     if (options.markCollected && !['queued', 'running'].includes(result.state)) this.markCollected(jobId);
     return result;
+  }
+
+  private resumeLine(job: JobMeta) {
+    if (!job.sessionId || job.connector !== this.connector.id || !this.connector.resumeCommand) return undefined;
+    return { command: this.connector.resumeCommand(job.sessionId), sessionId: job.sessionId, cwd: job.cwd };
   }
 
   /** Called only after an explicit tool has successfully built its result. */
@@ -1124,6 +1193,7 @@ export class JobManager {
         pauseModel: undefined,
         exitCode: undefined,
         verify: undefined,
+        worktreeEscape: undefined,
         createdAt: Date.now(),
         updatedAt: Date.now(),
         startedAt: undefined,
@@ -1167,7 +1237,18 @@ export class JobManager {
       );
       if (busy)
         throw new Error(`Job ${busy.id} still uses this worktree; wait for it to stop first`);
+      const root = job.worktree.root;
+      const start = Date.now();
+      const before = await mainCheckoutState(root, this.config.home).catch(() => undefined);
       const result = await collectWorktree(job.worktree, this.store.path(jobId, 'patch'), remove, this.config.home);
+      const after = before && await mainCheckoutState(root, this.config.home).catch(() => undefined);
+      if (before && after) {
+        const diff = diffMainCheckout(before, after);
+        if (diff.changed.length || diff.headMoved) {
+          const horizon = start - 7 * 86400000;
+          atomicWrite(this.collectWindows, JSON.stringify([...this.readWindows().filter(window => window.end > horizon), { start, end: Date.now(), root, ...diff }]));
+        }
+      }
       if (job.worktree.removed && job.state === 'paused') job.pauseCleared = true;
       this.store.write(job);
       if (job.worktree.removed)

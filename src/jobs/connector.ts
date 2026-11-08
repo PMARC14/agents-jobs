@@ -86,6 +86,8 @@ export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   supersededBy?: string;
   /** Working directory supplied before creating an isolated worktree. */
   originalCwd?: string;
+  /** Set at settle when a worktree job changed the main checkout; a warning, not a failure. */
+  worktreeEscape?: { changed: string[]; headMoved: boolean };
 }
 
 export interface JobEvent {
@@ -117,6 +119,8 @@ export interface Connector {
   build(job: JobSpec): { exe: string; args: string[]; stdin: string; stdinPlan?: StdinPlan };
   parse(line: string, stream: 'stdout' | 'stderr'): JobEvent | null;
   sandboxDirs(job: JobSpec): string[];
+  /** Interactive CLI command that continues a native session; run it in the job's cwd. */
+  resumeCommand?(sessionId: string): string;
   /** Future connectors may return temporary project config files for their bridge. */
   bridgeConfig?(job: JobSpec): { args?: string[]; files?: { path: string; content: string; cleanup: boolean }[] };
 

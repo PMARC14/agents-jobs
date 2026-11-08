@@ -167,6 +167,10 @@ export class CodexConnector implements Connector {
     return codexBridge(job);
   }
 
+  resumeCommand(sessionId: string) {
+    return `codex resume ${sessionId}`;
+  }
+
   build(job: JobSpec) {
     if (job.transport === 'app-server')
       return buildAppServer(job, this.resolve().command, this.bridgeConfig(job));

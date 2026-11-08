@@ -155,6 +155,10 @@ export class AgyConnector implements Connector {
     return job.worktree ? [job.worktree.gitDir] : [];
   }
 
+  resumeCommand(sessionId: string) {
+    return `agy --conversation ${sessionId}`;
+  }
+
   build(job: JobSpec): ReturnType<Connector['build']> & { env: NodeJS.ProcessEnv } {
     const prompt = this.bridgeInstalled()
       ? `If you need a decision or information from the orchestrator, call \`ask_orchestrator\`; use \`report_progress\` for milestone notes.\n\n${job.prompt}`
