@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import type { JobSpec } from '../jobs/connector.js';
 import { READ_ONLY_COMMANDS } from '../connectors/agy/agyCommandBuilder.js';
@@ -13,11 +13,22 @@ export interface PreToolUse {
 function canonical(path: string): string {
   let ancestor = resolve(path);
   const parts: string[] = [];
+  let links = 0;
   while (true) {
     try {
-      return resolve(realpathSync.native(ancestor), ...parts.reverse());
+      return resolve(realpathSync.native(ancestor), ...[...parts].reverse());
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      // A dangling symlink: canonicalize its target, since a write would create it there.
+      let target: string | undefined;
+      try {
+        if (lstatSync(ancestor).isSymbolicLink()) target = resolve(dirname(ancestor), readlinkSync(ancestor));
+      } catch { /* not a link: walk up */ }
+      if (target) {
+        if (++links > 40) throw error;
+        ancestor = target;
+        continue;
+      }
       const parent = dirname(ancestor);
       if (parent === ancestor) throw error;
       parts.push(basename(ancestor));

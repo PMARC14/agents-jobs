@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { JobMeta } from './connector.js';
 import type { ApprovalDecision } from './stdin.js';
 import { publishAnswer } from './bridge.js';
-import { readAnswerFile } from './question-claim.js';
+import { readAnswerFile, TRANSIENT_FS_CODES } from './question-claim.js';
 
 export interface ApprovalMailbox {
   id: string;
@@ -37,7 +37,18 @@ export function readApproval(dir: string): ApprovalMailbox | undefined {
 }
 
 export function sampleApproval(dir: string, job: JobMeta): boolean {
-  const approval = readApproval(dir);
+  let approval: ApprovalMailbox | undefined;
+  try {
+    approval = readApproval(dir);
+  } catch (error) {
+    // A transient read or half-written file means no change this tick; the next sample retries.
+    if (
+      error instanceof SyntaxError ||
+      TRANSIENT_FS_CODES.includes((error as NodeJS.ErrnoException).code ?? '')
+    )
+      return false;
+    throw error;
+  }
   const previous = JSON.stringify([job.pendingApproval, job.approvalReason]);
   const answered = approval && readAnswerFile(approvalAnswerPath(dir, approval.id)) !== undefined;
   if (answered) {

@@ -871,3 +871,16 @@ for (const decision of ['decline', 'acceptForSession'] as const)
       await f.cleanup();
     }
   });
+
+
+test("agent_answer decision decline answers a pending elicitation instead of throwing", async () => {
+  const f = setup();
+  try {
+    const { jobId } = await f.manager.start({ prompt: JSON.stringify({ elicitation: true }), cwd: f.home, transport: "app-server" });
+    await f.manager.watch(jobId, 10, { untilNextEvent: {} });
+    const out = await f.manager.respond(jobId, "decline");
+    assert.equal(out.responded, true);
+    await until(() => f.manager.store.get(jobId).state === "completed");
+    assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), { action: "decline" });
+  } finally { await f.cleanup(); }
+});
