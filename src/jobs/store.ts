@@ -75,13 +75,17 @@ export interface ExitSentinel {
   finishedAt: number;
   state: 'completed' | 'failed' | 'killed';
   reason?: string;
+  /** Settled facts recovery must restore, so a crash cannot turn verify_failed into completed. */
+  verify?: JobMeta['verify'];
+  error?: string;
+  worktreeEscape?: JobMeta['worktreeEscape'];
 }
 
 export function failureReason(job: JobMeta): FailureReason | undefined {
   if (job.state === 'queued' || job.state === 'running') return undefined;
   if (job.verify && !job.verify.passed && job.state === 'completed') return 'verify_failed';
   if (job.state === 'completed') return undefined;
-  const reasons: Record<string, FailureReason> = { usage_limit: 'quota_exhausted', timeout: 'timeout', cancelled: 'cancelled', stalled: 'stalled', 'kill-failed': 'kill_failed', owner_gone: 'lost', superseded: 'superseded' };
+  const reasons: Record<string, FailureReason> = { usage_limit: 'quota_exhausted', timeout: 'timeout', cancelled: 'cancelled', stalled: 'stalled', 'kill-failed': 'kill_failed', owner_gone: 'lost', superseded: 'superseded', approval_hook_inactive: 'approval_hook_inactive' };
   const known = reasons[job.reason ?? ''] ?? (job.state === 'lost' ? 'lost' : undefined);
   if (known) return known;
   if (/\b(?:sign[-_ ]?in|log[-_ ]?in|auth|auth(?:enticat|oriz)\w*|unauthori[sz]ed|credentials|api[-_ ]?key)\b/i.test(job.error ?? '')) return 'auth';

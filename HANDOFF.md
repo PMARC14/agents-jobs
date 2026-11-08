@@ -20,10 +20,10 @@ src/
     approvals.ts              # agy approval mailbox and decisions
     manager.ts                # queue, ownership, worker lifecycle and input routing
 scripts/
-  build.mjs                   # clean dist and compile
+  build.mjs                   # compile into dist.tmp, swap into dist only on success
   test-env.mjs                # worktree-local test home and temporary files
   install-agy-bridge.sh       # global agy bridge registration
-  install-agy-hooks.sh        # named global agy approval hook registration
+  install-agy-hooks.sh        # global agy approval hook registration plus the stable shim in ~/.agent-jobs/hooks
 docs/agent-jobs.md             # behavior and installation reference
 ```
 
@@ -36,7 +36,7 @@ Add a connector folder and one entry to `src/connectors/index.ts`. Both prefixes
 3. Run `npm test` twice. Each run cleans and rebuilds `dist`, then runs the fake-worker suite.
 4. Run `git diff --check` and the doc-style checker on changed docs.
 
-Two consecutive `npm test` runs each pass 407 tests, with zero failures, cancellations or skips (131.0 s and 156.7 s). `npm run lint` and `git diff --check` pass. The doc-style checker reports three files and zero warnings.
+Two consecutive `npm test` runs each pass 441 tests, with zero failures, cancellations or skips (142.9 s and 141.1 s). `npm run lint` and `git diff --check` pass. The doc-style checker reports three files and zero warnings.
 
 The agy approval suite runs a fake agy process with the real `node dist/index.js hook agy-pretool` subcommand. It checks approval task events, all four decisions, timeout, no-op paths, in-mode calls, workspace boundaries, symlinks and installer preservation. The hook fixture uses the agy 1.5.3 camelCase `PreToolUse` contract. Codex fake app-server tests cover elicitation question tasks, form content, enum choices and timeout declines. Model/effort tests cover both connectors, immediate results, persisted metadata, follow-ups and retries.
 
@@ -45,6 +45,7 @@ The agy approval suite runs a fake agy process with the real `node dist/index.js
 ## Integration
 
 - Scheduling and hand-offs: `jobs/scheduling.ts` (pools, advisory, learning) and `jobs/handoff.ts` (failover, Claude Code hand-offs); see `docs/agent-jobs.md`. The failover resume line is a command only for the manager's own connector; otherwise it names connector, session and cwd.
+- Fail-closed approvals: on-request agy jobs hold broad session permissions, so `launch()` in `jobs/manager.ts` watches `toolStep` events (agy `step_update` with `step_type: "tool"`) and stops the job with `approval_hook_inactive` when the hook's `hook-seen` marker is missing 2 s later. The registered hook command is the shim `~/.agent-jobs/hooks/agy-pretool.mjs` (`AGY_HOOKS_SHIM_PATH` overrides it in tests), which imports `dist/hooks/agy-pretool.js` and prints `{}` if that fails. Reasons are in `docs/agent-jobs.md#agy-approval-hook`.
 - Lifecycle: `exit.json` sentinel (store `writeExit`/`readExit`), worktree-escape check (`mainCheckoutState` in `jobs/worktree.ts`, baseline `main-baseline.json` per job) and connector `resumeCommand`; see `docs/agent-jobs.md`.
 Run the installers from the final checkout after building; see [Worktrees and bridge](docs/agent-jobs.md#worktrees-and-bridge). The global agy hook uses the orchestrator-approved timeout ceiling; each job enforces its own approval timeout. Neither installer has been run against user configuration in this worktree.
 

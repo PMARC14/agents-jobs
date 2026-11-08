@@ -296,9 +296,8 @@ export class AgyConnector implements Connector {
     }
     if (data.event === 'step_update') {
       const message = data.step_update?.tool_info?.error?.message;
-      return typeof message === 'string' && QUOTA_PATTERN.test(message)
-        ? quotaEvent(message)
-        : null;
+      if (typeof message === 'string' && QUOTA_PATTERN.test(message)) return quotaEvent(message);
+      return data.step_update?.step_type === 'tool' ? { toolStep: true } : null;
     }
     if (data.event !== 'result' || !data.result) return null;
     const result = data.result;

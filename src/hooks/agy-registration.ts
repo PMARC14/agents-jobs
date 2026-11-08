@@ -1,14 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 export const AGY_HOOK_TIMEOUT_SEC = 86400;
 export const agyHooksPath = () => join(homedir(), '.gemini', 'config', 'hooks.json');
+/** Stable shim outside the checkout, so rebuilding or deleting dist never breaks the registered command. */
+export const agyShimPath = () =>
+  process.env.AGY_HOOKS_SHIM_PATH || join(homedir(), '.agent-jobs', 'hooks', 'agy-pretool.mjs');
 export function agyHookCommand() {
   const quote = (value: string) =>
     process.platform === 'win32' ? `"${value}"` : `'${value.replace(/'/g, `'"'"'`)}'`;
-  return `${quote(process.execPath)} ${quote(fileURLToPath(new URL('../index.js', import.meta.url)))} hook agy-pretool`;
+  return `${quote(process.execPath)} ${quote(agyShimPath())}`;
 }
 
 export function requireAgyHook(path: string, timeoutMin: number) {
