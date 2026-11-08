@@ -145,9 +145,25 @@ export class JobStore {
       .flatMap(id => {
         if (!/^[a-zA-Z0-9-]+$/.test(id)) return [];
         if (!existsSync(join(this.dir(id), 'meta.json'))) return [];
-        return [this.get(id)];
+        const job = this.readForList(id);
+        return job ? [job] : [];
       })
       .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  /** One unreadable job must never fail a listing: another server may prune it mid-scan. */
+  private readForList(id: string): JobMeta | undefined {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        return this.get(id);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        // Windows reports these briefly while meta.json is atomically replaced.
+        if (!['EBUSY', 'EPERM', 'EACCES'].includes(code)) return undefined;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+    return undefined;
   }
 
   save(meta: JobMeta, owner: Owner): void {

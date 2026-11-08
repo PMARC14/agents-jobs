@@ -162,3 +162,22 @@ test('explicit failure reasons outrank auth text and auth fallback matches whole
   for (const error of ['Please sign in', 'login failed', 'authentication failed', 'unauthorized', 'API key missing', 'auth failed'])
     assert.equal(failureReason(meta('unused', { state: 'failed', error })), 'auth');
 });
+
+test('list survives a job that disappears, is briefly locked, or is corrupt mid-scan', () => {
+  const f = fixture();
+  try {
+    const store = new JobStore(f.home);
+    for (const id of ['gone', 'busy', 'corrupt', 'fine']) store.create(meta(f.home, { id }), 'p');
+    const get = store.get.bind(store);
+    let busy = 0;
+    store.get = (id: string) => {
+      if (id === 'gone') throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      if (id === 'corrupt') throw new SyntaxError('Unexpected end of JSON input');
+      if (id === 'busy' && busy++ === 0) throw Object.assign(new Error('busy'), { code: 'EPERM' });
+      return get(id);
+    };
+    assert.deepEqual(store.list().map(job => job.id).sort(), ['busy', 'fine']);
+  } finally {
+    f.cleanup();
+  }
+});
