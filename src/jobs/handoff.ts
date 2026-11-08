@@ -1,0 +1,133 @@
+import { statSync } from 'node:fs';
+import type { JobMeta } from './connector.js';
+import { runCommand } from './proc.js';
+
+/** Hand-off summaries between connectors and between Claude Code and a worker. */
+
+export const FAILOVER_LIMIT = 4096;
+export const CLAUDE_LIMIT = 2048;
+
+const clip = (text: string, max: number, fromEnd = false) => {
+  const value = text.trim();
+  if (value.length <= max) return value;
+  return fromEnd ? `…${value.slice(value.length - max + 1)}` : `${value.slice(0, max - 1)}…`;
+};
+
+/** Changed files in the job's directory from `git status` and, for worktrees, commits since the base. Never throws. */
+export async function changedFiles(job: Pick<JobMeta, 'cwd' | 'worktree'>): Promise<string[]> {
+  const files = new Set<string>();
+  try {
+    const status = await runCommand('git', ['status', '--porcelain', '-uall'], job.cwd, 15000);
+    for (const line of status.split(/\r?\n/)) if (line.trim()) files.add(line.trim());
+    if (job.worktree?.baseSha) {
+      const committed = await runCommand('git', ['diff', '--name-status', job.worktree.baseSha, 'HEAD'], job.cwd, 15000);
+      for (const line of committed.split(/\r?\n/)) if (line.trim()) files.add(line.trim().replace(/\s+/g, ' '));
+    }
+  } catch { /* Not a repository, or git unavailable: no file list. */ }
+  return [...files];
+}
+
+const fileLines = (files: string[], max: number) => {
+  let out = '';
+  let shown = 0;
+  for (const file of files) {
+    if (out.length + file.length + 1 > max) break;
+    out += `${file}\n`;
+    shown++;
+  }
+  return `${out.trimEnd()}${shown < files.length ? `\n… ${files.length - shown} more` : ''}`;
+};
+
+export interface JobHandoffInput {
+  job: JobMeta;
+  prompt: string;
+  final: string;
+  notes: string;
+  files: string[];
+  /** Native resume command when the job's connector can produce one. */
+  resumeCommand?: string;
+}
+
+const resumeText = ({ job, resumeCommand }: JobHandoffInput) =>
+  job.sessionId
+    ? resumeCommand
+      ? `${resumeCommand} (cwd ${job.cwd})`
+      : `${job.connector} session ${job.sessionId} (cwd ${job.cwd})`
+    : 'none (no native session recorded)';
+
+const stateText = (job: JobMeta) =>
+  `${job.state}${job.reason ? ` (${job.reason})` : ''}${job.error ? `: ${clip(job.error, 200)}` : ''}`;
+
+/** Compact hand-off that opens the prompt of a job continuing another connector's work; about 4 KB at most. */
+export function failoverHandoff(input: JobHandoffInput): string {
+  const { job } = input;
+  const text = [
+    `## Hand-off from job ${job.id} (${job.connector}${job.model ? `, ${job.model}` : ''})`,
+    `Another agent started this work and stopped. Continue it; do not redo finished work. State: ${stateText(job)}.`,
+    '',
+    '### Original task',
+    clip(input.prompt, 1000),
+    '',
+    '### Done so far',
+    clip(input.final, 1000, true) || 'No final message was recorded.',
+    ...(input.notes.trim() ? ['', '### Progress notes', clip(input.notes, 400, true)] : []),
+    '',
+    '### Files changed (git status in its directory)',
+    input.files.length ? fileLines(input.files, 600) : 'none detected',
+    '',
+    '### Remaining',
+    'Not recorded. Compare the original task with the work above and the files in the working directory, then finish what is missing.',
+    '',
+    `### Old job's resume line`,
+    resumeText(input),
+    '',
+    '## Task',
+  ].join('\n');
+  return clip(text, FAILOVER_LIMIT - 1) + '\n';
+}
+
+export function validateTranscript(path: string): void {
+  let stat;
+  try { stat = statSync(path); } catch { throw new Error(`handoff.transcriptPath does not exist: ${path}`); }
+  if (!stat.isFile()) throw new Error(`handoff.transcriptPath is not a file: ${path}`);
+}
+
+/** Section prepended to a worker prompt for a Claude Code hand-off. The transcript is referenced, never copied. */
+export function claudeToWorkerHandoff(handoff: { summary: string; transcriptPath?: string }): string {
+  if (handoff.transcriptPath) validateTranscript(handoff.transcriptPath);
+  return [
+    '## Hand-off from Claude Code',
+    handoff.summary.trim(),
+    ...(handoff.transcriptPath ? ['', `Read the transcript at ${handoff.transcriptPath} for detail; it is read-only.`] : []),
+    '',
+    '## Task',
+    '',
+  ].join('\n');
+}
+
+/** Compact hand-off for Claude Code to continue a worker's job; about 2 KB at most. */
+export function workerToClaudeHandoff(input: JobHandoffInput & { question?: string }): string {
+  const { job } = input;
+  const open = [
+    input.question ? `Waiting on: ${clip(input.question, 300)}` : '',
+    job.pendingApproval ? `Approval pending: ${clip(job.pendingApproval.summary, 200)}` : '',
+    job.error ? `Error: ${clip(job.error, 300)}` : '',
+    job.worktreeEscape ? `Worktree escape: changed the main checkout (${job.worktreeEscape.changed.slice(0, 3).join(', ')})` : '',
+  ].filter(Boolean);
+  const text = [
+    `Hand-off from ${job.connector} job ${job.id}${job.model ? ` (${job.model})` : ''}`,
+    `State: ${stateText(job)}`,
+    '',
+    'Done:',
+    clip(input.final, 900, true) || 'No final message recorded.',
+    '',
+    'Files changed:',
+    input.files.length ? fileLines(input.files, 400) : 'none detected',
+    '',
+    'Open questions:',
+    open.length ? open.join('\n') : 'none recorded',
+    '',
+    `Resume: ${resumeText(input)}`,
+  ].join('\n');
+  return clip(text, CLAUDE_LIMIT);
+}

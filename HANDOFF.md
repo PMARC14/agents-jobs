@@ -44,6 +44,7 @@ The agy approval suite runs a fake agy process with the real `node dist/index.js
 
 ## Integration
 
+- Scheduling and hand-offs: `jobs/scheduling.ts` (pools, advisory, learning) and `jobs/handoff.ts` (failover, Claude Code hand-offs); see `docs/agent-jobs.md`. The failover resume line is a command only for the manager's own connector; otherwise it names connector, session and cwd.
 - Lifecycle: `exit.json` sentinel (store `writeExit`/`readExit`), worktree-escape check (`mainCheckoutState` in `jobs/worktree.ts`, baseline `main-baseline.json` per job) and connector `resumeCommand`; see `docs/agent-jobs.md`.
 Run the installers from the final checkout after building; see [Worktrees and bridge](docs/agent-jobs.md#worktrees-and-bridge). The global agy hook uses the orchestrator-approved timeout ceiling; each job enforces its own approval timeout. Neither installer has been run against user configuration in this worktree.
 
