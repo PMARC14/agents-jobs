@@ -129,7 +129,7 @@ Workers call `ask_orchestrator` for decisions and `report_progress` for mileston
 
 Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final checkout. The installer adds the named `agent-jobs-approvals` entry to `~/.gemini/config/hooks.json`, with a `PreToolUse` matcher of `*`. It backs up changed configuration and preserves other named hooks. `--uninstall` removes only this entry and the shim. `AGY_HOOKS_CONFIG_PATH` and `AGY_HOOKS_SHIM_PATH` redirect the installer, and the launch check, for tests.
 
-The registered command runs a stable shim, `~/.agent-jobs/hooks/agy-pretool.mjs`, that uses only Node built-ins. It reads stdin fully, then imports the checkout's `dist/hooks/agy-pretool.js` (path embedded at install). If the import fails, for example while `dist` is rebuilding, it prints `{}` and exits 0. `npm run build` compiles into `dist.tmp` and swaps it in only when `tsc` succeeds, so a failed compile keeps the previous `dist`.
+The registered command runs a stable shim, `~/.agent-jobs/hooks/agy-pretool.mjs`, that uses only Node built-ins. It reads stdin fully, then imports the checkout's `dist/hooks/agy-pretool.js` (path embedded at install). If the import fails, for example while `dist` is rebuilding, it prints nothing (agy reads `{}` as a deny) and exits 0. `npm run build` compiles into `dist.tmp` and swaps it in only when `tsc` succeeds, so a failed compile keeps the previous `dist`.
 
 The registered handler has a 24-hour outer timeout. Each job enforces its exact `approvalTimeoutMin` inside the hook. Set `AGENT_JOBS_AGY_HOOK_TIMEOUT_SEC` when installing to change the ceiling. Launches require an enabled registration of the shim command with sufficient timeout.
 
