@@ -30,10 +30,10 @@ jobs:
       uses: actions/setup-node@v4
       with:
         node-version: ${{ matrix.node-version }}
-        cache: 'yarn'
+        cache: 'npm'
     
     - name: Install dependencies
-      run: yarn install --frozen-lockfile
+      run: npm ci
     
     - name: Lint TypeScript
       run: npm run lint
@@ -75,10 +75,10 @@ jobs:
       uses: actions/setup-node@v4
       with:
         node-version: '20.x'
-        cache: 'yarn'
+        cache: 'npm'
     
     - name: Install dependencies
-      run: yarn install --frozen-lockfile
+      run: npm ci
     
     - name: Build
       run: npm run build
@@ -98,30 +98,4 @@ jobs:
         echo "Package size: $SIZE bytes"
         if [ $SIZE -gt 10485760 ]; then
           echo "Warning: Package size exceeds 10MB"
-        fi
-
-  docs-build:
-    runs-on: ubuntu-latest
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    
-    - name: Setup Node.js
-      uses: actions/setup-node@v4
-      with:
-        node-version: '20.x'
-        cache: 'yarn'
-    
-    - name: Install dependencies
-      run: yarn install --frozen-lockfile
-    
-    - name: Build documentation
-      run: npm run docs:build
-    
-    - name: Verify docs build
-      run: |
-        if [ ! -d "docs/.vitepress/dist" ]; then
-          echo "Documentation build failed"
-          exit 1
         fi

@@ -10,9 +10,9 @@ import { spawnStats } from './spawn-stats.js';
 import { finalSpawnOptions, safeSpawn, spawnOptions } from './proc.js';
 import { COMPILER_SPAWN_OPTIONS, CREATE_NO_WINDOW, CREATE_SUSPENDED, JOB_WRAPPER_SOURCE, LAUNCHER_CREATE_FLAGS } from './jobobject.js';
 import { getUsage, POWER_TTL_MS } from './usage-cache.js';
-import { TrafficLog, describeError, redactPaths } from '../tools/traffic-log.js';
-import { registerStandaloneTools, legacyTools } from '../tools/index.js';
-import type { UnifiedTool } from '../tools/registry.js';
+import { TrafficLog, describeError, redactPaths } from '../server/traffic-log.js';
+import { registerStandaloneTools } from '../server/tools.js';
+import type { UnifiedTool } from '../server/registry.js';
 type ToolRegistry = UnifiedTool[];
 
 // ---- Argon #3: idle servers spawn nothing ----
@@ -159,21 +159,7 @@ test('error logs redact home paths, cap stacks at 2 KB and never include argumen
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-// ---- Simplification 14: legacy tools hidden by default ----
-test('legacy non-agent tools register only with CODEX_MCP_LEGACY_TOOLS=1', () => {
-  const kept = ['health', 'codex_usage', 'codex_selftest', 'codex_debug_log'];
-  const hidden: ToolRegistry = [];
-  registerStandaloneTools(hidden, {});
-  assert.deepEqual(hidden.map(tool => tool.name).sort(), [...kept].sort());
-  const shown: ToolRegistry = [];
-  registerStandaloneTools(shown, { CODEX_MCP_LEGACY_TOOLS: '1' });
-  const names = shown.map(tool => tool.name);
-  for (const name of [...kept, ...legacyTools.map(tool => tool.name)]) assert.ok(names.includes(name), name);
-  for (const name of ['ask-codex', 'batch-codex', 'review-changes', 'do-act', 'brainstorm', 'fetch-chunk', 'timeout-test', 'image-gen', 'list-skills', 'list-sessions', 'help', 'ping', 'version'])
-    assert.ok(names.includes(name) && !hidden.some(tool => tool.name === name), name);
-});
 
-// ---- Simplification 13: default transport ----
 test('a job without an explicit transport uses the connector default, exec stays selectable', async () => {
   const f = fixture();
   const base = fakeConnector(f.script);

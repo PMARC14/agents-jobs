@@ -1,25 +1,21 @@
 {
-  "name": "@trishchuk/codex-mcp-tool",
+  "name": "agent-jobs",
   "version": "2.6.0",
-  "mcpName": "io.github.x51xxx/codex-mcp-tool",
-  "description": "MCP server for Codex CLI integration",
+  "description": "MCP background agents for Codex and agy",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "codex-mcp": "dist/index.js"
+    "agent-jobs": "dist/index.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node scripts/build.mjs",
     "start": "node dist/index.js",
-    "dev": "tsc && node dist/index.js",
-    "test": "npm run build && node --test \"dist/**/*.test.js\"",
+    "dev": "npm run build && node dist/index.js",
+    "test": "npm run build && node --import ./scripts/test-env.mjs --test \"dist/**/*.test.js\"",
     "lint": "tsc --noEmit",
     "format": "prettier --write \"src/**/*.{ts,js,json,md}\" \"docs/**/*.{md,json}\" \"*.{md,json}\"",
     "format:check": "prettier --check \"src/**/*.{ts,js,json,md}\" \"docs/**/*.{md,json}\" \"*.{md,json}\"",
-    "prepublishOnly": "echo '⚠️  Remember to test locally first!' && npm run build",
-    "docs:dev": "vitepress dev docs",
-    "docs:build": "vitepress build docs",
-    "docs:preview": "vitepress preview docs"
+    "prepublishOnly": "echo '\u26a0\ufe0f  Remember to test locally first!' && npm run build"
   },
   "keywords": [
     "mcp",
@@ -60,7 +56,10 @@
     "dist/",
     "server.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "scripts/install-agy-bridge.sh",
+    "docs/agent-jobs.md",
+    "HANDOFF.md"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
@@ -70,16 +69,10 @@
   },
   "devDependencies": {
     "@types/cross-spawn": "^6.0.6",
-    "@types/inquirer": "^9.0.0",
     "@types/node": "^18.19.124",
-    "archiver": "^7.0.1",
-    "mermaid": "^11.9.0",
     "prettier": "^3.6.2",
-    "prismjs": "^1.30.0",
     "tsx": "^4.20.5",
-    "typescript": "^5.0.0",
-    "vitepress": "^1.6.4",
-    "vitepress-plugin-mermaid": "^2.0.17"
+    "typescript": "^5.0.0"
   },
   "publishConfig": {
     "access": "public"

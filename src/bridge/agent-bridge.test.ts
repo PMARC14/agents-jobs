@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { fixture, until } from '../jobs/test-helpers.js';
 import { createBridge } from './agent-bridge.js';
-import { buildAppServer } from '../connectors/codexAppServer.js';
+import { buildAppServer } from '../connectors/codex/codexAppServer.js';
 import type { JobSpec } from '../jobs/connector.js';
 import { claimQuestion, releaseQuestion } from '../jobs/question-claim.js';
 

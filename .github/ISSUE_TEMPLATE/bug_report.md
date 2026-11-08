@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a bug in Codex MCP Tool
+about: Report a bug in agent-jobs
 title: '[BUG] '
 labels: bug
 assignees: ''
@@ -10,15 +10,15 @@ assignees: ''
 <!-- A clear and concise description of what the bug is -->
 
 ## Environment
-- **Node.js version**: 
-- **npm version**: 
-- **Operating System**: 
-- **MCP Client**: 
+- **Node.js version**:
+- **npm version**:
+- **Operating System**:
+- **MCP Client**:
   - [ ] Claude Desktop
   - [ ] Claude Code
   - [ ] Other (please specify):
-- **Codex CLI version**: <!-- Run: codex --version -->
-- **Codex MCP Tool version**: 
+- **CLI versions (Codex and/or agy)**: <!-- Run: codex --version -->
+- **agent-jobs version**:
 
 ## To Reproduce
 Steps to reproduce the behavior:
@@ -39,8 +39,8 @@ Steps to reproduce the behavior:
 ```
 
 ## MCP Tool Used
-- [ ] ask-codex
-- [ ] brainstorm
+- [ ] Codex background agents
+- [ ] agy background agents
 - [ ] ping
 - [ ] help
 - [ ] fetch-chunk

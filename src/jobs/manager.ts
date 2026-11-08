@@ -300,6 +300,9 @@ export class JobManager {
     if (options.verifyTimeoutMin !== undefined && (!Number.isFinite(options.verifyTimeoutMin) || options.verifyTimeoutMin <= 0))
       throw new Error('verifyTimeoutMin must be positive');
     if (!Number.isFinite(options.stallTimeoutMin ?? 10) || (options.stallTimeoutMin ?? 10) < 0) throw new Error('stallTimeoutMin must be non-negative');
+    for (const [option, values] of Object.entries(this.connector.unsupportedOptions ?? {})) {
+      if (values.includes((options as any)[option])) throw new Error(`${this.connector.id} does not support ${option}: ${String((options as any)[option])}`);
+    }
     if (options.transport !== undefined && !['exec', 'app-server'].includes(options.transport)) throw new Error('Unknown job transport');
     if (options.approvals !== undefined && !['never', 'on-request'].includes(options.approvals)) throw new Error('approvals must be never or on-request');
     if (!Number.isFinite(options.approvalTimeoutMin ?? 30) || (options.approvalTimeoutMin ?? 30) <= 0) throw new Error('approvalTimeoutMin must be positive');

@@ -1,0 +1,272 @@
+#!/usr/bin/env node
+
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  SetLevelRequestSchema,
+  CallToolRequest,
+  ListToolsRequest,
+  SetLevelRequest,
+  Tool,
+  CallToolResult,
+  CreateTaskResult,
+} from '@modelcontextprotocol/sdk/types.js';
+import { installRequestErrorReporting, trafficLog } from './traffic-log.js';
+import { Logger } from './logger.js';
+import { PROTOCOL, ToolArguments } from './types.js';
+
+import {
+  getToolDefinitions,
+  executeTool,
+  toolExists,
+  jobManagers,
+  connectors,
+  managerForTool,
+} from './tools.js';
+import { ProgressReporter } from './progress.js';
+import { executeJobWatch, needsJobWatch } from './job-watch-progress.js';
+import { registerMcpTasks, TaskStdioTransport, taskCapabilities } from './mcp-tasks.js';
+
+const capabilities = {
+  tools: {},
+  logging: {},
+  tasks: taskCapabilities,
+};
+
+const server = new Server(
+  {
+    name: 'agents',
+    version: '2.6.0',
+  },
+  {
+    capabilities,
+  }
+);
+installRequestErrorReporting(server);
+const mcpTasks = registerMcpTasks(
+  server,
+  connectors.map(entry => entry.prefix),
+  Object.fromEntries(connectors.map(entry => [entry.prefix, jobManagers[entry.id]])),
+  {
+    capabilities,
+  }
+);
+
+function startProgressUpdates(operationName: string, progressToken?: string | number) {
+  // Per-request state
+  const state = {
+    isProcessing: true,
+    currentOperationName: operationName,
+    latestOutput: '',
+  };
+
+  const reporter = new ProgressReporter(progressToken, async params => {
+    try {
+      await server.notification({ method: PROTOCOL.NOTIFICATIONS.PROGRESS, params });
+    } catch (error) {
+      Logger.error('Failed to send progress notification:', error);
+    }
+  });
+
+  void reporter.send(`Starting ${operationName}`);
+
+  // Keep client alive with periodic updates
+  const progressInterval = setInterval(async () => {
+    if (state.isProcessing && progressToken !== undefined) {
+      // Include latest output if available
+      const baseMessage = `${operationName} is working`;
+      const outputPreview = state.latestOutput.slice(-150).trim(); // Last 150 chars
+      const message = outputPreview
+        ? `${baseMessage}\n📝 Output: ...${outputPreview}`
+        : baseMessage;
+
+      await reporter.send(message);
+    } else if (!state.isProcessing) {
+      clearInterval(progressInterval);
+    }
+  }, PROTOCOL.KEEPALIVE_INTERVAL); // Every 25 seconds
+
+  return { interval: progressInterval, progressToken, state, reporter };
+}
+
+function stopProgressUpdates(
+  progressData: {
+    interval: NodeJS.Timeout;
+    reporter: ProgressReporter;
+    progressToken?: string | number;
+    state?: any;
+  },
+  success: boolean = true
+) {
+  const operationName = progressData.state?.currentOperationName || ''; // Get from state
+  if (progressData.state) {
+    progressData.state.isProcessing = false;
+  }
+  clearInterval(progressData.interval);
+
+  void progressData.reporter.send(
+    success ? `${operationName} completed successfully` : `${operationName} failed`
+  );
+}
+// logging/setLevel
+server.setRequestHandler(
+  SetLevelRequestSchema,
+  async (request: SetLevelRequest): Promise<Record<string, never>> => {
+    Logger.setLevel(request.params.level);
+    Logger.debug(`Log level updated to '${request.params.level}' via client request.`);
+    return {};
+  }
+);
+
+// tools/list
+server.setRequestHandler(
+  ListToolsRequestSchema,
+  async (_request: ListToolsRequest): Promise<{ tools: Tool[] }> => {
+    return { tools: getToolDefinitions() as unknown as Tool[] };
+  }
+);
+
+// tools/get
+server.setRequestHandler(
+  CallToolRequestSchema,
+  async (request: CallToolRequest, extra): Promise<CallToolResult | CreateTaskResult> => {
+    const toolName: string = request.params.name;
+
+    if (request.params.task !== undefined) {
+      return mcpTasks.call(toolName, request.params.arguments || {}, request.params._meta);
+    }
+
+    if (toolExists(toolName)) {
+      // Check if client requested progress updates
+      const progressToken = (request.params as any)._meta?.progressToken;
+
+      // Start progress updates if client requested them
+      const watching = needsJobWatch(toolName);
+      const progressData = watching ? undefined : startProgressUpdates(toolName, progressToken);
+
+      try {
+        // Get prompt and other parameters from arguments with proper typing
+        const args: ToolArguments = (request.params.arguments as ToolArguments) || {};
+
+        Logger.toolInvocation(toolName, request.params.arguments);
+
+        // Execute the tool using the unified registry with progress callback
+        const result = watching
+          ? await executeJobWatch(toolName, args, {
+              progressToken,
+              signal: extra.signal,
+              manager: managerForTool(toolName),
+              notify: params =>
+                extra.sendNotification({
+                  method: PROTOCOL.NOTIFICATIONS.PROGRESS,
+                  params,
+                }),
+            })
+          : await executeTool(
+              toolName,
+              args,
+              newOutput => {
+                if (progressData?.state) {
+                  progressData.state.latestOutput = newOutput;
+                }
+              },
+              extra.signal
+            );
+
+        // Stop progress updates
+        if (progressData) stopProgressUpdates(progressData, true);
+
+        if (typeof result === 'string') {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: result,
+              },
+            ],
+            isError: false,
+          };
+        } else {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: result.text,
+              },
+            ],
+            structuredContent: result.structuredContent,
+            isError: false,
+          } as CallToolResult;
+        }
+      } catch (error) {
+        // Stop progress updates on error
+        if (progressData) stopProgressUpdates(progressData, false);
+
+        Logger.error(`Error in tool '${toolName}':`, error);
+        trafficLog.error(`tools/call ${toolName}`, error);
+
+        const errorMessage = error instanceof Error ? error.message : String(error);
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Error executing ${toolName}: ${errorMessage}`,
+            },
+          ],
+          isError: true,
+          structuredContent: {
+            error: {
+              code: -32603,
+              message: `tools/call ${toolName}: ${errorMessage}`,
+              step: toolName,
+            },
+          },
+        };
+      }
+    } else {
+      throw new Error(`Unknown tool: ${request.params.name}`);
+    }
+  }
+);
+
+// Start the server
+async function main() {
+  Logger.debug('init agent-jobs');
+  const transport = new TaskStdioTransport(connectors.map(entry => entry.prefix));
+  server.onclose = () => {
+    mcpTasks.close();
+    // The SDK aborts in-flight requests. Job processes and their queue keep running;
+    // their open pipes keep this server alive until their results have been saved.
+  };
+  let disconnected = false;
+  const disconnect = () => {
+    if (disconnected) return;
+    disconnected = true;
+    void server.close().catch(error => Logger.error('Failed to close MCP transport:', error));
+  };
+  // The stdio transport does not close itself on EOF or a broken output pipe.
+  process.stdin.once('end', disconnect);
+  process.stdin.once('close', disconnect);
+  process.stdout.once('error', disconnect);
+  await server.connect(transport);
+  Logger.debug('agent-jobs listening on stdio');
+  // Discovery must be served before recovery/lock/process inspection can delay startup.
+  // Job tools and task handlers await the same idempotent initialization promise.
+  await Promise.all(Object.values(jobManagers).map(manager => manager.initialize()));
+}
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    mcpTasks.close();
+    void Promise.all(Object.values(jobManagers).map(manager => manager.dispose())).finally(() =>
+      process.exit(0)
+    );
+  });
+}
+
+main().catch(error => {
+  Logger.error('Fatal error:', error);
+  process.exit(1);
+});
