@@ -18,7 +18,7 @@ import {
 import { classifyAgyCall } from '../../hooks/agy-policy.js';
 import { registerMcpTasks } from '../../server/mcp-tasks.js';
 import { registerJobTools, type JobTool } from '../../jobs/tools.js';
-import { answerApproval, readApproval, sampleApproval } from '../../jobs/approvals.js';
+import { answerApproval, hookAcknowledged, readApproval, sampleApproval } from '../../jobs/approvals.js';
 
 // The registered hook command points at a stable shim; tests keep it under the test home, never ~/.agent-jobs.
 process.env.AGY_HOOKS_SHIM_PATH = join(process.env.AGENT_JOBS_TEST_HOME ?? tmpdir(), 'shim', 'agy-pretool.mjs');
@@ -528,6 +528,33 @@ test('a slow hook does not kill a healthy step: only a finished unacknowledged s
 test('a step cancelled before its hook runs does not fail the job', async () => {
   const { job } = await runToolFake([{ idx: 2, finalState: 'CANCELLED' }]);
   assert.equal(job.state, 'completed');
+});
+
+test('hook acknowledgement separates proven missing from unreadable', () => {
+  const locked = () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); };
+  assert.equal(hookAcknowledged('x', 'a:1', () => 'a:1\n'), true);
+  assert.equal(hookAcknowledged('x', 'a:2', () => 'a:1\n'), false);
+  assert.equal(hookAcknowledged('x', 'a:1', () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); }), false);
+  assert.equal(hookAcknowledged('x', 'a:1', locked), undefined);
+  let first = true;
+  assert.equal(hookAcknowledged('x', 'a:1', () => { if (first) { first = false; locked(); } return 'a:1\n'; }), true);
+});
+
+test('cancelling a job in the middle of a step is not reported as a missing hook', async () => {
+  const f = setup();
+  try {
+    toolFake(f.script, [{ idx: 2, finalState: 'ACTIVE' }], 30000);
+    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, approvals: 'on-request' });
+    await until(() => f.manager.store.get(jobId).state === 'running', 'running', 15000);
+    await new Promise(done => setTimeout(done, 800));
+    await f.manager.cancel(jobId);
+    await until(() => f.manager.store.get(jobId).state !== 'running', 'stopped', 15000);
+    const job = f.manager.store.get(jobId);
+    assert.equal(job.state, 'killed');
+    assert.notEqual(job.reason, 'approval_hook_inactive');
+  } finally {
+    await f.cleanup();
+  }
 });
 
 test('a first acknowledged step does not excuse a later unacknowledged step', async () => {

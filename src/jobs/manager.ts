@@ -1,5 +1,5 @@
 import { bridgeSampler, answerBridge } from './bridge.js';
-import { answerApproval, sampleApproval } from './approvals.js';
+import { answerApproval, hookAcknowledged, sampleApproval } from './approvals.js';
 import { HOOK_MARKER } from '../hooks/agy-pretool.js';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
@@ -177,7 +177,11 @@ export class JobManager {
         500
       );
       this.timer.unref();
-    })());
+    })().catch(error => {
+      // A failed scan must stay retryable; a cached rejection would disable this server for good.
+      this.initialized = undefined;
+      throw error;
+    }));
   }
 
   // Must run under the shared lock. The slot and the identities needed to retry the cleanup are
@@ -552,6 +556,9 @@ export class JobManager {
 
   async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }): Promise<{ responded: boolean; qid?: string; expired?: boolean }> {
     await this.initialize();
+    // The sampler runs every 500 ms; a request written since then must not read as expired.
+    try { this.active.get(jobId)?.sample?.(); }
+    catch (error) { this.logger.warn(`Job ${jobId} sample before answer failed`, error); }
     const job = this.store.get(jobId);
     // The worker's own timeout may have expired the question, or the job may have stopped. Report it
     // instead of failing, so the caller still tracks the job to its next event.
@@ -594,7 +601,10 @@ export class JobManager {
         throw new Error('No pending approval for this running job');
       try { answerApproval(this.store.dir(jobId), job.pendingApproval.id, decision); }
       catch (error) {
-        if (String((error as Error)?.message) === 'Approval expired; no decision delivered') return expired;
+        if (String((error as Error)?.message) === 'Approval expired; no decision delivered') {
+          try { active.sample?.(); } catch { /* the sampler retries */ }
+          return expired;
+        }
         throw error;
       }
       active.sample?.();
@@ -798,20 +808,19 @@ export class JobManager {
     let hookInactive = false;
     // Each tool step must be acknowledged by its own `<conversationId>:<stepIdx>` line in hook-seen.
     const pendingSteps = new Map<string, NodeJS.Timeout>();
-    const acknowledged = (key: string) => {
-      try { return readFileSync(hookMarker, 'utf8').split(/\r?\n/).includes(key); }
-      catch { return false; }
-    };
+    const acknowledged = (key: string) => hookAcknowledged(hookMarker, key);
     const forgetStep = (key: string) => { clearTimeout(pendingSteps.get(key)); pendingSteps.delete(key); };
     const watchHook = (key: string, state?: string) => {
       if (hookInactive) return;
-      if (acknowledged(key) || (state && /CANCEL|ABORT/i.test(state))) { forgetStep(key); return; }
-      // The hook runs before its tool, so a finished step without an acknowledgement is proof, not timing.
-      if (state === 'DONE') { forgetStep(key); hookInactive = true; void workerProcess?.stop(); return; }
+      const seen = acknowledged(key);
+      if (seen || (state && /CANCEL|ABORT/i.test(state))) { forgetStep(key); return; }
+      // The hook runs before its tool, so a finished step that hook-seen proves unacknowledged is proof,
+      // not timing. An unreadable hook-seen proves nothing; the backstop below looks again.
+      if (state === 'DONE' && seen === false) { forgetStep(key); hookInactive = true; void workerProcess?.stop(); return; }
       if (pendingSteps.has(key)) return;
       pendingSteps.set(key, setTimeout(() => {
         if (workerDone || hookInactive) return;
-        if (acknowledged(key)) { pendingSteps.delete(key); return; }
+        if (acknowledged(key) !== false) { pendingSteps.delete(key); return; }
         hookInactive = true;
         void workerProcess?.stop();
       }, HOOK_GRACE_MS));
@@ -914,7 +923,8 @@ export class JobManager {
           // A step still unacknowledged when the job ends inside its grace period also fails closed.
           for (const [key, timer] of pendingSteps) {
             clearTimeout(timer);
-            if (!acknowledged(key)) hookInactive = true;
+            // A cancelled or timed-out job can stop mid-step; only a normal exit proves the hook missing.
+            if (outcome.kind === 'exit' && acknowledged(key) === false) hookInactive = true;
           }
           pendingSteps.clear();
           job.pendingApproval = undefined;

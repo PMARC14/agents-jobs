@@ -285,6 +285,17 @@ test('tasks/update cannot answer a worker question or open a user form', async (
 });
 
 
+test('a failed startup scan stays retryable', async () => {
+  const s = setup();
+  try {
+    const list = s.manager.store.list.bind(s.manager.store);
+    s.manager.store.list = () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); };
+    await assert.rejects(s.manager.initialize(), /locked/);
+    s.manager.store.list = list;
+    await s.manager.initialize();
+  } finally { await s.cleanup(); }
+});
+
 test('answering an expired mailbox clears stale pending metadata and reports no delivery', async () => {
   const s = setup();
   try {
