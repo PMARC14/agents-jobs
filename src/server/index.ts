@@ -254,7 +254,13 @@ async function main() {
   Logger.debug('agent-jobs listening on stdio');
   // Discovery must be served before recovery/lock/process inspection can delay startup.
   // Job tools and task handlers await the same idempotent initialization promise.
-  await Promise.all(Object.values(jobManagers).map(manager => manager.initialize()));
+  // A locked job record must not take the server down; each manager's start can be retried.
+  const startManagers = (): Promise<unknown> =>
+    Promise.all(Object.values(jobManagers).map(manager => manager.initialize())).catch(error => {
+      Logger.error('Job manager start failed; retrying in 5 s:', error);
+      setTimeout(() => void startManagers(), 5000).unref();
+    });
+  await startManagers();
 }
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

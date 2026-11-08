@@ -5,6 +5,24 @@ import type { ApprovalDecision } from './stdin.js';
 import { publishAnswer } from './bridge.js';
 import { readAnswerFile, TRANSIENT_FS_CODES } from './question-claim.js';
 
+/**
+ * Whether the hook acknowledged a step: true or false when hook-seen could be read (a missing file
+ * is false), undefined when it stayed locked, which says nothing about the hook.
+ */
+export function hookAcknowledged(path: string, key: string, read: (file: string) => string = file => readFileSync(file, 'utf8')): boolean | undefined {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      return read(path).split(/\r?\n/).includes(key);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (code === 'ENOENT') return false;
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(code)) return undefined;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  return undefined;
+}
+
 export interface ApprovalMailbox {
   id: string;
   kind: string;
