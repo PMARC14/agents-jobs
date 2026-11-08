@@ -58,6 +58,7 @@
     "README.md",
     "LICENSE",
     "scripts/install-agy-bridge.sh",
+    "scripts/install-agy-hooks.sh",
     "docs/agent-jobs.md",
     "HANDOFF.md"
   ],

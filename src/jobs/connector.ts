@@ -35,7 +35,7 @@ export interface JobSpec {
   resumeSession?: string;
   transport?: 'exec' | 'app-server';
   approvalTimeoutMin?: number;
-  /** App-server approval policy; `never` (default) matches headless exec, which never asks. */
+  /** Interactive approval policy; never preserves the connector's headless behavior. */
   approvals?: 'never' | 'on-request';
   timeoutMin: number;
   stallTimeoutMin?: number;
@@ -102,6 +102,8 @@ export interface JobEvent {
 
 export interface Connector {
   id: string;
+  normalizeOptions?(options: Pick<JobSpec, 'model' | 'effort'>): Pick<JobSpec, 'model' | 'effort'>;
+  validateLaunch?(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'>): void;
   readonly unsupportedOptions?: Record<string, readonly unknown[]>;
   /** Transport used when neither the call, the environment nor config.json names one. */
   readonly defaultTransport?: 'exec' | 'app-server';

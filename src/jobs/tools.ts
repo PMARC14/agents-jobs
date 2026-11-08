@@ -105,7 +105,7 @@ export function registerJobTools(
 
           transport: z.enum(['exec', 'app-server']).optional().describe('Use app-server for steering and interactive approvals; omitted uses the configured default (app-server).'),
           approvalTimeoutMin: z.number().positive().default(30),
-          approvals: z.enum(['never', 'on-request']).default('never').describe('App-server approval policy. never (default) never asks, like headless exec; on-request returns questions and approvals as next-event results in read/write modes.'),
+          approvals: z.enum(['never', 'on-request']).default('never').describe('never (default) preserves headless permissions; on-request returns approval events through Codex app-server or the installed agy PreToolUse hook.'),
 
         idempotencyKey: z.string().min(1).optional(),
         priority: z.enum(['normal', 'optional']).default('normal'),
@@ -209,7 +209,7 @@ export function registerJobTools(
   );
   add(
     'agent_answer',
-    `Answer an agent question with answer and optional qid, or an app-server approval with decision. Returns a new task when supported; otherwise blocks until the next stop, pause, question or approval. Inspect awaitingInput/pendingApproval in ${prefix}_agent_status first.`,
+    `Answer an agent question with answer and optional qid, or a pending approval with decision. Returns a new task when supported; otherwise blocks until the next stop, pause, question or approval. Inspect awaitingInput/pendingApproval in ${prefix}_agent_status first.`,
     z.object({ jobId, decision: z.enum(['accept', 'acceptForSession', 'decline', 'cancel']).optional(), answer: z.string().trim().min(1).max(20000).optional(), qid: z.string().optional() })
       .refine(args => (args.decision === undefined) !== (args.answer === undefined), { message: 'Provide exactly one of answer or decision' }),
     args => manager.respond(args.jobId, args.answer !== undefined ? { answer: args.answer, qid: args.qid } : args.decision)

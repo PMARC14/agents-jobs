@@ -284,9 +284,9 @@ test('full mode omits --settings permission rules when --dangerously-skip-permis
   );
 });
 
-test("an explicit effort replaces the model's effort suffix; no effort keeps the name", async () => {
+test('the builder passes the connector-resolved model and effort unchanged', async () => {
   const model = (args: string[]) => args[args.indexOf('--model') + 1];
-  const withEffort = await builder.build('hi', { model: 'gemini-4-argon-high', effort: 'medium' });
+  const withEffort = await builder.build('hi', { model: 'gemini-4-argon', effort: 'medium' });
   assert.equal(model(withEffort.args), 'gemini-4-argon');
   assert.equal(withEffort.args[withEffort.args.indexOf('--effort') + 1], 'medium');
   assert.equal(
