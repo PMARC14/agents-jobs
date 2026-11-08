@@ -527,6 +527,57 @@ for (const prefix of ['codex', 'agy']) {
       }
     });
 
+    for (const tasks of [true, false])
+      test(`${prefix} ${era} answering an expired question keeps the wake (${tasks ? 'task' : 'blocking'})`, async () => {
+        const s = await setup(undefined, era, { tasks });
+        const gate = join(s.f.home, 'finish');
+        try {
+          let jobId: string;
+          let first: any;
+          if (tasks) {
+            const created = await s.start({ gate }, taskArg);
+            jobId = taskIdOf(created);
+            await until(() => s.store.get(jobId).state === 'running' && !!s.store.get(jobId).sessionId);
+            const pending = s.rpc('tasks/result', { taskId: jobId });
+            ask(s, jobId, 'first');
+            first = eventResult(await pending);
+          } else {
+            const start = s.start({ gate });
+            await until(() => s.store.list().some(job => job.state === 'running' && !!job.sessionId));
+            jobId = s.store.list()[0].id;
+            ask(s, jobId, 'first');
+            first = eventResult(await start);
+          }
+          assert.equal(first.event, 'question');
+          // The worker's own timeout expires the question before the orchestrator answers.
+          rmSync(join(s.store.dir(jobId), 'question.json'));
+          const answer = s.call(`${prefix}_agent_answer`, { jobId, qid: 'first', answer: 'yes' }, tasks ? taskArg : undefined);
+          let final: any;
+          if (tasks) {
+            const answered = await answer;
+            assert.equal((answered.task ?? answered).status, 'working');
+            writeFileSync(gate, '');
+            final = eventResult(await s.rpc('tasks/result', { taskId: taskIdOf(answered) }));
+          } else {
+            await new Promise(done => setTimeout(done, 300));
+            writeFileSync(gate, '');
+            final = eventResult(await answer);
+          }
+          assert.equal(final.responded, false);
+          assert.equal(final.expired, true);
+          assert.equal(final.event, 'stopped');
+          assert.equal(final.state, 'completed');
+          assert.equal(existsSync(join(s.store.dir(jobId), 'answer-first.json')), false);
+          // A stopped job answers with its stopped event instead of an error.
+          const late = eventResult(await s.call(`${prefix}_agent_answer`, { jobId, qid: 'first', answer: 'yes' }, tasks ? taskArg : undefined).then(async value => (tasks ? s.rpc('tasks/result', { taskId: taskIdOf(value) }) : value)));
+          assert.equal(late.expired, true);
+          assert.equal(late.event, 'stopped');
+        } finally {
+          await s.cleanup();
+          s.f.cleanup();
+        }
+      });
+
     test(`${prefix} ${era} non-task retry and resume wait on the replacement job`, async () => {
       const s = await setup(undefined, era, { tasks: false });
       const gate = join(s.f.home, 'retry-finish');

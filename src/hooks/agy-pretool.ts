@@ -1,11 +1,15 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { JobSpec } from '../jobs/connector.js';
+import { TRANSIENT_FS_CODES } from '../jobs/question-claim.js';
 
 const MAX_INPUT = 1024 * 1024;
 const META_RETRY_MS = 1000;
 const RUNNING_CHECK_MS = 2000;
-/** Written in the job folder on every handled on-request call; the connector fails jobs without it. */
+/**
+ * One `<conversationId>:<stepIdx>` line per handled on-request call, appended in the job folder
+ * before the decision; the connector fails a job whose tool step has no matching line.
+ */
 export const HOOK_MARKER = 'hook-seen';
 
 /** Reads stdin to EOF. Keeps at most MAX_INPUT + 1 characters but always keeps draining. */
@@ -27,8 +31,6 @@ async function readMeta(path: string): Promise<{ job?: Meta; error?: unknown }> 
     try {
       return { job: JSON.parse(readFileSync(path, 'utf8')) as Meta };
     } catch (error) {
-      // Imported lazily: the happy path stays free of server modules.
-      const { TRANSIENT_FS_CODES } = await import('../jobs/question-claim.js');
       const transient =
         error instanceof SyntaxError ||
         TRANSIENT_FS_CODES.includes((error as NodeJS.ErrnoException).code ?? '');
@@ -54,8 +56,10 @@ export async function main(input?: string) {
     print({});
     return;
   }
+  // Deny only once the job is known to be an on-request job; before that every failure is no opinion.
+  let owned = false;
   try {
-    if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('Invalid AGENT_JOB_ID');
+    if (!/^[a-zA-Z0-9-]+$/.test(id)) return;
     const dir = join(resolve(home), 'jobs', id);
     const metaPath = join(dir, 'meta.json');
     const marker = join(dir, HOOK_MARKER);
@@ -72,10 +76,17 @@ export async function main(input?: string) {
       print({});
       return;
     }
-    if (!existsSync(marker)) writeFileSync(marker, '');
+    owned = job.id === id && job.connector === 'agy';
+    if (!owned) return;
+    // Acknowledge this exact step before deciding, so a slow or denied approval still counts.
+    let key = ':';
+    try {
+      const payload = JSON.parse(raw) as { conversationId?: unknown; stepIdx?: unknown };
+      key = `${typeof payload.conversationId === 'string' ? payload.conversationId : ''}:${typeof payload.stepIdx === 'number' ? payload.stepIdx : ''}`;
+    } catch { /* malformed input is denied below; the step key stays blank */ }
+    appendFileSync(marker, `${key}\n`);
     // The child can call a hook before asynchronous process identity capture marks it running.
-    if (job.id !== id || job.connector !== 'agy' || !isRunning(job))
-      throw new Error('Job is not running');
+    if (!isRunning(job)) throw new Error('Job is not running');
     if (raw.length > MAX_INPUT) throw new Error('Hook input exceeds 1 MiB');
     const { classifyAgyCall } = await import('./agy-policy.js');
     const call = classifyAgyCall(job, JSON.parse(raw));
@@ -159,6 +170,6 @@ export async function main(input?: string) {
       await mutex.release();
     }
   } catch (error) {
-    print({ decision: 'deny', reason: `agent-jobs hook: ${String(error)}` });
+    if (owned) print({ decision: 'deny', reason: `agent-jobs hook: ${String(error)}` });
   }
 }

@@ -217,6 +217,8 @@ export interface FetchUsageOptions {
   refresh?: boolean;
   /** Explicit tool invocation (e.g. agy_usage tool): re-probes unauthenticated results immediately. */
   explicit?: boolean;
+  /** Background refresh: skips the unauthenticated re-probe block, so cached failures keep their normal interval and backoff. */
+  automatic?: boolean;
   run?: UsageRunner;
   now?: number;
   usageCache?: UsageCacheOptions;
@@ -234,10 +236,12 @@ export async function getAgyUsage(options: FetchUsageOptions = {}) {
 
   let force = options.usageCache?.force;
   // A failed probe after a good one is kept in agy-usage.failure.json; check both.
-  for (const cacheFile of [
-    join(home, 'cache', 'agy-usage.failure.json'),
-    join(home, 'cache', 'agy-usage.json'),
-  ])
+  for (const cacheFile of options.automatic
+    ? []
+    : [
+        join(home, 'cache', 'agy-usage.failure.json'),
+        join(home, 'cache', 'agy-usage.json'),
+      ])
     if (existsSync(cacheFile)) {
       try {
         const cached = JSON.parse(readFileSync(cacheFile, 'utf8'));

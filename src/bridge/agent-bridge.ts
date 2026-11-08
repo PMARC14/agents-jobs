@@ -55,7 +55,7 @@ export function createBridge(home?: string, jobId?: string) {
       {
         name: "ask_orchestrator",
         description:
-          "Ask the orchestrator a question and wait for its answer. It may be shown to the user.",
+          "Ask the orchestrator a question and wait for its answer. It may be shown to the user. Omit timeoutSec unless a short deadline is essential: the orchestrator may take minutes to answer, and an expired question is lost.",
         inputSchema: {
           type: "object",
           properties: {

@@ -34,3 +34,4 @@ test-features.sh
 .test-tmp/
 .npm-cache/
 dist.tmp/
+dist.old/

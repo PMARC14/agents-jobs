@@ -127,7 +127,7 @@ export async function getUsage<T>(
 
     saved = readCurrent() ?? saved;
     if (snapshotFresh(saved)) return saved;
-    if (!opts.force && saved?.ok && fresh(saved, batteryTtl)) {
+    if (!opts.force && saved && fresh(saved, batteryTtl)) {
       try { if (await onBattery({ ...opts, home })) return saved; } catch { /* Power status unavailable: normal TTL. */ }
     }
     let result: UsageProbe<T>;
