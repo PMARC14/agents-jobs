@@ -1,0 +1,42 @@
+import { JobManager } from '../jobs/manager.js';
+import type { Connector } from '../jobs/connector.js';
+import { Logger } from '../server/logger.js';
+import { CodexConnector } from './codex/codex.js';
+import { AgyConnector } from './agy/agy.js';
+import { fetchAgyQuota, computeAgyUsage } from './agy/agyUsage.js';
+
+export interface ConnectorEntry {
+  id: string;
+  prefix: string;
+  connector: Connector;
+  unsupported: Record<string, readonly unknown[]>;
+  usage(args: { refresh: boolean; tallies: boolean }): Promise<unknown>;
+}
+const codex = new CodexConnector();
+const agy = new AgyConnector();
+export const connectors: ConnectorEntry[] = [
+  { id: 'codex', prefix: 'codex', connector: codex, unsupported: {}, usage: () => codex.usage() },
+  {
+    id: 'agy',
+    prefix: 'agy',
+    connector: agy,
+    unsupported: agy.unsupportedOptions,
+    async usage(args) {
+      const quota = await fetchAgyQuota({ refresh: args.refresh, explicit: true });
+      return args.tallies ? { ...quota, tallies: computeAgyUsage() } : quota;
+    },
+  },
+];
+export const jobManagers = Object.fromEntries(
+  connectors.map(entry => [entry.id, new JobManager(entry.connector, undefined, Logger)])
+);
+export function validateOptions(entry: ConnectorEntry, args: Record<string, unknown>) {
+  for (const [option, values] of Object.entries(entry.unsupported)) {
+    if (values.includes(args[option]))
+      throw new Error(`${entry.id} does not support ${option}: ${String(args[option])}`);
+  }
+}
+export function managerForTool(name: string) {
+  const entry = connectors.find(entry => name.startsWith(`${entry.prefix}_`));
+  return entry ? jobManagers[entry.id] : undefined;
+}

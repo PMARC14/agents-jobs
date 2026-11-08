@@ -30,18 +30,18 @@ jobs:
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
-          cache: 'yarn'
+          cache: 'npm'
       
       - name: Verify package name
         run: |
           PACKAGE_NAME=$(node -p "require('./package.json').name")
-          if [ "$PACKAGE_NAME" != "@trishchuk/codex-mcp-tool" ]; then
-            echo "❌ Package name mismatch. Expected @trishchuk/codex-mcp-tool, got $PACKAGE_NAME"
+          if [ "$PACKAGE_NAME" != "agent-jobs" ]; then
+            echo "❌ Package name mismatch. Expected agent-jobs, got $PACKAGE_NAME"
             exit 1
           fi
       
       - name: Install dependencies
-        run: yarn install --frozen-lockfile
+        run: npm ci
       
       - name: Run tests and build
         run: |
@@ -79,21 +79,21 @@ jobs:
           draft: false
           prerelease: ${{ contains(github.ref, '-beta') || contains(github.ref, '-alpha') }}
           body: |
-            ## 🚀 Codex MCP Tool Release
+            ## 🚀 agent-jobs release
             
             ### Installation
             ```bash
             # Claude Code
-            claude mcp add codex-cli -- npx -y @trishchuk/codex-mcp-tool
+            claude mcp add agents -- npx -y agent-jobs
             
             # Claude Desktop
-            npm install -g @trishchuk/codex-mcp-tool
+            npm install -g agent-jobs
             ```
             
             ### What's Changed
             See below for the full changelog.
             
             ### Links
-            - 📦 [NPM Package](https://www.npmjs.com/package/@trishchuk/codex-mcp-tool)
-            - 📖 [Documentation](https://x51xxx.github.io/codex-mcp-tool/)
+            - 📦 [NPM Package](https://www.npmjs.com/package/agent-jobs)
+            - 📖 [Documentation](https://github.com/x51xxx/codex-mcp-tool)
             - 🐛 [Report Issues](https://github.com/x51xxx/codex-mcp-tool/issues)

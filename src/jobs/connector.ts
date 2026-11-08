@@ -100,6 +100,7 @@ export interface JobEvent {
 
 export interface Connector {
   id: string;
+  readonly unsupportedOptions?: Record<string, readonly unknown[]>;
   /** Transport used when neither the call, the environment nor config.json names one. */
   readonly defaultTransport?: 'exec' | 'app-server';
   /**

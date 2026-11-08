@@ -6,7 +6,7 @@ import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { JobManager } from './manager.js';
 import { progressMessage } from './watch.js';
 import { registerJobTools, type JobTool } from './tools.js';
-import { getToolDefinitions, toolRegistry } from '../tools/registry.js';
+import { getToolDefinitions, toolRegistry } from '../server/registry.js';
 
  test('reasoning is bounded and opt-in; progress identifies the agent', async () => {
   const f = fixture();

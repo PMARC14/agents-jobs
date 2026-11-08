@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest a new feature for Codex MCP Tool
+about: Suggest a new feature for agent-jobs
 title: '[FEATURE] '
 labels: enhancement
 assignees: ''
@@ -17,14 +17,14 @@ assignees: ''
 
 ## Use Cases
 <!-- Specific examples of how this feature would be used -->
-1. 
-2. 
-3. 
+1.
+2.
+3.
 
 ## Tool Enhancement
 <!-- Which tool(s) would this feature affect? -->
-- [ ] ask-codex
-- [ ] brainstorm
+- [ ] Codex background agents
+- [ ] agy background agents
 - [ ] New tool (please describe)
 - [ ] Core MCP server functionality
 - [ ] Integration/compatibility
@@ -55,10 +55,10 @@ assignees: ''
 <!-- Any other context, mockups, or examples -->
 
 ## Impact Assessment
-- **Benefit to users**: 
+- **Benefit to users**:
 - **Implementation complexity**: Low / Medium / High
 - **Breaking changes**: Yes / No
-- **Documentation needs**: 
+- **Documentation needs**:
 
 ## Checklist
 - [ ] I have searched existing issues for similar requests

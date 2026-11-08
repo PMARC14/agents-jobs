@@ -10,17 +10,19 @@ export interface JobTool {
   execute(args: any, onProgress?: (message: string) => void, signal?: AbortSignal): Promise<string>;
 }
 
+const sharedSchemas = new Map<string, ZodTypeAny>();
+
 export function registerJobTools(
   registry: { push(...tools: JobTool[]): unknown },
   prefix: string,
   manager: JobManager,
-  options: { watchHeartbeatMs?: number } = {}
+  options: { watchHeartbeatMs?: number; validate?: (args: any) => void } = {}
 ): void {
   const jobId = z
     .string()
     .min(1)
     .describe(
-      `Job ID returned by ${prefix}_agent or ${prefix}_agent_retry. Jobs persist across client reconnects.`
+      'Job ID returned by agent or agent_retry. Jobs persist across client reconnects.'
     );
   const add = (
     name: string,
@@ -32,6 +34,8 @@ export function registerJobTools(
       signal?: AbortSignal
     ) => Promise<unknown>
   ) => {
+    if (!sharedSchemas.has(name)) sharedSchemas.set(name, schema);
+    schema = sharedSchemas.get(name)!;
     registry.push({
       name: `${prefix}_${name}`,
       title: `${prefix === 'codex' ? 'Codex' : prefix} agent${name === 'agent' ? '' : `: ${name.slice('agent_'.length)}`}`,
@@ -39,6 +43,7 @@ export function registerJobTools(
       zodSchema: schema,
       execute: async (args, onProgress, signal) => {
         const parsed = schema.parse(args);
+        if (name === 'agent') options.validate?.(parsed);
         await manager.initialize();
         return JSON.stringify(await execute(parsed, onProgress, signal));
       },
@@ -97,11 +102,11 @@ export function registerJobTools(
           .string()
           .optional()
           .describe('Native CLI session ID to resume, from an earlier result.'),
-        ...(prefix === 'codex' ? {
+
           transport: z.enum(['exec', 'app-server']).optional().describe('Use app-server for steering and interactive approvals; omitted uses the configured default (app-server).'),
           approvalTimeoutMin: z.number().positive().default(30),
           approvals: z.enum(['never', 'on-request']).default('never').describe('App-server approval policy. never (default) never asks, like headless exec; on-request returns questions and approvals as next-event results in read/write modes.'),
-        } : {}),
+
         idempotencyKey: z.string().min(1).optional(),
         priority: z.enum(['normal', 'optional']).default('normal'),
         stallTimeoutMin: z.number().min(0).default(10),
@@ -258,7 +263,7 @@ export function registerJobTools(
         .string()
         .optional()
         .describe(
-          'Optional target connector (codex or agy) for a handoff. Omitted stays on this server.'
+          'Optional target connector (codex or agy) for a handoff. Omitted stays on this connector.'
         ),
     }),
     args => manager.requeue(args.jobId, args.model, args.agent)

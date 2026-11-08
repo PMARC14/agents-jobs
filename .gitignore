@@ -10,14 +10,9 @@ dist/
 .npmignore
 
 
-# Docs Site
-docs/.vitepress/cache/
-docs/.vitepress/dist/
-
 # Desktop Extension build artifacts
 *.dxt
 extension-build/
-CLAUDE.md
 
 # Local development and testing directories
 sandbox/
@@ -34,3 +29,7 @@ resource/
 
 # Test scripts (optional - comment out if needed)
 test-features.sh
+
+# Isolated test stores and helper binaries
+.test-tmp/
+.npm-cache/
