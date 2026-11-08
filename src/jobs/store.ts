@@ -165,11 +165,8 @@ export class JobStore {
         const code = (error as NodeJS.ErrnoException).code ?? '';
         if (error instanceof SyntaxError) return undefined; // Writes are atomic: this will not resolve itself.
         const locked = ['EBUSY', 'EPERM', 'EACCES'].includes(code);
-        if (!locked && !existsSync(this.dir(id))) return undefined;
-        if (attempt >= 25) {
-          if (locked) throw error;
-          return undefined;
-        }
+        if (!locked) return undefined; // Gone: atomic replacement never leaves meta.json missing.
+        if (attempt >= 25) throw error;
         pause();
       }
     }
