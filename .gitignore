@@ -33,3 +33,4 @@ test-features.sh
 # Isolated test stores and helper binaries
 .test-tmp/
 .npm-cache/
+dist.tmp/

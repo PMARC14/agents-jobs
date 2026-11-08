@@ -85,6 +85,55 @@ test('a dead owner with an exit sentinel is settled from it; without one it is l
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
+test('recovery restores verify, error and worktreeEscape from the sentinel, so verify_failed stays failed', async () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  const dead = { ...(await currentOwner()), startTime: 'reused-pid' };
+  store.create(meta(f.home, { id: 'verified', state: 'running', owner: dead, startedAt: Date.now() - 5000 }), 'p');
+  const verify = { command: 'npm test', exitCode: 1, passed: false, durationSec: 2, timedOut: false };
+  const worktreeEscape = { changed: ['oops.txt'], headMoved: false };
+  store.writeExit('verified', { outcome: 'exit', code: 0, signal: null, finishedAt: Date.now() - 1000, state: 'completed', verify, error: 'tests failed', worktreeEscape });
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    const job = store.get('verified');
+    assert.equal(job.state, 'completed');
+    assert.deepEqual(job.verify, verify);
+    assert.equal(job.error, 'tests failed');
+    assert.deepEqual(job.worktreeEscape, worktreeEscape);
+    assert.equal(job.failureReason, 'verify_failed');
+  } finally { await manager.dispose(); f.cleanup(); }
+});
+
+test('settled jobs seal verify, error and worktreeEscape into exit.json', async () => {
+  const f = fixture();
+  escapeWorker(f.script);
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    const { root } = await repo(f.home);
+    const job = await manager.start({ prompt: JSON.stringify({ escape: join(root, 'oops.txt') }), cwd: root, worktree: true, mode: 'write', verify: 'exit 1' });
+    await manager.result(job.jobId, 10);
+    const sealed = manager.store.readExit(job.jobId)!;
+    assert.equal(sealed.verify?.passed, false);
+    assert.deepEqual(sealed.worktreeEscape, { changed: ['oops.txt'], headMoved: false });
+  } finally { await manager.dispose(); f.cleanup(); }
+});
+
+test('worktree baseline carries takenAt (taken before the worker starts) and the escape warning is not attributed to the worker', async () => {
+  const f = fixture();
+  escapeWorker(f.script);
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    const { root } = await repo(f.home);
+    const job = await manager.start({ prompt: JSON.stringify({ escape: join(root, 'oops.txt') }), cwd: root, worktree: true });
+    const result = await manager.result(job.jobId, 10);
+    const baseline = JSON.parse(readFileSync(join(manager.store.dir(job.jobId), 'main-baseline.json'), 'utf8'));
+    assert.ok(Number.isFinite(baseline.takenAt));
+    assert.ok(baseline.takenAt <= manager.store.get(job.jobId).startedAt!);
+    assert.match(result.warning!, /^Main checkout changed during this worktree job \(may be unrelated\): oops\.txt\.$/);
+  } finally { await manager.dispose(); f.cleanup(); }
+});
+
 test('status and result report finishedAt from the sentinel when metadata disagrees', async () => {
   const f = fixture();
   const manager = new JobManager(fakeConnector(f.script), f.config);

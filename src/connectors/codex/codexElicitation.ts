@@ -12,12 +12,21 @@ export function elicitationForm(params: any) {
   const options = Array.isArray(choices)
     ? choices.filter((value: unknown) => typeof value === 'string')
     : undefined;
+  const typeOf = (name: string) =>
+    Array.isArray(properties[name]?.enum) ? 'enum' : String(properties[name]?.type ?? 'any');
+  const listing =
+    params.mode !== 'url' && fields.length > 1
+      ? `\nReply with a JSON object with these fields: ${fields.map(name => `${name} (${typeOf(name)})`).join(', ')}`
+      : '';
   return {
-    question: params.mode === 'url' ? `${params.message}\n${params.url}` : params.message,
+    question: (params.mode === 'url' ? `${params.message}\n${params.url}` : params.message) + listing,
     options,
     reply(answer?: string): object {
       if (answer === undefined) return { action: 'decline' };
-      if (params.mode === 'url') return { action: 'accept' };
+      const word = answer.trim().toLowerCase();
+      if (word === 'decline' || word === 'cancel') return { action: 'decline' };
+      if (params.mode === 'url') return word === 'no' ? { action: 'decline' } : { action: 'accept' };
+      if (fields.length === 0) return word === 'no' ? { action: 'decline' } : { action: 'accept', content: {} };
       let content: Record<string, unknown>;
       try {
         if (fields.length === 1) {

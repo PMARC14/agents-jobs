@@ -47,7 +47,7 @@ export interface JobSpec {
   worktree?: Worktree;
 }
 
-export type FailureReason = 'quota_exhausted' | 'timeout' | 'cancelled' | 'stalled' | 'auth' | 'cli_error' | 'kill_failed' | 'lost' | 'superseded' | 'verify_failed';
+export type FailureReason = 'quota_exhausted' | 'timeout' | 'cancelled' | 'stalled' | 'auth' | 'cli_error' | 'kill_failed' | 'lost' | 'superseded' | 'verify_failed' | 'approval_hook_inactive';
 
 export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   steers?: number;
@@ -103,6 +103,8 @@ export interface JobEvent {
   final?: string;
   error?: string;
   usageLimit?: { resetAt?: number; model?: string };
+  /** A tool step began; the manager checks that the approval hook has run for the job. */
+  toolStep?: boolean;
 }
 
 export interface Connector {

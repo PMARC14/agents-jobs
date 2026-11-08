@@ -83,7 +83,7 @@ function cachedWindow(home: string, pool: string, window: string): { usedPercent
   const parsed = snapshot.parsed;
   const win = source === 'codex'
     ? parsed[key]
-    : parsed.groups?.find((group: any) => group.short === AGY_GROUPS[pool.slice(4)])?.[key];
+    : (Array.isArray(parsed.groups) ? parsed.groups : []).find((group: any) => group?.short === AGY_GROUPS[pool.slice(4)])?.[key];
   if (!win || !Number.isFinite(win.usedPercent) || !Number.isFinite(win.resetsAt)) return undefined;
   return { usedPercent: win.usedPercent, resetsAt: win.resetsAt, takenAt: snapshot.takenAt };
 }
@@ -126,11 +126,16 @@ export function estimateFor(home: string, key: string, pool: string, window: str
 
 /** Builds the usage record stored on a new job. Never throws. */
 export function stampUsage(home: string, job: Pick<JobMeta, 'connector' | 'model' | 'effort'>, category?: string, now = Date.now()): JobUsage {
-  const pools = poolsFor(home, job.connector, job.model);
   const key = `${category ?? '-'}|${job.model ?? '-'}|${job.effort ?? '-'}`;
-  const commitments: Record<string, Commitment> = {};
-  for (const pool of pools) for (const window of pool.windows) commitments[`${pool.name}:${window}`] = estimateFor(home, key, pool.name, window).percent;
-  return { category, model: job.model, effort: job.effort, pools: pools.map(pool => pool.name), key, start: snapshotRefs(home, pools, now), commitments };
+  try {
+    const pools = poolsFor(home, job.connector, job.model);
+    const commitments: Record<string, Commitment> = {};
+    for (const pool of pools) for (const window of pool.windows) commitments[`${pool.name}:${window}`] = estimateFor(home, key, pool.name, window).percent;
+    return { category, model: job.model, effort: job.effort, pools: pools.map(pool => pool.name), key, start: snapshotRefs(home, pools, now), commitments };
+  } catch {
+    // Malformed pool or cache files must never fail a launch: stamp an empty, advisory-free record.
+    return { category, model: job.model, effort: job.effort, pools: [], key, start: [], commitments: {} };
+  }
 }
 
 const isActive = (job: JobMeta) => !!job.usage && !job.usage.released && (job.state === 'queued' || job.state === 'running' || !!job.reserved);
@@ -193,8 +198,11 @@ export function finishUsage(home: string, job: JobMeta, others: JobMeta[], now =
       if (!after || after.resetsAt !== before.resetsAt || after.takenAt < finishedAt || before.takenAt > startedAt + 120000 || startedAt - before.takenAt > 120000) continue;
       const delta = after.usedPercent - before.usedPercent;
       if (delta < 0 || job.state === 'paused') continue;
+      // Anyone running between the two snapshots, not only during the job, can have moved the usage.
+      const from = Math.min(startedAt, before.takenAt);
+      const to = Math.max(finishedAt, after.takenAt);
       const overlapping = others.filter(other => other.id !== job.id && other.usage?.pools.includes(before.pool) &&
-        other.startedAt !== undefined && other.startedAt <= finishedAt && (other.finishedAt ?? Infinity) >= startedAt);
+        other.startedAt !== undefined && other.startedAt <= to && (other.finishedAt ?? Infinity) >= from);
       const slot = `${before.pool}:${before.window}`;
       if (overlapping.length) {
         estimates.aggregate = [...estimates.aggregate, { key: usage.key, pool: before.pool, window: before.window, delta, jobs: [job.id, ...overlapping.map(other => other.id)], at: now }].slice(-100);

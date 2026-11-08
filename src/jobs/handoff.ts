@@ -72,7 +72,7 @@ export function failoverHandoff(input: JobHandoffInput): string {
     clip(input.final, 1000, true) || 'No final message was recorded.',
     ...(input.notes.trim() ? ['', '### Progress notes', clip(input.notes, 400, true)] : []),
     '',
-    '### Files changed (git status in its directory)',
+    `### Files changed (git status in the old job's directory ${job.cwd}; this job may run elsewhere)`,
     input.files.length ? fileLines(input.files, 600) : 'none detected',
     '',
     '### Remaining',
@@ -84,6 +84,14 @@ export function failoverHandoff(input: JobHandoffInput): string {
     '## Task',
   ].join('\n');
   return clip(text, FAILOVER_LIMIT - 1) + '\n';
+}
+
+/** The task text of a prompt, without a hand-off section that opens it (so hand-offs never nest). */
+export function stripHandoff(prompt: string): string {
+  if (!prompt.startsWith('## Hand-off from')) return prompt;
+  const marker = '\n## Task\n';
+  const at = prompt.indexOf(marker);
+  return at < 0 ? prompt : prompt.slice(at + marker.length);
 }
 
 export function validateTranscript(path: string): void {
@@ -112,7 +120,7 @@ export function workerToClaudeHandoff(input: JobHandoffInput & { question?: stri
     input.question ? `Waiting on: ${clip(input.question, 300)}` : '',
     job.pendingApproval ? `Approval pending: ${clip(job.pendingApproval.summary, 200)}` : '',
     job.error ? `Error: ${clip(job.error, 300)}` : '',
-    job.worktreeEscape ? `Worktree escape: changed the main checkout (${job.worktreeEscape.changed.slice(0, 3).join(', ')})` : '',
+    job.worktreeEscape ? `Main checkout changed during this worktree job (may be unrelated): ${job.worktreeEscape.changed.slice(0, 3).join(', ')}` : '',
   ].filter(Boolean);
   const text = [
     `Hand-off from ${job.connector} job ${job.id}${job.model ? ` (${job.model})` : ''}`,
@@ -121,7 +129,7 @@ export function workerToClaudeHandoff(input: JobHandoffInput & { question?: stri
     'Done:',
     clip(input.final, 900, true) || 'No final message recorded.',
     '',
-    'Files changed:',
+    `Files changed (git status in ${job.cwd}):`,
     input.files.length ? fileLines(input.files, 400) : 'none detected',
     '',
     'Open questions:',

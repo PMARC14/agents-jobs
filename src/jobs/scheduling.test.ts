@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fixture, fakeConnector, until } from './test-helpers.js';
+import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { JobManager } from './manager.js';
-import { advisory, observe } from './scheduling.js';
+import { advisory, finishUsage, observe, stampUsage } from './scheduling.js';
+import { getUsage } from './usage-cache.js';
 import type { Connector } from './connector.js';
 
 const POOLS = { pools: { codex: { models: ['gpt-6-*'], windows: ['5h', 'weekly'] } } };
@@ -154,4 +155,60 @@ test('an expired window reads unknown, never zero, and a hot pool never blocks a
     await manager.dispose();
     f.cleanup();
   }
+});
+
+test('jobs shorter than the probe gap are not learned: the real getUsage throttle returns the old snapshot', async () => {
+  const f = fixture();
+  const snap: Snap = { value: 10, resetsAt: day() };
+  const { connector } = setup(f, snap);
+  // The real cache and its 60 s throttle; the probe would report the new value if it were allowed to run.
+  connector.refreshUsage = async () => {
+    await getUsage('codex', async () => {
+      const win = { usedPercent: snap.value, resetsAt: snap.resetsAt };
+      const parsed = { available: true, fiveHour: win, weekly: win };
+      return { ok: true, raw: parsed, parsed };
+    }, { home: f.home, force: true });
+  };
+  const manager = new JobManager(connector, f.config);
+  try {
+    const gate = join(f.home, 'gate');
+    const job = await manager.start({ cwd: f.home, model: 'gpt-6-sol', prompt: JSON.stringify({ gate }) });
+    await until(() => manager.store.get(job.jobId).state === 'running', 'running');
+    snap.value = 16;
+    writeFileSync(gate, '1');
+    await until(() => manager.store.get(job.jobId).usage?.released === true, 'released');
+    assert.equal(manager.store.get(job.jobId).usage!.learned, 'none');
+    assert.deepEqual(estimates(f).learned, {});
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('learning treats a job that starts between the job end and the end snapshot as overlapping', () => {
+  const f = fixture();
+  const snap: Snap = { value: 16, resetsAt: day() };
+  setup(f, snap);
+  try {
+    const t = Date.now();
+    const usage = { pools: ['codex'], key: 'k|m|-', commitments: {}, start: [{ pool: 'codex', window: '5h', usedPercent: 10, resetsAt: snap.resetsAt, takenAt: t - 6000 }] };
+    const job = meta(f.home, { id: 'done', state: 'completed', startedAt: t - 5000, finishedAt: t - 1000, usage });
+    // Started after the job ended but before the end snapshot (taken at about t): it may have moved the usage.
+    const late = meta(f.home, { id: 'late', state: 'running', startedAt: t - 500, usage: { ...usage, start: [] } });
+    const out = finishUsage(f.home, job, [job, late], t + 10);
+    assert.equal(out?.learned, 'aggregate');
+    assert.deepEqual(estimates(f).learned, {});
+  } finally { f.cleanup(); }
+});
+
+test('stampUsage never throws on a malformed snapshot cache', () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.home, 'models.json'), JSON.stringify({ pools: { 'agy-gemini': { models: ['gemini-*'], windows: ['5h'] } } }));
+    mkdirSync(join(f.home, 'cache'), { recursive: true });
+    writeFileSync(join(f.home, 'cache', 'agy-usage.json'), JSON.stringify({ takenAt: Date.now(), ok: true, parsed: { groups: 'not-an-array' } }));
+    const usage = stampUsage(f.home, { connector: 'agy', model: 'gemini-3', effort: undefined }, 'x');
+    assert.deepEqual(usage.start, []);
+    assert.deepEqual(usage.pools, ['agy-gemini']);
+  } finally { f.cleanup(); }
 });

@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, symlinkSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
 import spawn from 'cross-spawn';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { AgyConnector } from './agy.js';
@@ -17,8 +18,10 @@ import {
 import { classifyAgyCall } from '../../hooks/agy-policy.js';
 import { registerMcpTasks } from '../../server/mcp-tasks.js';
 import { registerJobTools, type JobTool } from '../../jobs/tools.js';
-import { answerApproval, readApproval } from '../../jobs/approvals.js';
+import { answerApproval, readApproval, sampleApproval } from '../../jobs/approvals.js';
 
+// The registered hook command points at a stable shim; tests keep it under the test home, never ~/.agent-jobs.
+process.env.AGY_HOOKS_SHIM_PATH = join(process.env.AGENT_JOBS_TEST_HOME ?? tmpdir(), 'shim', 'agy-pretool.mjs');
 const entry = fileURLToPath(new URL('../../index.js', import.meta.url));
 const hookInput = readFileSync(
   resolve('src/connectors/agy/fixtures/pretool-run-command.json'),
@@ -135,11 +138,13 @@ test('hook installer preserves named hooks, backs up, is idempotent and uninstal
     });
     assert.equal(invoked.status, 0, invoked.stderr);
     assert.equal(invoked.stdout, '{}\n');
+    assert.equal(existsSync(process.env.AGY_HOOKS_SHIM_PATH!), true);
     assert.equal(readdirSync(f.home).filter(name => name.includes('.backup-')).length, 1);
     assert.equal(run().status, 0);
     assert.equal(readFileSync(config, 'utf8'), installed);
     assert.equal(readdirSync(f.home).filter(name => name.includes('.backup-')).length, 1);
     assert.equal(run('--uninstall').status, 0);
+    assert.equal(existsSync(process.env.AGY_HOOKS_SHIM_PATH!), false);
     assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), JSON.parse(original));
     assert.equal(run('--uninstall').status, 0);
     writeFileSync(config, 'invalid JSON');
@@ -347,6 +352,28 @@ test('contract fixture and mode classifier gate edits outside the workspace and 
       ).allowed,
       false
     );
+    // A dangling link inside the workspace pointing outside: a write would create the outside target.
+    let dangling = true;
+    try {
+      symlinkSync(
+        join(outside, 'not-yet-created'),
+        join(workspace, 'dangling'),
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+    } catch {
+      dangling = false; // The platform denied link creation; nothing to assert.
+    }
+    if (dangling)
+      for (const sub of ['', 'child']) {
+        assert.equal(
+          classifyAgyCall(
+            { ...job, cwd: workspace, mode: 'write' },
+            { toolCall: { name: 'edit_file', args: { Path: join(workspace, 'dangling', sub) } } }
+          ).allowed,
+          false,
+          `dangling link ${sub}`
+        );
+      }
   } finally {
     f.cleanup();
   }
@@ -425,5 +452,177 @@ test('on-request session permissions allow commands and edits so hook deny remai
     );
   } finally {
     await f.cleanup();
+  }
+});
+
+// A fake agy that starts a tool step, then (optionally, after hookDelayMs) runs the real hook once.
+function toolFake(script: string, hookDelayMs?: number) {
+  writeFileSync(
+    script,
+    String.raw`
+    const { spawn } = require('node:child_process');
+    const delay = ${hookDelayMs ?? -1};
+    let started = false;
+    require('node:readline').createInterface({ input: process.stdin }).on('line', () => {
+      if (started) return;
+      started = true;
+      console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'view_file', tool_info: { name: 'view_file', parameters: {} } } }));
+      if (delay >= 0) setTimeout(() => {
+        const hook = spawn(process.execPath, [process.argv[2], 'hook', 'agy-pretool'], { windowsHide: true });
+        hook.stdin.end(JSON.stringify({ toolCall: { name: 'view_file', args: { AbsolutePath: process.argv[2] } } }));
+      }, delay);
+      setTimeout(() => console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } })), 3500);
+    });
+  `
+  );
+}
+
+test('on-request agy job fails closed when no tool step is preceded by a hook call', async () => {
+  const f = setup();
+  try {
+    toolFake(f.script);
+    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, approvals: 'on-request' });
+    await until(() => f.manager.store.get(jobId).state === 'failed', 'fail closed', 15000);
+    const job = f.manager.store.get(jobId);
+    assert.equal(job.reason, 'approval_hook_inactive');
+    assert.equal(job.failureReason, 'approval_hook_inactive');
+    assert.match(job.error!, /scripts\/install-agy-hooks\.sh/);
+    assert.equal(existsSync(join(f.manager.store.dir(jobId), 'hook-seen')), false);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const delay of [0, 1000])
+  test(`on-request agy job passes when the hook marker appears (hook ${delay} ms after the tool step)`, async () => {
+    const f = setup();
+    try {
+      toolFake(f.script, delay);
+      const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, approvals: 'on-request' });
+      await until(() => f.manager.store.get(jobId).state === 'completed', 'completed', 15000);
+      assert.equal(f.manager.store.get(jobId).reason, undefined);
+      assert.equal(existsSync(join(f.manager.store.dir(jobId), 'hook-seen')), true);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+test('jobs with approvals never are not subject to the hook check', async () => {
+  const f = setup();
+  try {
+    toolFake(f.script);
+    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, approvals: 'never' });
+    await until(() => f.manager.store.get(jobId).state === 'completed', 'completed', 15000);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+function runHook(env: NodeJS.ProcessEnv, input: string | Buffer) {
+  const child = spawn(process.execPath, [entry, 'hook', 'agy-pretool'], {
+    env: { ...process.env, ...env },
+    windowsHide: true,
+  });
+  let output = '';
+  let writeError: unknown;
+  child.stdout!.on('data', data => (output += data));
+  child.stdin!.on('error', error => (writeError = error));
+  child.stdin!.end(input);
+  const done = new Promise<{ code: number | null; output: string; writeError: unknown }>(resolveResult =>
+    child.on('close', code => resolveResult({ code, output, writeError }))
+  );
+  return { child, done };
+}
+
+test('hook no-op paths drain a large stdin payload instead of exiting early', async () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  store.create(meta(f.home, { connector: 'agy', approvals: 'never', state: 'running' }), 'fake');
+  try {
+    const big = Buffer.alloc(8 * 1024 * 1024, 'a');
+    const env = { AGENT_JOB_ID: 'test-job', AGENT_JOBS_HOME: f.home };
+    const noEnv = runHook({ AGENT_JOB_ID: '', AGENT_JOBS_HOME: '' }, big);
+    const never = runHook(env, big);
+    for (const run of [await noEnv.done, await never.done]) {
+      assert.equal(run.code, 0);
+      assert.equal(run.output, '{}\n');
+      assert.equal(run.writeError, undefined);
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('hook retries an unreadable meta.json, and denies only a job already confirmed on-request', async () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  const job = meta(f.home, { connector: 'agy', approvals: 'on-request', state: 'running' });
+  store.create(job, 'fake');
+  const metaPath = join(store.dir(job.id), 'meta.json');
+  const marker = join(store.dir(job.id), 'hook-seen');
+  const good = readFileSync(metaPath, 'utf8');
+  const env = { AGENT_JOB_ID: job.id, AGENT_JOBS_HOME: f.home };
+  const input = JSON.stringify({ toolCall: { name: 'view_file', args: { AbsolutePath: join(f.home, 'x') } } });
+  try {
+    // Transient: a partial write that is repaired within the retry window.
+    writeFileSync(metaPath, '{"id":');
+    const recovered = runHook(env, input);
+    setTimeout(() => writeFileSync(metaPath, good), 400);
+    assert.deepEqual(JSON.parse((await recovered.done).output), { decision: 'allow' });
+    assert.equal(existsSync(marker), true);
+    // Persistent, job confirmed on-request by the marker: deny.
+    writeFileSync(metaPath, '{"id":');
+    assert.equal(JSON.parse((await runHook(env, input).done).output).decision, 'deny');
+    // Persistent, never confirmed: no-op.
+    unlinkSync(marker);
+    assert.equal((await runHook(env, input).done).output, '{}\n');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('approval deadline starts after the lock is held, and a job that stops denies its pending approval', async () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  const job = meta(f.home, { connector: 'agy', approvals: 'on-request', state: 'running', approvalTimeoutMin: 0.05 });
+  store.create(job, 'fake');
+  const env = { AGENT_JOB_ID: job.id, AGENT_JOBS_HOME: f.home };
+  const dir = store.dir(job.id);
+  const children: ReturnType<typeof spawn>[] = [];
+  try {
+    const first = runHook(env, hookInput);
+    children.push(first.child);
+    await until(() => !!readApproval(dir), 'first approval');
+    const firstId = readApproval(dir)!.id;
+    const second = runHook(env, hookInput);
+    children.push(second.child);
+    await new Promise(resolveResult => setTimeout(resolveResult, 1500));
+    answerApproval(dir, firstId, 'accept');
+    assert.equal(JSON.parse((await first.done).output).decision, 'allow');
+    await until(() => readApproval(dir)?.id !== undefined && readApproval(dir)!.id !== firstId, 'second approval');
+    // It queued for 1.5 s but still gets its full 3 s.
+    assert.ok(readApproval(dir)!.timeoutMs >= 2500, String(readApproval(dir)!.timeoutMs));
+    // The job stops while the approval is pending: the hook denies instead of waiting out the timeout.
+    writeFileSync(join(dir, 'meta.json'), JSON.stringify({ ...job, state: 'killed' }));
+    const result = JSON.parse((await second.done).output);
+    assert.equal(result.decision, 'deny');
+    assert.match(result.reason, /no longer running/);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
+    f.cleanup();
+  }
+});
+
+test('sampleApproval treats an unreadable approval mailbox as no change', () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  const job = meta(f.home, { connector: 'agy', approvals: 'on-request', state: 'running' });
+  store.create(job, 'fake');
+  try {
+    writeFileSync(join(store.dir(job.id), 'approval.json'), '{"id":');
+    assert.equal(sampleApproval(store.dir(job.id), job), false);
+    assert.equal(job.pendingApproval, undefined);
+  } finally {
+    f.cleanup();
   }
 });
