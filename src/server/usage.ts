@@ -1,5 +1,7 @@
 import type { ConnectorEntry } from '../connectors/index.js';
 import { readConfig } from '../jobs/config.js';
+import { advisory, readPools } from '../jobs/scheduling.js';
+import { JobStore } from '../jobs/store.js';
 import { usageSchema } from './schemas.js';
 import type { UnifiedTool } from './registry.js';
 
@@ -12,7 +14,14 @@ export function createUsageTool(entry: ConnectorEntry): UnifiedTool {
     execute: async args => {
       if (readConfig().connectors[entry.id]?.enabled === false)
         throw new Error(`${entry.id} is disabled in agent-jobs config`);
-      return JSON.stringify(await entry.usage(usageSchema.parse(args)), null, 2);
+      const usage: any = await entry.usage(usageSchema.parse(args));
+      let scheduling: unknown;
+      try {
+        const home = readConfig().home;
+        const pools = readPools(home).filter(pool => entry.id === 'codex' ? pool.name === 'codex' : pool.name.startsWith(`${entry.id}-`)).map(pool => pool.name);
+        scheduling = advisory(home, new JobStore(home).list(), pools);
+      } catch { /* Advisory only; the raw usage still returns. */ }
+      return JSON.stringify(scheduling && usage && typeof usage === 'object' && !Array.isArray(usage) ? { ...usage, scheduling } : usage, null, 2);
     },
   };
 }

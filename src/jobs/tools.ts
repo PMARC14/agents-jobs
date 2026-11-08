@@ -109,6 +109,12 @@ export function registerJobTools(
 
         idempotencyKey: z.string().min(1).optional(),
         priority: z.enum(['normal', 'optional']).default('normal'),
+        category: z.string().min(1).optional().describe('Advisory scheduling category (for example frontier-review); recorded to learn cost per category, model and effort. Never blocks a launch.'),
+        handoff: z.object({
+          summary: z.string().min(1).max(20000),
+          transcriptPath: z.string().min(1).optional().describe('Existing local file the worker may read for detail; read-only, never copied.'),
+        }).optional().describe('Hand-off from Claude Code: the summary is prepended to the prompt and the job records handoffFrom: claude.'),
+        handoffFrom: z.string().min(1).optional().describe('Stopped, paused or failed job to continue. Another connector gets a compact hand-off summary; the same connector resumes its native session.'),
         stallTimeoutMin: z.number().min(0).default(10),
         onStall: z.enum(['report', 'kill']).default('report'),
         verify: z.string().min(1).optional().describe('Shell command to run after successful completion.'),
@@ -136,6 +142,7 @@ export function registerJobTools(
     z.object({
       jobId,
       includeReasoning: z.boolean().default(false),
+      handoff: z.boolean().default(false).describe('Return a compact hand-off (about 2 KB: state, work done, files changed, open questions, resume line) for Claude Code to continue the work.'),
       waitSec: z
         .number()
         .min(0)
@@ -143,7 +150,11 @@ export function registerJobTools(
         .default(0)
         .describe('Seconds to wait for a quick job, 0 to poll immediately.'),
     }),
-    args => manager.result(args.jobId, args.waitSec, args.includeReasoning, { markCollected: true })
+    async args => {
+      if (!args.handoff) return manager.result(args.jobId, args.waitSec, args.includeReasoning, { markCollected: true });
+      const { state } = await manager.result(args.jobId, args.waitSec, false, { markCollected: true });
+      return { ...(await manager.handoffResult(args.jobId)), state };
+    }
   );
   add(
     'agent_follow',
