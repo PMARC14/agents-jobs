@@ -20,7 +20,7 @@ Replace `<p>` with `codex` or `agy`.
 | --- | --- |
 | `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. |
 | `<p>_agent_status` | Read state, input requests, session and recent events; omit `jobId` for live jobs. |
-| `<p>_agent_result` | Read final text and diagnostics; `waitSec` is 0–10. Marks stopped output collected. |
+| `<p>_agent_result` | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line; `waitSec` is 0–10. Marks stopped output collected. |
 | `<p>_agent_follow` | Wait for the next stop, pause, question or approval. Explicit `maxWaitSec`: default 1800, maximum 7200. |
 | `<p>_agent_message` | Steer a running worker; resume a stopped native session as a new job. Queued jobs reject messages. |
 | `<p>_agent_resume` | Resume a stopped session with a nonblank message. |
@@ -75,7 +75,9 @@ Without task augmentation, advancing calls remain pending without a two-hour dea
 
 ## Store and configuration
 
-`config.json`, `jobs/`, `tasks/`, cached quota and machine locks share one home. `AGENT_JOBS_HOME` overrides it; `AGENT_JOBS_MAX` overrides the default eight slots. Stale locks and dead owners recover at startup; lost work retains partial output. Terminal jobs older than seven days and their task records are pruned.
+`config.json`, `jobs/`, `tasks/`, cached quota and machine locks share one home. `AGENT_JOBS_HOME` overrides it; `AGENT_JOBS_MAX` overrides the default eight slots. Stale locks and dead owners recover at startup; lost work retains partial output.
+
+A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `state`) atomically after its final text and before its record update. It is never rewritten; retries and resumes are new jobs. A dead owner with a sentinel settles from it instead of becoming `lost`, and status and result take `finishedAt` from it. Paused jobs get no sentinel. Terminal jobs older than seven days and their task records are pruned.
 
 ```json
 {
@@ -97,6 +99,10 @@ Wake holds inhibit sleep while jobs run; Windows Modern Standby can also hold th
 ## Worktrees and bridge
 
 Worktrees use `<root>.worktrees/<label>-<id>` with a common-Git-directory fallback. Dirty checkout changes are excluded. Collection captures new/binary files and worker commits against the saved base, saves `patch.diff`, and supports `remove: none | worktree | worktree+branch`. Applying changes remains the caller's responsibility.
+
+A worktree job must not change the main checkout. Each job records `HEAD` and the dirty paths (`git status --porcelain=v1 -z`, with size and mtime) at start and compares them at settle. Paths that differ get `worktreeEscape: { changed, headMoved }` and a one-line `warning` in results; the job state is unchanged. Collects record the main-checkout changes they make in `collect-windows.json`, and overlapping jobs ignore them.
+
+Results of jobs with a session ID include `resume: { command, sessionId, cwd }`: `codex resume <id>` or `agy --conversation <id>`, run in `cwd`. A connector supplies it with `resumeCommand(sessionId)`.
 
 Workers call `ask_orchestrator` for decisions and `report_progress` for milestone notes. Codex configures the bridge per job. For agy, run `bash scripts/install-agy-bridge.sh`; `--uninstall` removes it. The installer backs up the global MCP config and preserves other servers. `AGY_MCP_CONFIG_PATH` redirects only the installer for tests. Worker identity comes from `AGENT_JOB_ID` and `AGENT_JOBS_HOME`. Without identity the bridge advertises no tools and exits quietly on stdin EOF.
 

@@ -50,6 +50,8 @@ Two consecutive final `npm test` runs each passed 385 tests, with zero failures,
 - No retained connector behavior was omitted. Duplicate shared tests are consolidated; task contracts run against both prefixes. Tests for deleted synchronous tools, legacy sessions and sync-only behavior are removed.
 - Early inherited tests used the default machine usage cache. The orchestrator authorized leaving runtime caches intact; all repository source changes remain in this worktree.
 
+- Lifecycle: `exit.json` sentinel (store `writeExit`/`readExit`), worktree-escape check (`mainCheckoutState` in `jobs/worktree.ts`, baseline `main-baseline.json` per job) and connector `resumeCommand`; see `docs/agent-jobs.md`.
+
 ## Removed
 
 Legacy ask, batch, brainstorm, do-act, image-gen, review and supporting parsing, chunking, session and completion utilities; unneeded error/model helpers; tool examples and timeout tools. Agy's legacy digest, plan, bg, delegate, metrics and background task manager are excluded. `src/tools`, `src/utils`, the jobs mirror test, sync script, VitePress site, wiki deployment script and docs deployment workflow are removed. npm's lockfile replaces the documentation-heavy Yarn lockfile. Upstream MIT notices and project attribution remain.

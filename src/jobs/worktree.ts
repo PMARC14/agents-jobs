@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, statSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { safeSpawn } from './proc.js';
@@ -219,4 +219,31 @@ async function collectionSnapshot(group: Awaited<ReturnType<typeof gitGroup>>, p
     }
   }
   return snapshot;
+}
+
+export interface MainCheckoutState { head: string; entries: Record<string, string> }
+
+/** HEAD plus every dirty path (status code, size, mtime) of a checkout. */
+export async function mainCheckoutState(root: string, home = readConfig().home): Promise<MainCheckoutState> {
+  const group = await gitGroup(root, home);
+  const head = await group.text(root, 'rev-parse', 'HEAD').catch(() => '');
+  const raw = (await group.buffer(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all')).toString('utf8').split('\0');
+  const entries: Record<string, string> = Object.create(null);
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (item.length < 4) continue;
+    const code = item.slice(0, 2);
+    const path = item.slice(3);
+    if (code[0] === 'R' || code[0] === 'C') i++; // the original path follows a rename or copy
+    let stamp = 'gone';
+    try { const stat = statSync(join(root, path)); stamp = `${stat.size}:${stat.mtimeMs}`; } catch { /* deleted */ }
+    entries[path] = `${code}:${stamp}`;
+  }
+  return { head, entries };
+}
+
+export function diffMainCheckout(before: MainCheckoutState, after: MainCheckoutState) {
+  const changed = [...new Set([...Object.keys(before.entries), ...Object.keys(after.entries)])]
+    .filter(path => before.entries[path] !== after.entries[path]).sort();
+  return { changed, headMoved: before.head !== after.head };
 }
