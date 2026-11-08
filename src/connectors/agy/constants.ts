@@ -1,0 +1,72 @@
+export const MODELS = {
+  GEMINI_4_ARGON_LOW: 'gemini-4-argon-low',
+  GEMINI_4_ARGON_MEDIUM: 'gemini-4-argon-medium',
+  GEMINI_4_ARGON_HIGH: 'gemini-4-argon-high',
+  GEMINI_3_8_FLASH_LOW: 'gemini-3.8-flash-low',
+  GEMINI_3_8_FLASH_MEDIUM: 'gemini-3.8-flash-medium',
+  GEMINI_3_8_FLASH_HIGH: 'gemini-3.8-flash-high',
+  CLAUDE_OPUS_5_5_LOW: 'claude-opus-5-5-low',
+  CLAUDE_OPUS_5_5_MEDIUM: 'claude-opus-5-5-medium',
+  CLAUDE_OPUS_5_5_HIGH: 'claude-opus-5-5-high',
+  CLAUDE_SONNET_5_5_LOW: 'claude-sonnet-5-5-low',
+  CLAUDE_SONNET_5_5_MEDIUM: 'claude-sonnet-5-5-medium',
+  CLAUDE_SONNET_5_5_HIGH: 'claude-sonnet-5-5-high',
+  GPT_OSS_120B_MEDIUM: 'gpt-oss-120b-medium',
+} as const;
+
+export const DEFAULT_MODEL: string = MODELS.GEMINI_3_8_FLASH_HIGH;
+export const REVIEW_MODEL: string = MODELS.GEMINI_4_ARGON_HIGH;
+
+export const CLI = {
+  COMMANDS: {
+    AGY: 'agy',
+  },
+  FLAGS: {
+    // Print mode (non-interactive, required for MCP)
+    PRINT: '-p', // also: --print / --prompt
+    PRINT_TIMEOUT: '--print-timeout', // Go duration string, e.g. "5m0s" (default 5m)
+
+    // Model — accepts either column of `agy models` (id or display label)
+    MODEL: '--model',
+
+    // Conversations
+    CONTINUE: '--continue', // resume the most recent conversation
+    CONVERSATION: '--conversation', // resume a previous conversation by ID
+
+    // Workspace
+    ADD_DIR: '--add-dir', // add a directory to the workspace (repeatable)
+
+    // Approvals / isolation
+    SKIP_PERMISSIONS: '--dangerously-skip-permissions', // auto-approve all tool calls
+    SANDBOX: '--sandbox', // run with terminal restrictions
+
+    // Diagnostics
+    LOG_FILE: '--log-file', // fallback conversation diagnostics
+    HELP: '--help',
+    VERSION: '--version',
+
+    // Structured input/output and reasoning controls.
+    EFFORT: '--effort', // reasoning effort: low | medium | high | xhigh | max
+    OUTPUT_FORMAT: '--output-format', // text | json | stream-json
+    INPUT_FORMAT: '--input-format', // text | stream-json
+    JSON_SCHEMA: '--json-schema', // enforce structured output
+    AGENT: '--agent', // agent for the session (see `agy agents`)
+    MODE: '--mode', // accept-edits | plan
+    PROJECT: '--project', // project ID for the session
+    NEW_PROJECT: '--new-project',
+    DISABLE_SLASH_COMMANDS: '--disable-slash-commands',
+  },
+  SUBCOMMANDS: {
+    MODELS: 'models',
+    AGENTS: 'agents',
+    CHANGELOG: 'changelog',
+    UPDATE: 'update',
+    INSTALL: 'install',
+    PLUGIN: 'plugin',
+  },
+  ENV_VARS: {
+    AGY_MCP_CWD: 'AGY_MCP_CWD', // Primary: set in MCP client configuration
+    PWD: 'PWD',
+    INIT_CWD: 'INIT_CWD',
+  },
+} as const;

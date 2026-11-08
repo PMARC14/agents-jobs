@@ -130,6 +130,8 @@ test('hard-kill deadline starts after the interrupt grace', { skip: process.plat
 test('cached wrapper is recompiled after its executable disappears', { skip: process.platform !== 'win32' }, t => {
   const f = fixture();
   const previous = process.env.AGENT_JOBS_NO_JOBOBJECT;
+  const previousHome = process.env.AGENT_JOBS_HOME;
+  process.env.AGENT_JOBS_HOME = f.home;
   delete process.env.AGENT_JOBS_NO_JOBOBJECT;
   let compilations = 0;
   t.mock.method(os, 'homedir', () => f.home);
@@ -147,6 +149,7 @@ test('cached wrapper is recompiled after its executable disappears', { skip: pro
     assert.ok(second && fs.existsSync(second));
     assert.equal(compilations, 2);
   } finally {
+    if (previousHome === undefined) delete process.env.AGENT_JOBS_HOME; else process.env.AGENT_JOBS_HOME = previousHome;
     if (previous === undefined) delete process.env.AGENT_JOBS_NO_JOBOBJECT; else process.env.AGENT_JOBS_NO_JOBOBJECT = previous;
     t.mock.restoreAll(); syncBuiltinESMExports(); f.cleanup();
   }

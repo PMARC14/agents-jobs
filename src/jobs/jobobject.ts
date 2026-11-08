@@ -88,7 +88,7 @@ export function jobWrapper(options: { compiler?: string; cacheDir?: string; warn
   const custom = options.compiler !== undefined || options.cacheDir !== undefined;
   if (!custom && cached !== undefined && (cached === null || existsSync(cached))) return cached ?? undefined;
   const hash = createHash('sha256').update(JOB_WRAPPER_SOURCE).digest('hex').slice(0, 8);
-  const dir = options.cacheDir ?? join(homedir(), '.agent-jobs', 'bin');
+  const dir = options.cacheDir ?? join(process.env.AGENT_JOBS_HOME || join(homedir(), '.agent-jobs'), 'bin');
   const target = join(dir, `jobwrap-${hash}.exe`);
   let result: string | undefined;
   let source: string | undefined;

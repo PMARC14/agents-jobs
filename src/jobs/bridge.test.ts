@@ -12,10 +12,10 @@ import { fixture, fakeConnector, until, meta } from './test-helpers.js';
 import { JobManager } from './manager.js';
 import { registerJobTools } from './tools.js';
 import { progressMessage } from './watch.js';
-import { registerMcpTasks, TaskStdioTransport, MODERN_PROTOCOL, TASK_EXTENSION, taskCapabilities } from '../tools/mcp-tasks.js';
-import { clientTaskGet, clientTaskList, clientTaskNotification, clientCreateTask } from '../tools/client-schemas.js';
-import { TrafficLog, installRequestErrorReporting } from '../tools/traffic-log.js';
-import type { UnifiedTool } from '../tools/registry.js';
+import { registerMcpTasks, TaskStdioTransport, MODERN_PROTOCOL, TASK_EXTENSION, taskCapabilities } from '../server/mcp-tasks.js';
+import { clientTaskGet, clientTaskList, clientTaskNotification, clientCreateTask } from '../server/client-schemas.js';
+import { TrafficLog, installRequestErrorReporting } from '../server/traffic-log.js';
+import type { UnifiedTool } from '../server/registry.js';
 
 const bridgePath = fileURLToPath(new URL('../bridge/agent-bridge.js', import.meta.url));
 
@@ -193,7 +193,7 @@ test('bridge timeout cannot change the completed question task; follow observes 
   const w = await wire(s);
   try {
     const { taskId } = await w.rpc('tools/call', { name: 'codex_agent', arguments: {
-      cwd: s.home, prompt: JSON.stringify({ timeoutSec: 2, holdAfter: 600 }),
+      cwd: s.home, prompt: JSON.stringify({ timeoutSec: 6, holdAfter: 600 }),
     } });
     const first = await w.rpc('tasks/result', { taskId });
     const qid = JSON.parse(first.content[0].text).awaitingInput.qid;
@@ -202,7 +202,7 @@ test('bridge timeout cannot change the completed question task; follow observes 
     const follow = await w.rpc('tools/call', { name: 'codex_agent_follow', arguments: { jobId: taskId } });
     const final = JSON.parse((await w.rpc('tasks/result', { taskId: follow.taskId })).content[0].text);
     assert.equal(final.event, 'stopped');
-    assert.match(final.final, /no answer within 2 s/);
+    assert.match(final.final, /no answer within 6 s/);
     await assert.rejects(w.rpc('tasks/update', { taskId, inputResponses: { [qid]: { action: 'accept', content: { answer: 'late' } } } }), /method not found/i);
     assert.ok(w.notices.every(n => n.params?.status !== 'input_required'));
   } finally { await w.close(); await s.cleanup(); }

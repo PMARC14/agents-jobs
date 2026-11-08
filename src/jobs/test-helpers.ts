@@ -43,7 +43,7 @@ process.stdin.on('end', () => {
   );
   const config = readConfig({ AGENT_JOBS_HOME: home, AGENT_JOBS_MAX: '1' });
   config.wakeHold = false;
-  return { home, script, config, cleanup: () => rmSync(home, { recursive: true, force: true }) };
+  return { home, script, config, cleanup: () => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) };
 }
 
 export function fakeConnector(script: string, id = 'codex', resetAt?: number): Connector {

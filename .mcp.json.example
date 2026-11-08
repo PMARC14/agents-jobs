@@ -1,8 +1,10 @@
 {
   "mcpServers": {
-    "codex-mcp-tool": {
-      "command": "npx",
-      "args": ["-y", "@trishchuk/codex-mcp-tool"]
+    "agents": {
+      "command": "node",
+      "args": [
+        "C:/path/to/agent-jobs/dist/index.js"
+      ]
     }
   }
 }
