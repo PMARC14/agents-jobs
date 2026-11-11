@@ -1,58 +1,122 @@
-﻿# Developer handoff
+﻿# Handoff: agent-jobs
 
-`agent-jobs` exposes one MCP server named `agents` with Codex and agy connectors. Approval and elicitation changes are uncommitted in this worktree.
+One MCP server, `agents`, that runs Codex CLI and Antigravity (`agy`) as background agents for Claude Code. It replaces the `codex-mcp-tool` and `antigravity-mcp-server` forks (merged 2026-11-08). Behaviour reference: [docs/agent-jobs.md](docs/agent-jobs.md).
+
+## Contents
+
+- [State](#state)
+- [Layout](#layout)
+- [How a job works](#how-a-job-works)
+- [agy approvals](#agy-approvals)
+- [Install and register](#install-and-register)
+- [Test](#test)
+- [Known limits](#known-limits)
+- [Next](#next)
+- [Glossary](#glossary)
+
+## State
+
+- **Branch and status:** `main`, pushed to `PMARC14/agent-jobs` (private). 464 tests pass twice; `npm run lint` passes.
+- **Registered** in Claude Code at user scope as `agents`, with `node.exe` from nvm's stable `.nodejs` link and `dist/index.js`.
+- **Reviews:** four rounds of code review with Astra (Codex) and Argon (agy); the last diff got "no findings" from both. A design review followed on 2026-11-11 with Astra and Fable: `C:\Users\pmadd\Documents\Research\mcp-agent-servers\design-review-2026-11-11\synthesis.md`.
+- **Live-checked on the final build:**
+  - task wakes and blocking waits on both CLIs;
+  - Codex question → answer → stopped;
+  - agy question → approval → accept, and approval → decline;
+  - `_agent_message` resumes a stopped job;
+  - four concurrent usage refreshes give one probe per CLI;
+  - signed-out Codex probe opens nothing.
 
 ## Layout
 
 ```text
 src/
-  index.ts                    # hook dispatch or server startup
-  server/                     # shared tools, MCP tasks, watches and diagnostics
+  index.ts              # `hook agy-pretool`, `usage-refresh`, or the MCP server
+  server/               # tools, MCP tasks (2026-07-28 + 2025-11-25), watches, diagnostics
   connectors/
-    index.ts                  # connector table, managers and unsupported options
-    codex/                    # exec/app-server, elicitations, bridge and usage
-    agy/                      # stream-json, command builder, usage and fixtures
-    model-effort.test.ts      # normalization, metadata and immediate results
-  hooks/                      # agy PreToolUse handler, mode policy and registration checks
-  bridge/agent-bridge.ts       # worker question and progress mailbox
-  jobs/
-    connector.ts              # connector contract and job types
-    approvals.ts              # agy approval mailbox and decisions
-    manager.ts                # queue, ownership, worker lifecycle and input routing
-scripts/
-  build.mjs                   # compile into dist.tmp, swap via dist.old into dist only on success
-  test-env.mjs                # worktree-local test home and temporary files
-  install-agy-bridge.sh       # global agy bridge registration
-  install-agy-hooks.sh        # global agy approval hook registration plus the stable shim in ~/.agent-jobs/hooks
-docs/agent-jobs.md             # behavior and installation reference
+    index.ts            # connector table: prefix, adapter, usage, unsupported options
+    codex/              # exec + app-server transports, elicitations, bridge config, usage probe
+    agy/                # stream-json, command builder, usage, model list, fixtures
+  hooks/                # agy PreToolUse handler, mode policy, registration check
+  bridge/agent-bridge.ts # ask_orchestrator / report_progress mailbox server for workers
+  jobs/                 # store, queue, ownership, processes, worktrees, approvals,
+                        # scheduling (advisory), hand-offs, usage cache, locks
+scripts/  build.mjs, test-env.mjs, install-agy-bridge.sh, install-agy-hooks.sh
 ```
 
-Add a connector folder and one entry to `src/connectors/index.ts`. Both prefixes share tool schemas and task handling. Connector entries supply model/effort normalization and launch validation; see [Launch settings](docs/agent-jobs.md#launch-settings).
+**Adding a harness:** add a folder under `src/connectors/` and one entry in `connectors/index.ts`. The entry gives a prefix (for example `dsh`), the adapter (implementing the `Connector` contract in `jobs/connector.ts`), a usage reader and any unsupported options. The server then registers the same 13 tools under that prefix.
 
-## Validation
+## How a job works
 
-1. Use the existing `node_modules` junction in a worker worktree; install dependencies with `npm ci` in a standalone checkout.
-2. Run `npm run lint`.
-3. Run `npm test` twice. Each run cleans and rebuilds `dist`, then runs the fake-worker suite.
-4. Run `git diff --check` and the doc-style checker on changed docs.
+1. **Start:** `<prefix>_agent` writes `~/.agent-jobs/jobs/<id>/meta.json`. This store is shared by every `agents` process on the machine. The queue promotes the job under a machine-wide lock; at most 8 jobs run at once.
+2. **Run:** the connector spawns the CLI under a Windows Job Object.
+   - **Codex** runs through `codex app-server`: steering with `turn/steer`, approvals and elicitations through server requests.
+   - **agy** runs `agy -p` with stream-json input and output. Messages queue as later turns.
+3. **Ask-back:** workers call `ask_orchestrator` on the bridge MCP server. It writes `question.json`; `_agent_answer` writes `answer-<qid>.json`.
+4. **Wake:** an MCP task, or a blocking call when the client lacks tasks, ends at the job's next event: `stopped`, `paused`, `question` or `approval`. Answering starts a new task.
+5. **Settle:** final text and patch are written, then `exit.json` (immutable) is written last, then metadata. A server that crashes mid-settle is recovered from `exit.json`.
+6. **Extras:**
+   - each result carries a native resume command;
+   - each launch carries an advisory quota report;
+   - a worktree job warns if the main checkout changed;
+   - a cross-connector retry starts with a hand-off summary.
 
-Two consecutive `npm test` runs each pass 458 tests, with zero failures, cancellations or skips. `npm run lint` and `git diff --check` pass. The doc-style checker reports three files and zero warnings.
+## agy approvals
 
-The agy approval suite runs a fake agy process with the real `node dist/index.js hook agy-pretool` subcommand. It checks approval task events, all four decisions, timeout, no-op paths, in-mode calls, workspace boundaries, symlinks and installer preservation. The hook fixture uses the agy 1.5.3 camelCase `PreToolUse` contract. Codex fake app-server tests cover elicitation question tasks, form content, enum choices and timeout declines. Model/effort tests cover both connectors, immediate results, persisted metadata, follow-ups and retries.
+agy has no approval protocol in print mode: actions outside its permission rules are silently denied. Approvals therefore go through agy's `PreToolUse` hook.
 
-`npm test` overrides inherited `AGENT_JOBS_HOME` and temporary directories under `.test-tmp/run-*`. Installer tests use temporary config paths. `AGENT_JOBS_CLAUDE_USAGE_DIR` redirects agy's optional status snapshot. Build and test artifacts are ignored.
+1. `scripts/install-agy-hooks.sh` registers a named hook, `agent-jobs-approvals`, in `~/.gemini/config/hooks.json`, with matcher `*`. Its command is `..\..\.agent-jobs\hooks\agy-pretool.cmd`, a relative path because agy runs hooks through `cmd /c`, which mangles quoted paths. The `.cmd` file runs `~/.agent-jobs/hooks/agy-pretool.mjs`, a shim that imports `dist/hooks/agy-pretool.js`.
+2. **Every agy tool call on the machine runs the hook.** Outside an approval job it prints nothing, which agy reads as "no opinion"; `{}` would be a deny. Cost: one Node start per tool call.
+3. **An `approvals: "on-request"` agy job:**
+   - The job gets broad session permissions for its mode.
+   - For each call, the hook first appends `<conversationId>:<stepIdx>` to `hook-seen`, then classifies the call against the job's mode (`hooks/agy-policy.ts`).
+   - **In-mode calls** get `allow`.
+   - **Other calls** become `pendingApproval` (`commandExecution`, `fileChange` or `permissions`), and the job's task ends with `event: "approval"`. The hook blocks until `agy_agent_answer { decision }` arrives or the job's `approvalTimeoutMin` passes, then prints `allow` or `deny` with a reason.
+4. **Missing-hook detection:** a tool step reported `DONE` without its `hook-seen` key stops the job with `approval_hook_inactive`. So does a step unacknowledged after 30 s, or at exit. This is **detection, not prevention**: that tool already ran. Launch refuses on-request jobs when the hook isn't registered.
+5. **Why deny is the gate:** in print mode a hook `allow` does not override agy's own rules, but `deny` always blocks (measured on 1.5.3; agy issue #548). Hence broad rules plus a denying hook.
+6. **Design review verdict (Astra and Fable):** the weakest part of the system. Their recommendation is to make agy on-request **experimental**, or remove it, and route approval-dependent work to Codex, whose app-server enforces approvals natively. Not yet decided.
 
-## Integration
+## Install and register
 
-- Scheduling and hand-offs: `jobs/scheduling.ts` (pools, advisory, learning) and `jobs/handoff.ts` (failover, Claude Code hand-offs); see `docs/agent-jobs.md`. The failover resume line is a command only for the manager's own connector; otherwise it names connector, session and cwd.
-- Fail-closed approvals: on-request agy jobs hold broad session permissions, so `launch()` in `jobs/manager.ts` watches `toolStep` events (agy `step_update` with `step_type: "tool"`, carrying conversation ID and step index) and stops the job with `approval_hook_inactive` when the hook has not appended that step's `<conversationId>:<stepIdx>` line to `hook-seen` 2 s later or by settle. The registered hook command is the shim `~/.agent-jobs/hooks/agy-pretool.mjs` (`AGY_HOOKS_SHIM_PATH` overrides it in tests), which imports `dist/hooks/agy-pretool.js` and prints nothing if that fails, except a deny for a job whose `meta.json` says on-request. Reasons are in `docs/agent-jobs.md#agy-approval-hook`.
-- Lifecycle: `exit.json` sentinel (store `writeExit`/`readExit`), worktree-escape check (`mainCheckoutState` in `jobs/worktree.ts`, baseline `main-baseline.json` per job) and connector `resumeCommand`; see `docs/agent-jobs.md`.
-Run the installers from the final checkout after building; see [Worktrees and bridge](docs/agent-jobs.md#worktrees-and-bridge). The global agy hook uses the orchestrator-approved timeout ceiling; each job enforces its own approval timeout. Neither installer has been run against user configuration in this worktree.
+```bash
+npm ci && npm run build
+bash scripts/install-agy-bridge.sh   # registers agent_bridge in ~/.gemini/config/mcp_config.json
+bash scripts/install-agy-hooks.sh    # optional: agy approvals (see above)
+claude mcp add agents -s user -- "<nvm>/.nodejs/node.exe" "<repo>/dist/index.js"
+```
 
-Live validation remains for agy 1.5.3 hook environment inheritance, session allow rules with hook allow/deny, native sandbox behavior after acceptance, Codex MCP elicitation against a real server, and explicit model/effort pairs. Fake workers do not validate live model behavior, human window-flash checks or Linux sleep inhibition.
+`npm run build` swaps `dist` safely (`dist.tmp` → `dist`), but restart Claude Code (or reconnect MCP) after a rebuild so the server loads the new code.
 
-## Scope
+## Test
 
-Each connector registers twelve agent tools and one usage tool. Shared diagnostics are `health`, `selftest`, `debug_log`. Agy rejects app-server transport and `effort: ultra`. Codex ignores usage `refresh` and `tallies`. See [Background agents](docs/agent-jobs.md) for shared behavior.
+`npm run lint`, then `npm test` twice. Tests are fake workers; `AGENT_JOBS_HOME` and temp directories are per run. Live checks use a headless `claude -p` session (no MCP tasks, so the blocking path) plus one interactive session for the task path. The prompts are in `C:\Users\pmadd\Documents\Research\mcp-agent-servers\merge-2026-11-08\live-*.md`.
 
-No files under `~/.gemini` or `~/.codex` were edited.
+## Known limits
+
+- agy signed-out `/usage` is untested: agy ignores an empty profile.
+- agy steering waits for the next turn, and agy `acceptForSession` covers one call only.
+- A developer rebuild has a sub-second `dist` rename gap; the shim retries its import.
+- A job record locked for more than 2.5 s fails that scan, which is retried; startup also retries every 5 s.
+- Task metadata (`com.anthropic/agent-task`) and the 2026-07-28 task envelope are client-specific seams; live-check them after each Claude Code update.
+
+## Next
+
+From the design review, in priority order; the user decides.
+
+1. Decide agy approvals: make them experimental or drop them, and prefer Codex for approval work.
+2. One supervisor process per machine, with thin per-chat MCP clients. It replaces cross-process ownership and lock machinery and keeps control across reconnects.
+3. Remove learned cost estimates, keeping the commitment report. Remove the `priority: "optional"` usage refusal (quota is advisory).
+4. Expose connector capabilities (steering, approvals, resume) in results. Consider one management tool set keyed by job ID for a third harness.
+5. Event sequence numbers, so launch and follow cannot report one event twice.
+6. A decision-required question should pause the job instead of telling the worker to "continue with your best judgement" on expiry.
+
+## Glossary
+
+| Term | Meaning |
+| --- | --- |
+| Connector | Adapter for one CLI behind the shared job engine. |
+| Event | `stopped`, `paused`, `question` or `approval`: what ends a task or wait. |
+| Bridge | The `agent_bridge` MCP server workers use for `ask_orchestrator`. |
+| Shim | `~/.agent-jobs/hooks/agy-pretool.mjs`, the stable hook entry that survives rebuilds. |
+| `hook-seen` | Per-job file of `<conversationId>:<stepIdx>` keys the hook acknowledged. |
+| `exit.json` | Immutable record of how a job ended, written last. |
