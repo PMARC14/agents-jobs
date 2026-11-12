@@ -44,7 +44,13 @@ src/
 scripts/  build.mjs, test-env.mjs, install-agy-bridge.sh, install-agy-hooks.sh
 ```
 
-**Adding a harness:** add a folder under `src/connectors/` and one entry in `connectors/index.ts`. The entry gives a prefix (for example `dsh`), the adapter (implementing the `Connector` contract in `jobs/connector.ts`), a usage reader and any unsupported options. The server then registers the same 13 tools under that prefix.
+**Adding a harness:** add a folder under `src/connectors/` and one entry in `connectors/index.ts`. The entry gives a prefix (for example `dsh`), the adapter (implementing the `Connector` contract in `jobs/connector.ts`), a usage reader and any unsupported options. After `npm run build` and an MCP reconnect (or Claude Code restart), the server registers the same 13 tools under that prefix.
+
+Not automatic:
+- **Display title:** only Codex has a special case (`jobs/tools.ts`, `server/mcp-tasks.ts`).
+- **Health:** add a `<id>Cli` key in `server/health.ts`.
+- **Quota pools:** map the new pool to its usage cache in `jobs/scheduling.ts` and `server/usage.ts`, or its usage shows as unknown.
+- **Routing:** add models and pools to `config/models.json` in multi-agent.
 
 ## How a job works
 
