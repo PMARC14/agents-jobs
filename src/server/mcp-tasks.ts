@@ -20,7 +20,7 @@ import type { JobManager } from '../jobs/manager.js';
 import type { JobMeta } from '../jobs/connector.js';
 import { atomicWrite } from '../jobs/store.js';
 import { toolRegistry, executeTool } from './registry.js';
-import { nextJobEvent, progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
+import { eventDelivered, nextJobEvent, progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
 import { clientAgentTaskMeta, clientWireId } from './client-schemas.js';
 import { trafficLog, type TrafficLog } from './traffic-log.js';
 
@@ -32,16 +32,8 @@ const POLL_MS = 15000;
 export const taskCapabilities = { list: {}, cancel: {}, requests: { tools: { call: {} } } };
 const modern = (params: any) => params?._meta?.[VERSION_META] === MODERN_PROTOCOL;
 const supportsTask = (prefix: string | readonly string[], name: string): boolean =>
-  typeof prefix !== 'string'
-    ? prefix.some(item => supportsTask(item, name))
-    : [
-        'agent',
-        'agent_follow',
-        'agent_retry',
-        'agent_resume',
-        'agent_answer',
-        'agent_message',
-      ].some(suffix => name === `${prefix}_${suffix}`);
+  ['agent_follow', 'agent_retry', 'agent_resume', 'agent_answer', 'agent_message'].includes(name) ||
+  (typeof prefix === 'string' ? [prefix] : prefix).some(item => name === `${item}_agent`);
 
 function modernTask(task: Task) {
   const { ttl, pollInterval, ...rest } = task;
@@ -93,8 +85,10 @@ export class TaskStdioTransport extends StdioServerTransport {
       this.requests.delete(message.id);
       if (request?.modern && 'result' in message) {
         let result: any = message.result;
-        if (result.task)
-          result = { ...modernTask(result.task), ...(result._meta ? { _meta: result._meta } : {}) };
+        if (result.task) {
+          const { task, ...context } = result;
+          result = { ...context, ...modernTask(task) };
+        }
         else if (
           result.resultType !== 'task' &&
           !['server/discover', 'tasks/get', 'tasks/cancel', 'tasks/list'].includes(request.method)
@@ -158,7 +152,7 @@ export function registerMcpTasks(
   const records = new Map<string, EventTask>();
   const watches = new Map<
     string,
-    { controller: AbortController; done: Promise<void>; cancelling: boolean }
+    { controller: AbortController; done: Promise<void>; cancelling: boolean; completing: boolean }
   >();
   let closed = false;
   const path = (id: string) => {
@@ -230,7 +224,7 @@ export function registerMcpTasks(
     let active = watches.get(record.taskId);
     if (active || record.status !== 'working' || closed) return active;
     const controller = new AbortController();
-    const entry = { controller, done: Promise.resolve(), cancelling: false };
+    const entry = { controller, done: Promise.resolve(), cancelling: false, completing: false };
     watches.set(record.taskId, entry);
     const poll = setInterval(() => {
       try {
@@ -242,6 +236,7 @@ export function registerMcpTasks(
     poll.unref();
     entry.done = watchJob(manager, record.jobId, undefined, {
       unlimited: true,
+      onEvent() { entry.completing = true; },
       untilNextEvent: record.answered,
       signal: controller.signal,
       markCollected: record.follow,
@@ -262,12 +257,13 @@ export function registerMcpTasks(
           notify(record);
           return;
         }
+        const { advisory: _advisory, ...context } = record.context;
         record.result = {
-          content: [{ type: 'text', text: JSON.stringify({ ...record.context, ...result }) }],
+          content: [{ type: 'text', text: JSON.stringify({ ...context, ...result, warning: [context.warning, result.warning].filter(Boolean).join(' ') || undefined }) }],
           isError: false,
         };
         record.status = entry.cancelling ? 'cancelled' : 'completed';
-        record.statusMessage = `${record.jobId}: ${result.event}`;
+        record.statusMessage = `${record.jobId}: ${result.event ?? 'already delivered'}`;
         record.updatedAt = Date.now();
         save(record);
         notify(record);
@@ -290,7 +286,9 @@ export function registerMcpTasks(
   };
   const refresh = async (record: EventTask) => {
     const active = ensureWatch(record);
-    if (active && nextJobEvent(managerFor(record).store.get(record.jobId), record.answered))
+    const manager = managerFor(record);
+    const job = manager.store.get(record.jobId);
+    if (active && (active.completing || (nextJobEvent(job, record.answered) && !eventDelivered(manager, job))))
       await active.done;
     return record;
   };
@@ -307,7 +305,7 @@ export function registerMcpTasks(
         taskId: record.taskId,
         ...(clientWireId.safeParse(job.sessionId).success ? { sessionId: job.sessionId } : {}),
         modelImmediateResponse:
-          `${prefix === 'codex' ? 'Codex' : prefix} agent "${(job.label ?? 'job').slice(0, 80)}" (${(job.model ?? 'default').slice(0, 80)}, ${job.effort ?? 'default'}, ${job.mode}) is job ${job.id}. Task ${record.taskId} returns its next stop, pause, question or approval to you. Answer questions and approvals with ${prefix}_agent_answer using jobId ${job.id}; use ${prefix}_agent_message to steer or resume stopped jobs.`
+          `${prefix === 'codex' ? 'Codex' : prefix} agent "${(job.label ?? 'job').slice(0, 80)}" (${(job.model ?? 'default').slice(0, 80)}, ${job.effort ?? 'default'}, ${job.mode}) is job ${job.id}. Task ${record.taskId} returns its next stop, pause, question or approval to you. Answer questions and approvals with agent_answer using jobId ${job.id}; use agent_message to steer or resume stopped jobs.`
             .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ')
             .slice(0, 20000),
       }),
@@ -405,11 +403,17 @@ export function registerMcpTasks(
 
   return {
     async call(name: string, args: any, requestMeta?: Record<string, unknown>) {
-      const callPrefix = Object.keys(table).find(id => name.startsWith(`${id}_`))!;
-      if (!callPrefix || !supportsTask(callPrefix, name))
+      const callPrefix = Object.keys(table).find(id => name === `${id}_agent`);
+      if (!supportsTask(prefix, name))
         throw new McpError(ErrorCode.InvalidParams, `Tool ${name} does not support tasks`);
-      const prefix = callPrefix;
-      let manager = table[prefix];
+      let manager = table[callPrefix ?? Object.keys(table)[0]];
+      if (!callPrefix && args?.jobId) {
+        let connector: string;
+        try { connector = manager.store.get(args.jobId).connector; }
+        catch { throw new McpError(ErrorCode.InvalidParams, `Unknown jobId: ${args.jobId}`); }
+        manager = Object.values(table).find(candidate => candidate.connector.id === connector)!;
+        if (!manager) throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${connector}`);
+      }
       const tool = registry.find(tool => tool.name === name)!;
       const parsed = tool.zodSchema.safeParse(args);
       if (!parsed.success)
@@ -420,21 +424,17 @@ export function registerMcpTasks(
       await manager.initialize?.();
       const validated = parsed.data;
       const before =
-        name === `${prefix}_agent_answer` ? manager.store.get(validated.jobId) : undefined;
+        name === 'agent_answer' ? manager.store.get(validated.jobId) : undefined;
       const context =
-        name === `${prefix}_agent_follow`
+        name === 'agent_follow'
           ? {}
           : JSON.parse((await startTool(name, validated)) as string);
-      if (name === `${prefix}_agent_message` && context.delivered !== 'resumed')
-        return {
-          content: [{ type: 'text' as const, text: JSON.stringify(context) }],
-          isError: false,
-        };
-      const jobId = context.jobId ?? validated.jobId;
+      const acknowledgement = name === 'agent_message' && context.delivered !== 'resumed';
+      const jobId = context.resumedJobId ?? context.jobId ?? validated.jobId;
       const job = manager.store.get(jobId);
-      manager = table[job.connector] ?? manager;
+      manager = Object.values(table).find(candidate => candidate.connector.id === job.connector) ?? manager;
       const taskId =
-        name === `${prefix}_agent_answer` || existsSync(path(jobId)) ? randomUUID() : jobId;
+        acknowledgement || name === 'agent_answer' || existsSync(path(jobId)) ? randomUUID() : jobId;
       const record: EventTask = {
         taskId,
         jobId,
@@ -442,21 +442,22 @@ export function registerMcpTasks(
         createdAt: Date.now(),
         updatedAt: Date.now(),
         modern: modern({ _meta: requestMeta }),
-        status: 'working',
-        statusMessage: progressMessage(manager, job),
+        status: acknowledgement ? 'completed' : 'working',
+        statusMessage: acknowledgement ? `${jobId}: message ${context.delivered}` : progressMessage(manager, job),
+        ...(acknowledgement ? { result: { content: [{ type: 'text' as const, text: JSON.stringify(context) }], isError: false } } : {}),
         answered: {
           qid: context.qid ?? before?.awaitingInput?.qid,
           approvalId: before?.pendingApproval?.id,
         },
         context,
-        follow: name === `${prefix}_agent_follow`,
+        follow: name === 'agent_follow',
         showReasoning: validated.showReasoning,
       };
       save(record);
       const marker = join(manager.store.dir(jobId), 'mcp-task.json');
       if (!existsSync(marker)) atomicWrite(marker, '{}');
       await refresh(record);
-      return { task: base(record), _meta: agentMeta(record, job) };
+      return { task: base(record), _meta: agentMeta(record, job), ...(context.advisory ? { advisory: context.advisory } : {}), ...(context.capabilities ? { capabilities: context.capabilities } : {}), ...(context.warning ? { warning: context.warning } : {}) };
     },
     close() {
       closed = true;

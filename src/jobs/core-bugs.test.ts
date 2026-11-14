@@ -6,19 +6,20 @@ import { JobManager } from './manager.js';
 import { fixture, fakeConnector, meta } from './test-helpers.js';
 import { processStartTime, safeSpawn } from './proc.js';
 
-test('advisory usage never refuses optional launches or follow-ups', async t => {
+test('advisory usage never refuses launches or follow-ups', async t => {
   const f = fixture();
   let reads = 0;
   f.config.connectors.codex = { defaultModel: 'gemini' };
   const connector = { ...fakeConnector(f.script), async usagePercent() { reads++; return 100; } };
   const manager = new JobManager(connector, f.config);
   t.mock.method(manager as any, 'pump', async () => {});
-  const optional = { cwd: f.home, prompt: 'p', priority: 'optional' as const };
+  const options = { cwd: f.home, prompt: 'p' };
   try {
-    assert.ok((await manager.start(optional)).jobId);
-    assert.ok((await manager.start({ ...optional, model: 'argon' })).jobId);
+    assert.ok((await manager.start(options)).jobId);
+    assert.ok((await manager.start({ ...options, model: 'argon' })).jobId);
     manager.store.create(meta(f.home, { id: 'original', state: 'completed', model: 'argon', sessionId: 'native' }), 'first');
-    assert.ok((await manager.start(optional, 'original')).jobId);
+    const resumed = await manager.start(options, 'original');
+    assert.equal(manager.store.get(resumed.jobId).model, 'argon');
     assert.equal(reads, 0, 'launches do not probe quota to decide whether to proceed');
   } finally { await manager.dispose(); f.cleanup(); }
 });

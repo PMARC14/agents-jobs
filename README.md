@@ -30,7 +30,7 @@ For agy worker questions, run `bash scripts/install-agy-bridge.sh` once after bu
 
 ## Tools
 
-Both `codex` and `agy` expose `agent`, `agent_status`, `agent_result`, `agent_follow`, `agent_message`, `agent_resume`, `agent_answer`, `agent_stop`, `agent_list`, `agent_read`, `agent_retry`, `agent_collect` and `usage`, prefixed with the connector name and `_`.
+Each connector exposes `<prefix>_agent` and `<prefix>_usage`. Shared management tools are `agent_status`, `agent_result`, `agent_follow`, `agent_message`, `agent_resume`, `agent_answer`, `agent_stop`, `agent_list`, `agent_read`, `agent_retry` and `agent_collect`; they route by job ID.
 
 Shared diagnostics: `health`, `selftest`, `debug_log`. Start with `codex_agent` or `agy_agent`, supplying `prompt` or `promptFile` and an absolute `cwd`. Default mode is `read`.
 

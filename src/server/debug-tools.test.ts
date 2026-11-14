@@ -22,7 +22,7 @@ test('live selftest exercises the real adapter in-process without a CLI', async 
     const log = new TrafficLog('codex', home);
     const result = await runSelftest(log);
     assert.equal(result.pass, true, JSON.stringify(result.steps));
-    assert.equal(result.steps.length, 13);
+    assert.equal(result.steps.length, 14);
     assert.equal(result.logPath, log.path);
     const entries = log.tail(200).map(line => JSON.parse(line));
     assert.ok(entries.some(entry => entry.dir === 'in' && entry.method === 'tasks/get'));

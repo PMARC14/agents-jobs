@@ -132,7 +132,7 @@ test('index dispatch sends watch state changes immediately and keeps other tools
     const jobId = await s.startJob(10, s.gate);
     const progress: { progress: number; message?: string }[] = [];
     const pending = s.client.callTool(
-      { name: 'codex_agent_follow', arguments: { jobId } },
+      { name: 'agent_follow', arguments: { jobId } },
       undefined,
       {
         onprogress: event => progress.push(event),
@@ -170,7 +170,7 @@ test('index dispatch forwards request cancellation and sends no watch progress w
   try {
     const jobId = await s.startJob(10, s.gate);
     const pending = s.client.callTool(
-      { name: 'codex_agent_follow', arguments: { jobId } },
+      { name: 'agent_follow', arguments: { jobId } },
       undefined,
       {
         signal: controller.signal,
@@ -190,7 +190,7 @@ test('index dispatch forwards request cancellation and sends no watch progress w
       onmessage(message, extra);
     };
     const response = await s.client.callTool({
-      name: 'codex_agent_follow',
+      name: 'agent_follow',
       arguments: { jobId, maxWaitSec: 0.05 },
     });
     assert.equal(response.isError, false);
@@ -208,7 +208,7 @@ test('stdio EOF aborts the index watch while its real fake worker runs to comple
   try {
     const jobId = await s.startJob(10, s.gate);
     const pending = s.client.callTool(
-      { name: 'codex_agent_follow', arguments: { jobId } },
+      { name: 'agent_follow', arguments: { jobId } },
       undefined,
       {
         onprogress: () => {},

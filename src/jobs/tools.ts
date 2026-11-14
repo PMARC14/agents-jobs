@@ -13,10 +13,15 @@ export interface JobTool {
 const sharedSchemas = new Map<string, ZodTypeAny>();
 
 export function registerJobTools(
-  registry: { push(...tools: JobTool[]): unknown },
+  registry: { push(...tools: JobTool[]): unknown; some(predicate: (tool: { name: string }) => boolean): boolean },
   prefix: string,
   manager: JobManager,
-  options: { watchHeartbeatMs?: number; validate?: (args: any) => void } = {}
+  options: {
+    watchHeartbeatMs?: number;
+    validate?: (args: any) => void;
+    managerForJob?: (jobId?: string) => JobManager;
+    validateRetry?: (manager: JobManager, args: any) => void;
+  } = {}
 ): void {
   const jobId = z
     .string()
@@ -29,29 +34,33 @@ export function registerJobTools(
     description: string,
     schema: ZodTypeAny,
     execute: (
+      manager: JobManager,
       args: any,
       onProgress?: (message: string) => void,
       signal?: AbortSignal
     ) => Promise<unknown>
   ) => {
+    if (name !== 'agent' && registry.some(tool => tool.name === name)) return;
     if (!sharedSchemas.has(name)) sharedSchemas.set(name, schema);
     schema = sharedSchemas.get(name)!;
     registry.push({
-      name: `${prefix}_${name}`,
-      title: `${prefix === 'codex' ? 'Codex' : prefix} agent${name === 'agent' ? '' : `: ${name.slice('agent_'.length)}`}`,
+      name: name === 'agent' ? `${prefix}_agent` : name,
+      title: name === 'agent' ? `${prefix === 'codex' ? 'Codex' : prefix} agent` : `Agent: ${name.slice('agent_'.length)}`,
       description,
       zodSchema: schema,
       execute: async (args, onProgress, signal) => {
         const parsed = schema.parse(args);
         if (name === 'agent') options.validate?.(parsed);
-        await manager.initialize();
-        return JSON.stringify(await execute(parsed, onProgress, signal));
+        const selected = name === 'agent' ? manager : (options.managerForJob?.(parsed.jobId) ?? manager);
+        if (name === 'agent_retry') options.validateRetry?.(selected, parsed);
+        await selected.initialize();
+        return JSON.stringify(await execute(selected, parsed, onProgress, signal));
       },
     });
   };
   add(
     'agent',
-    `Launch a background ${prefix === 'codex' ? 'Codex' : prefix} agent. Returns an MCP task when supported; otherwise waits until it stops, pauses, or needs input. Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use ${prefix}_agent_status or ${prefix}_agent_result to check completion.${prefix === 'codex' ? ` Use transport: app-server to message it mid-work with ${prefix}_agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
+    `Launch a background ${prefix === 'codex' ? 'Codex' : prefix} agent. Returns an MCP task when supported; otherwise waits until it stops, pauses, or needs input. Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${prefix === 'codex' ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
     z
       .object({
         prompt: z
@@ -105,11 +114,10 @@ export function registerJobTools(
 
           transport: z.enum(['exec', 'app-server']).optional().describe('Use app-server for steering and interactive approvals; omitted uses the configured default (app-server).'),
           approvalTimeoutMin: z.number().positive().default(30),
-          approvals: z.enum(['never', 'on-request']).default('never').describe('never (default) preserves headless permissions; on-request returns approval events through Codex app-server or the installed agy PreToolUse hook.'),
+          approvals: z.enum(['never', 'on-request']).default('never').describe('never preserves headless permissions; on-request uses Codex native approvals or experimental agy hooks, where a missing hook is detected after one tool call runs; use Codex for approval-dependent work.'),
 
         idempotencyKey: z.string().min(1).optional(),
-        priority: z.enum(['normal', 'optional']).default('normal'),
-        category: z.string().min(1).optional().describe('Advisory scheduling category (for example frontier-review); recorded to learn cost per category, model and effort. Never blocks a launch.'),
+        category: z.string().min(1).optional().describe('Recorded category label (for example frontier-review).'),
         handoff: z.object({
           summary: z.string().min(1).max(20000),
           transcriptPath: z.string().min(1).optional().describe('Existing local file the worker may read for detail; read-only, never copied.'),
@@ -128,13 +136,13 @@ export function registerJobTools(
       .refine(args => (args.prompt === undefined) !== (args.promptFile === undefined), {
         message: 'Provide exactly one of prompt or promptFile',
       }),
-    args => manager.start(args as StartOptions)
+    (manager, args) => manager.start(args as StartOptions)
   );
   add(
     'agent_status',
-    'Read job state, elapsed time, session ID, reason, and recent stderr/events. With no ID, lists live jobs across the common store.',
-    z.object({ jobId: jobId.optional() }),
-    args => manager.status(args.jobId)
+    'Read compact job state, capabilities, sequence and last activity; verbose adds stderr and recent events. With no ID, lists live jobs across the common store.',
+    z.object({ jobId: jobId.optional(), verbose: z.boolean().default(false) }),
+    (manager, args) => manager.status(args.jobId, args.verbose)
   );
   add(
     'agent_result',
@@ -150,10 +158,10 @@ export function registerJobTools(
         .default(0)
         .describe('Seconds to wait for a quick job, 0 to poll immediately.'),
     }),
-    async args => {
+    async (manager, args) => {
       if (!args.handoff) return manager.result(args.jobId, args.waitSec, args.includeReasoning, { markCollected: true });
-      const { state } = await manager.result(args.jobId, args.waitSec, false, { markCollected: true });
-      return { ...(await manager.handoffResult(args.jobId)), state };
+      const { state, seq, capabilities, connector } = await manager.result(args.jobId, args.waitSec, false, { markCollected: true });
+      return { ...(await manager.handoffResult(args.jobId)), state, seq, capabilities, connector };
     }
   );
   add(
@@ -169,7 +177,7 @@ export function registerJobTools(
         .default(1800)
         .describe('Maximum seconds to watch, default 1800, at most 7200.'),
     }),
-    (args, onProgress, signal) =>
+    (manager, args, onProgress, signal) =>
       manager.watch(args.jobId, args.maxWaitSec, {
         onProgress,
         untilNextEvent: {},
@@ -181,7 +189,7 @@ export function registerJobTools(
   );
   add(
     'agent_message',
-    `Steer a running agent and return immediately, or resume a stopped session as a new job like ${prefix}_agent_resume. Resumes return a task when supported; otherwise wait for the next event. Answer pending questions or approvals with ${prefix}_agent_answer. Optional mode, model, effort and timeoutMin apply only when resuming. Queued agents must start or stop first.`,
+    `Steer a running agent and return immediately, or resume a stopped or question-expired session as a new job like agent_resume. Resumes return a task when supported; otherwise wait for the next event. Answer pending questions or approvals with agent_answer. Optional mode, model, effort and timeoutMin apply only when resuming. Queued agents must start or stop first.`,
     z.object({
       jobId,
       message: z
@@ -194,10 +202,11 @@ export function registerJobTools(
       effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']).optional(),
       timeoutMin: z.number().positive().optional(),
     }),
-    async ({ jobId, message, ...overrides }) => {
+    async (manager, { jobId, message, ...overrides }) => {
       const job = manager.store.get(jobId);
-      if (job.awaitingInput || job.pendingApproval)
-        throw new Error(`Job needs input; use ${prefix}_agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`);
+      const expiredQuestion = job.state === 'paused' && job.reason === 'question_expired';
+      if ((job.awaitingInput && !expiredQuestion) || job.pendingApproval)
+        throw new Error(`Job needs input; use agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`);
       if (job.state === 'queued') throw new Error('Queued agents must start or stop before they can be messaged');
       if (job.state !== 'running') return { ...await manager.send(jobId, message, overrides), delivered: 'resumed' };
       return { ...await manager.steer(jobId, message), jobId };
@@ -216,24 +225,27 @@ export function registerJobTools(
       effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']).optional(),
       timeoutMin: z.number().positive().optional(),
     }),
-    ({ jobId, message, ...overrides }) => manager.send(jobId, message, overrides)
+    (manager, { jobId, message, ...overrides }) => manager.send(jobId, message, overrides)
   );
   add(
     'agent_answer',
-    `Answer an agent question with answer and optional qid, or a pending approval with decision. Returns a new task when supported; otherwise blocks until the next stop, pause, question or approval. Inspect awaitingInput/pendingApproval in ${prefix}_agent_status first.`,
+    `Answer an agent question with answer and optional qid, or a pending approval with decision. Returns a new task when supported; otherwise blocks until the next stop, pause, question or approval. Inspect awaitingInput/pendingApproval in agent_status first.`,
     z.object({ jobId, decision: z.enum(['accept', 'acceptForSession', 'decline', 'cancel']).optional(), answer: z.string().trim().min(1).max(20000).optional(), qid: z.string().optional() })
       .refine(args => (args.decision === undefined) !== (args.answer === undefined), { message: 'Provide exactly one of answer or decision' }),
-    args => manager.respond(args.jobId, args.answer !== undefined ? { answer: args.answer, qid: args.qid } : args.decision)
+    async (manager, args) => {
+      const response = await manager.respond(args.jobId, args.answer !== undefined ? { answer: args.answer, qid: args.qid } : args.decision);
+      return { ...response, ...(response.resumedJobId ? { jobId: response.resumedJobId } : {}) };
+    }
   );
   add(
     'agent_stop',
     'Cancel an owned job and kill its process tree. Waits up to 10 seconds for termination; reports kill-failed if termination cannot be confirmed. Another server cannot cancel your job.',
     z.object({ jobId }),
-    args => manager.cancel(args.jobId)
+    (manager, args) => manager.cancel(args.jobId)
   );
   add(
     'agent_list',
-    'List recent jobs in the shared store, newest first, including jobs from the sibling connector.',
+    'List recent jobs in the shared store, newest first, including all connectors.',
     z.object({
       limit: z
         .number()
@@ -243,7 +255,7 @@ export function registerJobTools(
         .default(50)
         .describe('Maximum number of recent jobs to return.'),
     }),
-    args => manager.list(args.limit)
+    (manager, args) => manager.list(args.limit)
   );
   add(
     'agent_read',
@@ -262,33 +274,37 @@ export function registerJobTools(
         .default(20000)
         .describe('Page size, at most 20,000 characters.'),
     }),
-    args => manager.read(args.jobId, args.name, args.offset, args.limit)
+    (manager, args) => manager.read(args.jobId, args.name, args.offset, args.limit)
   );
   add(
     'agent_retry',
-    'Create a new queued job from a paused, lost or failed job using its saved full prompt. Returns an MCP task when supported; otherwise waits until the new job stops, pauses, or needs input. Optionally choose a different model or hand off to the sibling server; it must be enabled to pick up the job.',
+    'Create a new queued job from a paused, lost or failed job using its saved full prompt. Returns an MCP task when supported; otherwise waits until the new job stops, pauses, or needs input. Optionally choose a different model or hand off to another connector; it must be enabled to pick up the job.',
     z.object({
       jobId,
       model: z.string().optional().describe('Explicit replacement model.'),
-      agent: z
+      connector: z
         .string()
         .optional()
         .describe(
-          'Optional target connector (codex or agy) for a handoff. Omitted stays on this connector.'
+          'Optional target connector ID for a handoff. Omitted stays on this connector.'
         ),
     }),
-    args => manager.requeue(args.jobId, args.model, args.agent)
+    (manager, args) => manager.requeue(args.jobId, args.model, args.connector)
   );
   add(
     'agent_collect',
-    'Collect stopped worktree changes, including new/binary files and worker commits. Saves patch.diff before any removal. Returns diff stat, capped patch, full patch path and removal errors.',
+    'Collect stopped worktree changes, including new/binary files and worker commits. Saves patch.diff before any removal. Returns diff stat, patch path and removal errors; includePatch adds capped patch text.',
     z.object({
       jobId,
+      includePatch: z.boolean().default(false),
       remove: z
         .enum(['none', 'worktree', 'worktree+branch'])
         .default('none')
         .describe('What to remove AFTER saving the patch. none preserves the worktree and branch.'),
     }),
-    args => manager.collect(args.jobId, args.remove)
+    async (manager, args) => {
+      const { patch, ...result } = await manager.collect(args.jobId, args.remove);
+      return { ...result, ...(args.includePatch ? { patch } : {}) };
+    }
   );
 }
