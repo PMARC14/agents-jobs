@@ -1,3 +1,4 @@
+import { unlinkSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import spawn from 'cross-spawn';
@@ -238,7 +239,7 @@ test('a claim that cannot be removed never throws out of release', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('an abandoned mailbox stops advertising a pending question once its claim expired', () => {
+test('an abandoned expired mailbox retains the question for a pause', () => {
   const f = fixture();
   try {
     const store = new JobManager(fakeConnector(f.script), f.config).store;
@@ -249,7 +250,10 @@ test('an abandoned mailbox stops advertising a pending question once its claim e
     writeFileSync(join(dir, 'question.lock'), JSON.stringify({ owner: 'bridge', id: 'qa', ts: Date.now() - 100_000, timeoutMs: 1000 }));
     job.stalled = true;
     assert.equal(bridgeSampler(store, job)(), true);
-    assert.equal(job.awaitingInput, undefined);
+    assert.equal(job.reason, 'question_expired');
+    assert.equal(job.awaitingInput?.qid, 'qa');
+    unlinkSync(join(dir, 'question-expired.json'));
+    job.reason = undefined;
     // A live claim is still advertised.
     writeFileSync(join(dir, 'question.json'), JSON.stringify({ id: 'qb', question: 'q?', askedAt: Date.now() }));
     writeFileSync(join(dir, 'question.lock'), JSON.stringify({ owner: 'bridge', id: 'qb', ts: Date.now(), timeoutMs: 600_000 }));

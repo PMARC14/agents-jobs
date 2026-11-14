@@ -19,6 +19,25 @@ async function peer(home: string, id: string) {
   return { client, close: async () => { await client.close(); await server.close(); } };
 }
 
+test('a question without timeoutSec waits for its answer and advertises the omission guidance', async () => {
+  const f = fixture();
+  const dir = join(f.home, 'jobs', 'no-deadline');
+  mkdirSync(dir, { recursive: true });
+  const p = await peer(f.home, 'no-deadline');
+  try {
+    const tools = await p.client.listTools();
+    assert.match(tools.tools.find(t => t.name === 'ask_orchestrator')!.description!, /Omit timeoutSec/);
+    const ask = p.client.callTool({ name: 'ask_orchestrator', arguments: { question: 'Wait for a decision?' } });
+    await until(() => existsSync(join(dir, 'question.json')));
+    const question = JSON.parse(readFileSync(join(dir, 'question.json'), 'utf8'));
+    assert.equal(existsSync(join(dir, 'question-expired.json')), false);
+    writeFileSync(join(dir, `answer-${question.id}.json`), JSON.stringify({ answer: 'Proceed with B' }));
+    const reply: any = await ask;
+    assert.equal(reply.content[0].text, 'Proceed with B');
+    assert.equal(existsSync(join(dir, 'question-expired.json')), false);
+  } finally { await p.close(); f.cleanup(); }
+});
+
 test('bridge retries a busy mailbox unlink and replaces stale mailbox on next ask', async () => {
   const f = fixture(); const dir = join(f.home, 'jobs', 'mailbox'); mkdirSync(dir, { recursive: true });
   const p = await peer(f.home, 'mailbox');

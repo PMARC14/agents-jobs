@@ -39,6 +39,7 @@ import { WakeHold } from './wakehold.js';
 import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
 import { advisory, finishUsage, stampUsage } from './scheduling.js';
+import { expiredQuestion } from './question-expiry.js';
 import { changedFiles, claudeToWorkerHandoff, failoverHandoff, stripHandoff, workerToClaudeHandoff, type JobHandoffInput } from './handoff.js';
 
 export interface StartOptions {
@@ -61,7 +62,7 @@ export interface StartOptions {
   verifyTimeoutMin?: number;
   idempotencyKey?: string;
   priority?: 'normal' | 'optional';
-  /** Advisory scheduling label; recorded with the job and used to learn estimated cost. */
+  /** Advisory scheduling label recorded with the job. */
   category?: string;
   /** Hand-off from Claude Code: summary text and an optional read-only transcript path. */
   handoff?: { summary: string; transcriptPath?: string };
@@ -133,7 +134,6 @@ export class JobManager {
   private readonly resolveVerifyShell: typeof verifyShell;
   private readonly connectorFor: (id: string) => Connector | undefined;
   private cleanupTried = new Map<string, number>();
-  private usageCache = new Map<string | undefined, { at: number; value: number | undefined }>();
   private readonly watchShutdown = new AbortController();
 
   constructor(
@@ -189,10 +189,20 @@ export class JobManager {
   // only dropped once the tree is confirmed dead; a later recovery pass retries the same record.
   private async recoverOrphan(job: JobMeta, now: number): Promise<void> {
     let recoveredFinal = false;
+    if (job.state === 'running') {
+      const sampled = { ...job };
+      bridgeSampler(this.store, sampled)();
+      if (sampled.reason === 'question_expired') {
+        job.reason = sampled.reason;
+        job.awaitingInput = sampled.awaitingInput;
+        job.resetAt = undefined;
+      }
+    }
+    const questionExpired = job.reason === 'question_expired';
     // A worker that was waiting on a file-based question survives its server and can still be
     // answered by a replacement. It is preserved (and flagged, so an answer does not end the
     // preservation) until its process exits or its wall-clock timeout passes.
-    if (job.state === 'running' && (job.orphanPreserved || job.awaitingInput)) {
+    if (!questionExpired && job.state === 'running' && (job.orphanPreserved || job.awaitingInput)) {
       const dir = this.store.dir(job.id);
       let preserve = !!job.orphanPreserved;
       if (!preserve && job.awaitingInput) {
@@ -263,9 +273,10 @@ export class JobManager {
     this.store.write({
       ...job,
       ...(job.connector === this.connector.id ? { owner: this.owner, managerId: this.id } : {}),
-      state: recoveredFinal && confirmed ? 'completed' : 'lost',
+      state: questionExpired && confirmed ? 'paused' : recoveredFinal && confirmed ? 'completed' : 'lost',
       reserved: !confirmed,
-      reason: recoveredFinal && confirmed ? undefined : 'owner_gone',
+      reason: questionExpired ? 'question_expired' : recoveredFinal && confirmed ? undefined : 'owner_gone',
+      ...(questionExpired ? { resetAt: undefined, orphanPreserved: undefined } : {}),
       ...(recoveredFinal && confirmed ? { awaitingInput: undefined, orphanPreserved: undefined } : {}),
       finishedAt: job.finishedAt ?? now,
     });
@@ -381,17 +392,6 @@ export class JobManager {
         approvals: options.approvals ?? original?.approvals ?? 'never',
         approvalTimeoutMin: original?.approvalTimeoutMin ?? options.approvalTimeoutMin ?? 30,
       });
-      if (options.priority === 'optional' && connector === this.connector.id) {
-        let usage = this.usageCache.get(model);
-        if (!usage || Date.now() - usage.at >= 300000) {
-          let value: number | undefined;
-          try { value = await this.connector.usagePercent?.(model); } catch { /* fail open */ }
-          usage = { at: Date.now(), value };
-          this.usageCache.set(model, usage);
-        }
-        if (usage.value !== undefined && usage.value >= (this.config.usageCeiling ?? 90))
-          throw new Error(`Optional job refused: 5-hour or weekly usage window is at ${usage.value}% (ceiling ${this.config.usageCeiling ?? 90}%)`);
-      }
       const id = randomUUID();
       const worktree = options.worktree
         ? await createWorktree(options.cwd, options.label, id, this.connector.id, this.config.home)
@@ -431,6 +431,8 @@ export class JobManager {
         if (followUpOf) {
           // Re-read under the queue lock: a paused source may have resumed during detect().
           const original = this.store.get(followUpOf);
+          if (original.reason === 'superseded' && expiredQuestion(this.store.dir(original.id)))
+            throw new Error('This expired question already has a resumed job');
           this.assertSendable(original);
           const reusable =
             original.worktree &&
@@ -516,6 +518,9 @@ export class JobManager {
     const original = this.store.get(jobId);
     this.assertSendable(original);
     if (!message.trim()) throw new Error('Follow-up message must not be empty');
+    if (original.reason === 'question_expired' && original.awaitingInput) {
+      message = `The previous turn paused because this question expired:\n${original.awaitingInput.question}\n\nOrchestrator answer:\n${message}`;
+    }
     const result = await this.start({ ...overrides, prompt: message, cwd: original.cwd }, jobId);
     return { jobId: result.jobId, state: result.state, model: result.model, effort: result.effort, followUpOf: jobId };
   }
@@ -526,6 +531,13 @@ export class JobManager {
     overrides: Pick<StartOptions, 'mode' | 'model' | 'effort' | 'timeoutMin'> = {}
   ) {
     await this.initialize();
+    const expiredInput = expiredQuestion(this.store.dir(jobId));
+    if (expiredInput) {
+      const active = this.active.get(jobId);
+      if (active) { active.sample?.(); await active.finished; }
+      else if (this.store.get(jobId).state === 'running')
+        await this.watch(jobId, 0, { unlimited: true, untilNextEvent: { qid: expiredInput.qid } });
+    }
     if (this.store.get(jobId).state === 'running') {
       const { delivered } = await this.steer(jobId, message);
       return { delivered, jobId };
@@ -555,12 +567,29 @@ export class JobManager {
     return { delivered };
   }
 
-  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }): Promise<{ responded: boolean; qid?: string; expired?: boolean }> {
+  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
     await this.initialize();
     // The sampler runs every 500 ms; a request written since then must not read as expired.
     try { this.active.get(jobId)?.sample?.(); }
     catch (error) { this.logger.warn(`Job ${jobId} sample before answer failed`, error); }
-    const job = this.store.get(jobId);
+    let job = this.store.get(jobId);
+    const expiredInput = expiredQuestion(this.store.dir(jobId));
+    if (typeof decision === 'object' && (job.reason === 'question_expired' || expiredInput)) {
+      // An answer can race the interrupt. Wait for cleanup before starting a continuation.
+      const active = this.active.get(jobId);
+      if (active) await active.finished;
+      else if (job.state === 'running') {
+        await this.watch(jobId, 0, { unlimited: true, untilNextEvent: { qid: expiredInput?.qid ?? job.awaitingInput?.qid } });
+      }
+      job = this.store.get(jobId);
+      if (job.reason === 'question_expired' && job.state === 'paused' && job.awaitingInput) {
+        const { qid } = job.awaitingInput;
+        if (decision.qid !== undefined && decision.qid !== qid) throw new Error('inputResponses key does not match the pending question');
+        const resumed = await this.send(jobId, decision.answer);
+        return { responded: true, qid, resumedJobId: resumed.jobId };
+      }
+      return { responded: false, expired: true };
+    }
     // The worker's own timeout may have expired the question, or the job may have stopped. Report it
     // instead of failing, so the caller still tracks the job to its next event.
     const expired = { responded: false, expired: true };
@@ -574,7 +603,10 @@ export class JobManager {
       try { answerBridge(this.store, job, decision.answer, decision.qid); }
       catch (error) {
         // A question the worker's own timeout removed: report it, keep the wake.
-        if (String((error as Error)?.message) === 'Question expired; no answer delivered') return expired;
+        if (String((error as Error)?.message) === 'Question expired; no answer delivered') {
+          if (expiredQuestion(this.store.dir(jobId))) return this.respond(jobId, decision);
+          return expired;
+        }
         throw error;
       }
       finally {
@@ -666,7 +698,7 @@ export class JobManager {
     // detect() can spawn the CLI; ask only when a job is about to start or retry.
     const now0 = Date.now();
     const aboutToStart = peek.some(job => job.connector === this.connector.id && !job.pauseCleared &&
-      (job.state === 'queued' || (job.state === 'paused' && !!job.resetAt && job.resetAt <= now0)));
+      (job.state === 'queued' || (job.state === 'paused' && job.reason !== 'question_expired' && !!job.resetAt && job.resetAt <= now0)));
     if (aboutToStart && !(await this.pumpAvailable())) return;
     const ready: JobMeta[] = [];
     try {
@@ -761,7 +793,7 @@ export class JobManager {
             continue;
           }
           if (job.state === 'paused' && job.pauseCleared) continue;
-          if (job.state === 'paused' && job.resetAt && job.resetAt <= now) {
+          if (job.state === 'paused' && job.reason !== 'question_expired' && job.resetAt && job.resetAt <= now) {
             job.state = 'queued';
             job.reason = undefined;
             job.resetAt = undefined;
@@ -809,6 +841,7 @@ export class JobManager {
     let killFailed = false;
     let stalledKill = false;
     let workerDone = false;
+    let questionStopping = false;
     let sizes = [0, 0];
     let lastGrowth = Date.now();
     // On-request agy jobs hold broad session permissions and rely on the PreToolUse hook as the gate.
@@ -928,6 +961,8 @@ export class JobManager {
       workerProcess = process;
       const finished = process.done
         .then(async outcome => {
+          // Catch expiry even when the CLI exits between sampler ticks.
+          bridgeSampler(this.store, job)();
           workerDone = true;
           // A step still unacknowledged when the job ends inside its grace period also fails closed.
           for (const [key, timer] of pendingSteps) {
@@ -937,12 +972,12 @@ export class JobManager {
           }
           pendingSteps.clear();
           job.pendingApproval = undefined;
-          job.awaitingInput = undefined;
+          if (job.reason !== 'question_expired') job.awaitingInput = undefined;
           killFailed = outcome.killFailed ?? false;
           clearTimeout(timer);
           if (event.final && !(await this.store.page(job.id, 'final', 0, 20000)).text.trim())
             atomicWrite(job.finalPath, event.final);
-          if (outcome.kind === 'exit' && outcome.code === 0 && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand) {
+          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand) {
             let shell: string;
             try { shell = await this.resolveVerifyShell(); } catch (error) {
               if (this.active.get(job.id)?.cancelled) { await this.settle(job, { kind: 'cancel', code: null }, event); return; }
@@ -1000,6 +1035,10 @@ export class JobManager {
         if (!workerDone && job.state === 'running') {
           try {
             const bridgeChanged = sampleBridge();
+            if (job.reason === 'question_expired' && !questionStopping) {
+              questionStopping = true;
+              void process.stop();
+            }
             const approvalChanged = job.connector === 'agy' && job.approvals === 'on-request' && sampleApproval(this.store.dir(job.id), job);
             if (bridgeChanged || approvalChanged) this.store.save(job, this.owner);
           }
@@ -1043,6 +1082,11 @@ export class JobManager {
     if (outcome.killFailed) {
       job.state = 'failed';
       job.reason = 'kill-failed';
+    } else if (job.reason === 'question_expired') {
+      job.state = 'paused';
+      job.resetAt = undefined;
+      job.pauseModel = undefined;
+      job.error = undefined;
     } else if (hookInactive) {
       job.state = 'failed';
       job.reason = 'approval_hook_inactive';
@@ -1080,14 +1124,20 @@ export class JobManager {
     await this.releaseUsage(job);
   }
 
-  /** Release the job's commitments and learn from its usage delta; advisory, so failures are logged only. */
+  /** Release the job from advisory active counts; failures are logged only. */
   private async releaseUsage(job: JobMeta): Promise<void> {
     if (!job.usage) return;
     try {
       await this.refreshUsage();
       await withLock(this.config.home, () => {
-        const usage = finishUsage(this.config.home, job, this.store.list());
-        if (usage && usage !== job.usage) { job.usage = usage; this.store.save(job, this.owner); }
+        // A different server can resume a pause while the edge probe is in flight.
+        // Re-read under the lock so releasing usage cannot undo its superseded record.
+        const current = this.store.get(job.id);
+        const usage = finishUsage(current);
+        if (usage && usage !== current.usage) {
+          Object.assign(job, current, { usage });
+          this.store.save(job, this.owner);
+        }
       });
     } catch (error) { this.logger.warn(`Job ${job.id} usage release failed`, error); }
   }
@@ -1251,6 +1301,7 @@ export class JobManager {
       error: job.error?.slice(0, 20000),
       sessionId: job.sessionId,
       resetAt: job.resetAt,
+      awaitingInput: job.awaitingInput,
       final: final.text,
       truncated: final.total > 20000,
       finalPath: job.finalPath,

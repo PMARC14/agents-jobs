@@ -6,26 +6,20 @@ import { JobManager } from './manager.js';
 import { fixture, fakeConnector, meta } from './test-helpers.js';
 import { processStartTime, safeSpawn } from './proc.js';
 
-test('optional quota guard resolves models and caches each model independently', async t => {
+test('advisory usage never refuses optional launches or follow-ups', async t => {
   const f = fixture();
-  const reads: Array<string | undefined> = [];
+  let reads = 0;
   f.config.connectors.codex = { defaultModel: 'gemini' };
-  const connector = { ...fakeConnector(f.script), async usagePercent(model?: string) {
-    reads.push(model);
-    return model === 'argon' ? 95 : 10;
-  } };
+  const connector = { ...fakeConnector(f.script), async usagePercent() { reads++; return 100; } };
   const manager = new JobManager(connector, f.config);
   t.mock.method(manager as any, 'pump', async () => {});
   const optional = { cwd: f.home, prompt: 'p', priority: 'optional' as const };
   try {
-    await manager.start(optional);
-    await assert.rejects(manager.start({ ...optional, model: 'argon' }), /95%/);
-    await manager.start(optional);
-    await assert.rejects(manager.start({ ...optional, model: 'argon' }), /95%/);
-    assert.deepEqual(reads, ['gemini', 'argon']);
+    assert.ok((await manager.start(optional)).jobId);
+    assert.ok((await manager.start({ ...optional, model: 'argon' })).jobId);
     manager.store.create(meta(f.home, { id: 'original', state: 'completed', model: 'argon', sessionId: 'native' }), 'first');
-    await assert.rejects(manager.start(optional, 'original'), /95%/);
-    assert.deepEqual(reads, ['gemini', 'argon'], 'follow-ups use the inherited model pool');
+    assert.ok((await manager.start(optional, 'original')).jobId);
+    assert.equal(reads, 0, 'launches do not probe quota to decide whether to proceed');
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
