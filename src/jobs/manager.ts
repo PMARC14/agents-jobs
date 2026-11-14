@@ -91,6 +91,7 @@ async function verifyShell(): Promise<string> {
 }
 const quiet: JobLogger = { warn() {} };
 const DETECT_TTL_MS = 60_000;
+const PRUNE_INTERVAL_MS = 60 * 60_000;
 /** After a tool step starts, how long the approval hook's marker may take to appear (checked again after). */
 // Backstop for a step that never finishes; a finished step is checked at once.
 const HOOK_GRACE_MS = 30_000;
@@ -170,7 +171,7 @@ export class JobManager {
             await this.recoverOrphan(job, Date.now());
           }
         }
-        this.store.prune();
+        this.store.prune(Date.now(), this.config.retentionDays);
       });
       this.timer = setInterval(
         () => void this.pump().catch(error => this.logger.warn('Job queue error', error)),
@@ -628,12 +629,21 @@ export class JobManager {
     this.store.write(job);
   }
 
+  private lastPrune = Date.now();
   private pump(): Promise<void> {
     if (this.disposed) return Promise.resolve();
     for (const active of this.active.values()) active.sample?.();
-    return (this.pumping ??= this.promote().finally(() => {
+    return (this.pumping ??= this.pruneDue().then(() => this.promote()).finally(() => {
       this.pumping = undefined;
     }));
+  }
+
+  private async pruneDue(): Promise<void> {
+    if (Date.now() - this.lastPrune < PRUNE_INTERVAL_MS) return;
+    this.lastPrune = Date.now();
+    try {
+      await withLock(this.config.home, () => this.store.prune(Date.now(), this.config.retentionDays));
+    } catch (error) { this.logger.warn('Job retention sweep failed', error); }
   }
 
   // detect() can spawn the CLI (agy runs `agy --version`), and the pump ticks every 500 ms in
@@ -711,7 +721,7 @@ export class JobManager {
             await this.recoverOrphan(job, now);
           }
         }
-        // Pauses live in their own per-connector (and per-model) state, so handing a paused job
+        // Pauses live in their own per-connector/scope/model state, so handing a paused job
         // to another connector cannot lift them. Expired ones are dropped here.
         const replacements = new Map<string, string>();
         // list() is newest first; prefer the latest replacement when recovering old records.
@@ -761,8 +771,7 @@ export class JobManager {
           const pause =
             !job.manualRequeue &&
             pauses.find(
-              p =>
-                p.connector === job.connector && (!p.model || !job.model || p.model === job.model)
+              p => this.quotaMatches(p, job, true)
             );
           if (pause) {
             Object.assign(job, {
@@ -1048,7 +1057,7 @@ export class JobManager {
       job.state = 'paused';
       job.reason = 'usage_limit';
       job.resetAt = event.usageLimit.resetAt;
-      job.pauseModel = event.usageLimit.model;
+      job.pauseModel = event.usageLimit.model ?? (this.connector.quotaPauseScope ? job.model : undefined);
       await this.recordQuota(job, event.usageLimit);
     } else if (outcome.kind === 'error' || outcome.code !== 0 || event.error) {
       job.state = 'failed';
@@ -1142,26 +1151,32 @@ export class JobManager {
     } catch (error) { this.logger.warn(`Job ${job.id} worktree escape check failed`, error); }
   }
 
-  // A usage limit adds or extends the connector's pause (no reset time means until lifted). A
+  private quotaMatches(pause: QuotaPause, job: Pick<JobMeta, 'connector' | 'model'>, unknownModelMatches = false): boolean {
+    return pause.connector === job.connector && (pause.scope !== undefined
+      ? pause.scope === this.connector.quotaPauseScope?.(job.model)
+      : !pause.model || (unknownModelMatches && !job.model) || pause.model === job.model);
+  }
+
+  // A usage limit adds or extends its scope's pause (no reset time means until lifted). A
   // job that started after the pause and completed proves the quota is back, which lifts it.
   private recordQuota(job: JobMeta, limit?: { resetAt?: number; model?: string }): Promise<void> {
     return withLock(this.config.home, () => {
-      const matches = (pause: QuotaPause, model?: string) =>
-        pause.connector === job.connector && pause.model === model;
       let pauses = this.store.pauses();
       if (limit) {
-        const existing = pauses.find(pause => matches(pause, limit.model));
+        const scope = this.connector.quotaPauseScope?.(limit.model ?? job.model);
+        const model = scope === undefined ? limit.model : undefined;
+        const existing = pauses.find(pause => pause.connector === job.connector &&
+          pause.scope === scope && pause.model === model);
         const resetAt =
           existing && (!existing.resetAt || !limit.resetAt)
             ? undefined
             : Math.max(existing?.resetAt ?? 0, limit.resetAt ?? 0) || undefined;
         pauses = pauses.filter(pause => pause !== existing);
-        pauses.push({ connector: job.connector, model: limit.model, resetAt, since: Date.now() });
+        pauses.push({ connector: job.connector, scope, model, resetAt, since: Date.now() });
       } else {
         pauses = pauses.filter(
           pause =>
-            pause.connector !== job.connector ||
-            (pause.model !== undefined && pause.model !== job.model) ||
+            !this.quotaMatches(pause, job) ||
             pause.since > (job.startedAt ?? 0)
         );
       }

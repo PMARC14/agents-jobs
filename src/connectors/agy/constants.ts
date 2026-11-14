@@ -2,9 +2,10 @@ export const MODELS = {
   GEMINI_4_ARGON_LOW: 'gemini-4-argon-low',
   GEMINI_4_ARGON_MEDIUM: 'gemini-4-argon-medium',
   GEMINI_4_ARGON_HIGH: 'gemini-4-argon-high',
-  GEMINI_3_8_FLASH_LOW: 'gemini-3.8-flash-low',
-  GEMINI_3_8_FLASH_MEDIUM: 'gemini-3.8-flash-medium',
-  GEMINI_3_8_FLASH_HIGH: 'gemini-3.8-flash-high',
+  GEMINI_4_HYDROGEN_LOW: 'gemini-4-hydrogen-low',
+  GEMINI_4_HYDROGEN_MEDIUM: 'gemini-4-hydrogen-medium',
+  GEMINI_4_HYDROGEN_HIGH: 'gemini-4-hydrogen-high',
+  GEMINI_4_HYDROGEN_XHIGH: 'gemini-4-hydrogen-xhigh',
   CLAUDE_OPUS_5_5_LOW: 'claude-opus-5-5-low',
   CLAUDE_OPUS_5_5_MEDIUM: 'claude-opus-5-5-medium',
   CLAUDE_OPUS_5_5_HIGH: 'claude-opus-5-5-high',
@@ -14,7 +15,7 @@ export const MODELS = {
   GPT_OSS_120B_MEDIUM: 'gpt-oss-120b-medium',
 } as const;
 
-export const DEFAULT_MODEL: string = MODELS.GEMINI_3_8_FLASH_HIGH;
+export const DEFAULT_MODEL: string = MODELS.GEMINI_4_HYDROGEN_MEDIUM;
 export const REVIEW_MODEL: string = MODELS.GEMINI_4_ARGON_HIGH;
 
 export const CLI = {

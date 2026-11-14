@@ -97,6 +97,10 @@ export class AgyConnector implements Connector {
     return { model: effort ? model.replace(/-(?:low|medium|high|xhigh|max)$/i, '') : model, effort };
   }
 
+  quotaPauseScope(model = this.defaultModel): string {
+    return /argon/i.test(model) ? 'argon' : /claude|gpt/i.test(model) ? '3p' : 'gem';
+  }
+
   validateLaunch(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'>) {
     if (job.approvals === 'on-request') requireAgyHook(this.hooksConfigPath, job.approvalTimeoutMin ?? 30);
   }
@@ -212,13 +216,13 @@ export class AgyConnector implements Connector {
         usageCache: this.usageCache,
       });
       if (!quota?.available) return undefined;
-      const targetModel = model ?? this.defaultModel;
+      const scope = this.quotaPauseScope(model);
       let group: UsageGroup | undefined;
-      if (/argon/i.test(targetModel)) {
+      if (scope === 'argon') {
         group =
           quota.groups.find(g => g.short === 'argon') ??
           quota.groups.find(g => /argon/i.test(g.name));
-      } else if (/claude|gpt/i.test(targetModel)) {
+      } else if (scope === '3p') {
         group =
           quota.groups.find(g => g.short === '3p') ??
           quota.groups.find(g => /claude|gpt/i.test(g.name));

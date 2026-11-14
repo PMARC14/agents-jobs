@@ -9,6 +9,9 @@ export interface JobsConfig {
   usageCeiling?: number;
   /** Minutes between CLI version/sign-in checks and usage probes (AC / battery). */
   usage?: { intervalMin?: number; batteryIntervalMin?: number };
+  /** Terminal jobs older than this many days are pruned (startup and hourly). */
+  retention?: { terminalDays?: number };
+  retentionDays: number;
   connectors: Record<
     string,
     {
@@ -32,6 +35,9 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   const maxJobs = Number(env.AGENT_JOBS_MAX ?? config.maxJobs ?? 8);
   if (!Number.isInteger(maxJobs) || maxJobs < 1)
     throw new Error('AGENT_JOBS_MAX / maxJobs must be a positive integer');
+  const retentionDays = Number(env.AGENT_JOBS_RETENTION_DAYS ?? config.retention?.terminalDays ?? 7);
+  if (!Number.isFinite(retentionDays) || retentionDays <= 0)
+    throw new Error('AGENT_JOBS_RETENTION_DAYS / retention.terminalDays must be a positive number');
   const connectors = config.connectors ?? {};
   const transport = env.AGENT_JOBS_CODEX_TRANSPORT ?? connectors.codex?.defaultTransport ?? 'app-server';
   if (transport !== 'exec' && transport !== 'app-server')
@@ -40,7 +46,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   // (Connector.defaultTransport: app-server for Codex). exec stays selectable.
   if (env.AGENT_JOBS_CODEX_TRANSPORT !== undefined || connectors.codex?.defaultTransport !== undefined)
     connectors.codex = { ...connectors.codex, defaultTransport: transport };
-  return { home, maxJobs, usageCeiling: config.usageCeiling ?? 90, wakeHold: config.wakeHold ?? true, connectors, usage: config.usage };
+  return { home, maxJobs, retentionDays, usageCeiling: config.usageCeiling ?? 90, wakeHold: config.wakeHold ?? true, connectors, usage: config.usage };
 }
 
 export const DEFAULT_USAGE_INTERVAL_MIN = 15;
