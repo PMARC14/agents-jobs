@@ -50,6 +50,36 @@ test('cross-connector retries normalize the target pair before returning and per
   }
 });
 
+test('Hydrogen base names and suffixed names resolve to the base name plus the explicit effort, including xhigh', async () => {
+  const f = fixture();
+  const adapter = new AgyConnector();
+  const manager = new JobManager({
+    ...fakeConnector(f.script, 'agy'),
+    normalizeOptions: adapter.normalizeOptions.bind(adapter),
+  }, f.config);
+  try {
+    for (const effort of ['low', 'medium', 'high', 'xhigh']) {
+      const expected = { model: 'gemini-4-hydrogen', effort };
+      for (const model of ['gemini-4-hydrogen', 'gemini-4-hydrogen-high'])
+        assert.deepEqual(adapter.normalizeOptions({ model, effort }), expected);
+    }
+    const started = await manager.start({
+      cwd: f.home, prompt: 'ok', model: 'gemini-4-hydrogen', effort: 'xhigh',
+    });
+    assert.equal(started.model, 'gemini-4-hydrogen');
+    assert.equal(started.effort, 'xhigh');
+    const job = manager.store.get(started.jobId);
+    assert.equal(job.model, started.model);
+    const { args } = adapter.build({ ...job, prompt: 'ok' });
+    assert.equal(args[args.indexOf('--model') + 1], 'gemini-4-hydrogen');
+    assert.equal(args[args.indexOf('--effort') + 1], 'xhigh');
+    assert.equal((await manager.result(started.jobId, 10)).state, 'completed');
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
 for (const id of ['agy', 'codex'] as const) {
   test(`${id} immediate results, metadata and follow-ups report the connector-resolved pair`, async () => {
     const f = fixture();

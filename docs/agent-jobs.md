@@ -39,7 +39,7 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | Setting | Rule |
 | --- | --- |
 | `mode` | `read` by default; also `write`, `trusted`, `full`. Request `full` explicitly. |
-| `model`, `effort` | Omission uses connector defaults. With explicit effort, agy strips a model's `-low`, `-medium`, `-high`, `-xhigh` or `-max` suffix. Codex preserves the pair. Metadata and immediate results report the resolved pair. Agy rejects `ultra`. |
+| `model`, `effort` | Omission uses connector defaults. With explicit effort, agy drops the model's `-low`, `-medium`, `-high`, `-xhigh` or `-max` suffix and passes the effort separately. Codex preserves the pair. Metadata and immediate results report the resolved pair. Agy rejects `ultra`. |
 | `transport` | Codex: `app-server` by default, or `exec`; agy accepts `exec` and rejects `app-server`. |
 | `approvals` | `never` by default. Codex app-server and agy support `on-request`. Agy requires the [approval hook](#agy-approval-hook). |
 | `approvalTimeoutMin` | Decline unanswered approvals and Codex MCP elicitations after 30 minutes by default. Agy rejects values above the registered hook ceiling. |
@@ -82,7 +82,7 @@ Without task augmentation, advancing calls remain pending without a two-hour dea
 
 `config.json`, `jobs/`, `tasks/`, cached quota and machine locks share one home. `AGENT_JOBS_HOME` overrides it; `AGENT_JOBS_MAX` overrides the default eight slots. Stale locks and dead owners recover at startup; lost work retains partial output.
 
-A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `state`, `reason`, and when set `verify`, `error` and `worktreeEscape`) atomically after its final text and before its record update. It is never rewritten; retries and resumes are new jobs. A dead owner with a sentinel settles from it instead of becoming `lost`, restoring those fields so a crash cannot turn `verify_failed` into `completed`, and status and result take `finishedAt` from it. Paused jobs get no sentinel. Terminal jobs older than seven days and their task records are pruned.
+A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `state`, `reason`, and when set `verify`, `error` and `worktreeEscape`) atomically after its final text and before its record update. It is never rewritten; retries and resumes are new jobs. A dead owner with a sentinel settles from it instead of becoming `lost`, restoring those fields so a crash cannot turn `verify_failed` into `completed`, and status and result take `finishedAt` from it. Paused jobs get no sentinel. Terminal jobs older than `retention.terminalDays` (default 7; `AGENT_JOBS_RETENTION_DAYS` overrides) and their task records are pruned at startup and hourly while the server runs. Reserved jobs are kept.
 
 ```json
 {
@@ -90,14 +90,16 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
   "wakeHold": true,
   "connectors": {
     "codex": { "enabled": true, "defaultTransport": "app-server" },
-    "agy": { "enabled": true, "defaultModel": "gemini-3.8-flash-high" }
+    "agy": { "enabled": true, "defaultModel": "gemini-4-hydrogen-medium" }
   }
 }
 ```
 
 Disabled or missing CLIs keep their tools listed and return clear launch errors. The other connector continues operating. Configuration loads at startup. `AGENT_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation; other servers can read output and answer persisted questions.
 
-Quota pauses persist by connector/model, retry after known reset times and require explicit retry when unknown. Recently passed clock-only resets retry after 60 seconds; older times roll to tomorrow. Usage probes share a machine cache and failure backoff; failed snapshots honour the battery interval too. The `usage-refresh` subcommand runs the agy probe with `automatic: true`, which skips the signed-out re-probe, so it neither deletes failure snapshots nor forces a probe; only the `agy_usage` tool re-probes a signed-out result immediately. `usage.intervalMin` and `usage.batteryIntervalMin` default to 15 and 30 minutes; corresponding `AGENT_JOBS_USAGE_INTERVAL_MIN` and `AGENT_JOBS_USAGE_BATTERY_INTERVAL_MIN` override them. Job edges refresh at most once per minute. Codex falls back to session logs. Agy `refresh` respects caching; `tallies` adds local job token totals. Codex ignores these compatibility options.
+Quota pauses persist and retry after known reset times; unknown resets require explicit retry. Agy pauses share the model's quota group: Gemini (Hydrogen), Claude/GPT, or Argon. Model-less agy errors use the job's model group. Codex model-less errors pause the whole connector; named errors pause that model. Existing entries without a model or scope still pause the whole connector until reset or a successful explicit retry. A successful job started after a pause lifts only pauses covering its model. Recently passed clock-only resets retry after 60 seconds; older times roll to tomorrow.
+
+Usage probes share a machine cache and failure backoff; failed snapshots honour the battery interval too. The `usage-refresh` subcommand runs the agy probe with `automatic: true`, which skips the signed-out re-probe, so it neither deletes failure snapshots nor forces a probe; only the `agy_usage` tool re-probes a signed-out result immediately. `usage.intervalMin` and `usage.batteryIntervalMin` default to 15 and 30 minutes; corresponding `AGENT_JOBS_USAGE_INTERVAL_MIN` and `AGENT_JOBS_USAGE_BATTERY_INTERVAL_MIN` override them. Job edges refresh at most once per minute. Codex falls back to session logs. Agy `refresh` respects caching; `tallies` adds local job token totals. Codex ignores these compatibility options.
 
 ## Scheduling
 

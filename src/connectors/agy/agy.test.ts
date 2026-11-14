@@ -52,7 +52,7 @@ const at = (args: string[], flag: string, count = 2) =>
 test('read mode uses plan, stdin NDJSON and the default model', () => {
   const { exe, args, stdin } = connector.build(spec);
   assert.equal(exe, 'agy');
-  assert.deepEqual(args.slice(0, 4), ['--model', 'gemini-3.8-flash-high', '--mode', 'plan']);
+  assert.deepEqual(args.slice(0, 4), ['--model', 'gemini-4-hydrogen-medium', '--mode', 'plan']);
   assert.ok(args.includes('--input-format') && args.includes('--output-format'));
   assert.equal(args.filter(a => a === 'stream-json').length, 2);
   assert.equal(args.includes(spec.prompt), false);
@@ -589,7 +589,7 @@ test('usagePercent picks group matching the job model: Argon, Claude/GPT, or Gem
   });
   // Default (Gemini): 100 - 80 = 20%
   assert.equal(await c.usagePercent(), 20);
-  assert.equal(await c.usagePercent('gemini-3.8-flash-high'), 20);
+  assert.equal(await c.usagePercent('gemini-4-hydrogen-high'), 20);
   // Claude / GPT (3p): 100 - 40 = 60%
   assert.equal(await c.usagePercent('claude-3-7-sonnet'), 60);
   assert.equal(await c.usagePercent('gpt-4o'), 60);

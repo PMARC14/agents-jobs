@@ -88,6 +88,21 @@ test('prune removes only finished records older than seven days', () => {
   }
 });
 
+test('prune honours a configured retention period', () => {
+  const f = fixture();
+  try {
+    const store = new JobStore(f.home);
+    const tenDays = Date.now() - 10 * 86400000;
+    store.create(meta(f.home, { id: 'ten', state: 'completed', finishedAt: tenDays }), 'p');
+    store.prune(Date.now(), 30);
+    assert.equal(existsSync(store.dir('ten')), true);
+    store.prune(Date.now(), 7);
+    assert.equal(existsSync(store.dir('ten')), false);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('prune removes every task for a pruned job and keeps tasks for retained jobs', () => {
   const f = fixture();
   try {
