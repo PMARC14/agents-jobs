@@ -128,5 +128,6 @@ try {
   fs.unlinkSync(lockPath);
 }
 }
+console.log('agy on-request approvals are experimental: a missing hook is detected after one tool call runs; use Codex for approval-dependent work.');
 main();
 NODE

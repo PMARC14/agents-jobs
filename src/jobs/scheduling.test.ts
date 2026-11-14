@@ -56,7 +56,7 @@ test('snapshot warnings remain advisory for reset, old and missing windows', asy
     assert.match(advisory(f.home, [], ['codex']).warnings.join(' '), /reset passed/);
     setup(f, 100, day(), Date.now() - 1900000);
     assert.match(advisory(f.home, [], ['codex']).warnings.join(' '), /min old/);
-    const launched = await manager.start({ cwd: f.home, model: 'gpt-6-sol', priority: 'optional', prompt: '{}' }) as any;
+    const launched = await manager.start({ cwd: f.home, model: 'gpt-6-sol', prompt: '{}' }) as any;
     assert.ok(launched.jobId);
     assert.equal(win(launched, '5h').observed.usedPercent, 100);
     assert.doesNotMatch(launched.advisory.warnings.join(' '), /may reach|learned/);

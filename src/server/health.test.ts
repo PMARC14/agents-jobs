@@ -33,6 +33,7 @@ test('health reports detection, model IDs and effective job configuration with f
       available: true,
       exe: 'fake-agy',
       version: 'fake-version',
+      capabilities: connector.capabilities,
       installed: true,
       authenticated: true,
       models: ['fake-model-id'],

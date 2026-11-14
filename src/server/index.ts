@@ -156,7 +156,8 @@ server.setRequestHandler(
           ? await executeJobWatch(toolName, args, {
               progressToken,
               signal: extra.signal,
-              manager: managerForTool(toolName),
+              manager: managerForTool(toolName, args),
+              managerForJob: jobId => managerForTool('agent_follow', { jobId })!,
               notify: params =>
                 extra.sendNotification({
                   method: PROTOCOL.NOTIFICATIONS.PROGRESS,

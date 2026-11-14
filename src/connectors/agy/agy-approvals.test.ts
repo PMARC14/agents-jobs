@@ -287,14 +287,14 @@ for (const decision of ['accept', 'acceptForSession', 'decline', 'cancel', 'time
       assert.ok(event.pendingApproval.requestedAt > 0);
       let final;
       if (decision === 'timeout') {
-        const followed = await tasks.call('agy_agent_follow', { jobId: event.jobId });
+        const followed = await tasks.call('agent_follow', { jobId: event.jobId });
         // A follow on the same pending approval can finish immediately; wait for worker settlement.
         await taskResult(followed);
         await until(() => f.manager.store.get(event.jobId).state === 'completed');
         final = await f.manager.result(event.jobId);
         assert.equal(final.reason, 'approval_timeout');
       } else {
-        const answered = await tasks.call('agy_agent_answer', { jobId: event.jobId, decision });
+        const answered = await tasks.call('agent_answer', { jobId: event.jobId, decision });
         final = await taskResult(answered);
         assert.equal(final.event, 'stopped');
       }
@@ -506,7 +506,7 @@ function assertFailsClosed(job: { state: string; reason?: string; failureReason?
   assert.match(job.error!, /scripts\/install-agy-hooks\.sh/);
 }
 
-test('on-request agy job fails closed when a tool step has no hook call', async () => {
+test('on-request agy job detects a missing hook when a tool step has no hook call', async () => {
   const { job, lines } = await runToolFake([{ idx: 2 }]);
   assertFailsClosed(job);
   assert.deepEqual(lines, []);
@@ -567,7 +567,7 @@ test('a hook call for another step index does not acknowledge a step', async () 
   assertFailsClosed(job);
 });
 
-test('an unacknowledged final step that ends the job inside the grace period fails closed', async () => {
+test('an unacknowledged final step that ends the job inside the grace period detects a missing hook', async () => {
   const { job } = await runToolFake([{ idx: 2, hookDelayMs: 0 }, { idx: 4 }], 600);
   assertFailsClosed(job);
 });

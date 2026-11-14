@@ -3,6 +3,11 @@ import type { JobManager } from './manager.js';
 
 export type JobEvent = 'stopped' | 'paused' | 'question' | 'approval';
 export interface AnsweredInput { qid?: string; approvalId?: string | number }
+// Shared by every manager in this process; independent processes read the same persisted seq.
+const deliveries = new Map<string, Set<number>>();
+export function eventDelivered(manager: JobManager, job: JobMeta) {
+  return deliveries.get(`${manager.store.home}\0${job.id}`)?.has(job.seq ?? 0) ?? false;
+}
 const inputKey = (job: JobMeta) => JSON.stringify([job.awaitingInput?.qid, job.pendingApproval?.id, job.pendingApproval?.requestedAt]);
 
 export function nextJobEvent(job: JobMeta, answered: AnsweredInput = {}): JobEvent | undefined {
@@ -17,11 +22,15 @@ export function nextJobEvent(job: JobMeta, answered: AnsweredInput = {}): JobEve
 export interface WatchOptions {
   /** Implicit waits have no deadline; explicit follow keeps its bounded maxWaitSec. */
   unlimited?: boolean;
+  /** Internal lifecycle synchronization does not deliver an event to the client. */
+  observeOnly?: boolean;
   /** Return on pauses or input, ignoring only the question/approval just answered. */
   untilNextEvent?: AnsweredInput;
   /** Explicit follow tool collection; internal waits leave wake markers untouched. */
   markCollected?: boolean;
   onProgress?: (message: string) => void;
+  /** Internal task reconciliation: this watch reserved an event and is assembling its result. */
+  onEvent?: () => void;
   signal?: AbortSignal;
   showReasoning?: boolean;
   /** Injectable for tests; production heartbeats never exceed 20 seconds. */
@@ -29,7 +38,7 @@ export interface WatchOptions {
 }
 
 /** A paused job whose quota reset time is known is retried by the queue without any action. */
-export const autoRetries = (job: JobMeta) => job.state === 'paused' && !job.pauseCleared && !!job.resetAt;
+export const autoRetries = (job: JobMeta) => job.state === 'paused' && job.reason !== 'question_expired' && !job.pauseCleared && !!job.resetAt;
 
 export function progressMessage(manager: JobManager, job: JobMeta, showReasoning = false): string {
   // Match agent_status's stdout window, without reading the whole log or probing processes.
@@ -56,10 +65,10 @@ export function progressMessage(manager: JobManager, job: JobMeta, showReasoning
   );
   const model = (job.model ?? 'default').split('/').pop()!.replace(/^gpt-[0-9.]+-/, '').replace(/^gemini-[0-9.]+-/, '');
   const identity = `${job.connector} ${job.id} ${model} \u00b7 ${job.label ?? 'job'}`;
-  const state = job.awaitingInput ? 'awaiting answer' : job.pendingApproval ? (job.pendingApproval.kind === 'userInput' ? 'awaiting answer' : 'awaiting approval') : job.stalled && job.state === 'running' ? `stalled ${Math.floor((Date.now() - (job.stalledSince ?? Date.now())) / 60000)}m` : job.state;
+  const state = job.state === 'paused' ? 'paused' : job.awaitingInput ? 'awaiting answer' : job.pendingApproval ? (job.pendingApproval.kind === 'userInput' ? 'awaiting answer' : 'awaiting approval') : job.stalled && job.state === 'running' ? `stalled ${Math.floor((Date.now() - (job.stalledSince ?? Date.now())) / 60000)}m` : job.state;
   const suffix = ` | ${state} | ${elapsed}s`;
   if (job.progressNote) summary = job.progressNote;
-  if (job.state === 'paused') summary = job.resetAt ? `Paused until ${new Date(job.resetAt).toISOString()}` : 'Paused until the usage limit is reset; reset time unknown';
+  if (job.state === 'paused') summary = job.reason === 'question_expired' ? 'Question expired; use agent_answer or agent_message to resume' : job.resetAt ? `Paused until ${new Date(job.resetAt).toISOString()}` : 'Paused until the usage limit is reset; reset time unknown';
   if (job.reason === 'superseded') summary = `Superseded by ${job.supersededBy ?? 'a replacement job'}`;
   const step = (summary || (job.state === 'queued' ? 'waiting for slot' : job.state === 'running' ? 'working' : job.state)).replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Variation_Selector}]+/gu, ' ').replace(/\s+/g, ' ').trim();
   const reserveStep = Math.min(job.reason === 'superseded' ? 60 : 40, step.length) + 3;
@@ -98,6 +107,12 @@ export async function watchJob(
   let event: JobEvent | undefined;
   let eventState: JobMeta['state'] | undefined;
   let ended = false;
+  const deliveryKey = `${manager.store.home}\0${jobId}`;
+  const claimed = deliveries.get(deliveryKey) ?? new Set<number>();
+  deliveries.set(deliveryKey, claimed);
+  let seq: number | undefined;
+  let alreadyDelivered = false;
+  const alreadyFinal = nextJobEvent(manager.store.get(jobId)) === 'stopped';
   const cleanup = () => {
     if (ended) return;
     ended = true;
@@ -123,12 +138,20 @@ export async function watchJob(
           if (ended) return; // The callback may cancel the request.
           // Event waits return on every pause; other internal watches may follow automatic retries.
           const nextEvent = options.untilNextEvent;
-          event = nextEvent ? nextJobEvent(job, nextEvent) : undefined;
-          if (event) {
+          const candidate = nextEvent ? nextJobEvent(job, nextEvent) : (!autoRetries(job) && job.state !== 'queued' && job.state !== 'running' ? nextJobEvent(job) : undefined);
+          const currentSeq = job.seq ?? 0;
+          if (candidate && (options.observeOnly || !claimed.has(currentSeq))) {
+            seq = currentSeq;
+            if (!options.observeOnly) claimed.add(seq); // Reserve before result assembly yields.
+            options.onEvent?.();
+            event = candidate;
             eventState = job.state;
             input = { awaitingInput: job.awaitingInput, pendingApproval: job.pendingApproval };
             finish(false);
-          } else if (job.state !== 'queued' && job.state !== 'running' && (nextEvent || !autoRetries(job))) finish(false);
+          } else if (candidate === 'stopped') {
+            alreadyDelivered = true;
+            finish(false);
+          }
           else if (timeout) finish(true);
         } catch (error) {
           cleanup();
@@ -158,9 +181,15 @@ export async function watchJob(
   } finally {
     cleanup();
   }
-  const result = await manager.result(jobId);
-  checkAbort();
-  const response = { ...result, ...input, ...(event ? { event, state: eventState! } : {}), watchedSec: (Date.now() - started) / 1000, timedOut };
+  let result: Awaited<ReturnType<JobManager['result']>>;
+  try {
+    result = await manager.result(jobId);
+    checkAbort();
+  } catch (error) {
+    if (seq !== undefined && !options.observeOnly) claimed.delete(seq);
+    throw error;
+  }
+  const response = { ...result, ...input, ...(event ? { event, seq: seq!, state: eventState! } : {}), ...(alreadyFinal ? { alreadyFinal: true } : {}), ...(alreadyDelivered ? { alreadyDelivered: true } : {}), watchedSec: (Date.now() - started) / 1000, timedOut };
   if (options.markCollected && !['queued', 'running'].includes(response.state)) manager.markCollected(jobId);
   return response;
 }

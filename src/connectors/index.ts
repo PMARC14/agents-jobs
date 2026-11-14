@@ -38,7 +38,17 @@ export function validateOptions(entry: ConnectorEntry, args: Record<string, unkn
       throw new Error(`${entry.id} does not support ${option}: ${String(args[option])}`);
   }
 }
-export function managerForTool(name: string) {
+export function managerForJob(jobId?: string) {
+  if (!jobId) return Object.values(jobManagers)[0];
+  let connector: string;
+  try { connector = Object.values(jobManagers)[0].store.get(jobId).connector; }
+  catch { throw new Error(`Unknown jobId: ${jobId}`); }
+  const manager = jobManagers[connector];
+  if (!manager) throw new Error(`Unknown connector ${connector} for job ${jobId}`);
+  return manager;
+}
+export function managerForTool(name: string, args?: { jobId?: string }) {
+  if (name.startsWith('agent_')) return managerForJob(args?.jobId);
   const entry = connectors.find(entry => name.startsWith(`${entry.prefix}_`));
   return entry ? jobManagers[entry.id] : undefined;
 }

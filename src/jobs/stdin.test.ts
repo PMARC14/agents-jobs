@@ -37,7 +37,7 @@ test('a non-Codex connector can queue a steer through its per-process stdin capa
       if (line !== 'initial') console.log(JSON.stringify({type: 'item.completed', item: {text: line}}));
     });
   `);
-  const connector = fakeConnector(f.script, 'other');
+  const connector = { ...fakeConnector(f.script, 'other'), capabilities: { steering: 'next-turn', approvals: 'none', resume: true } as const };
   const build = connector.build;
   connector.build = job => ({ ...build(job), stdin: 'initial\n', stdinPlan: () => {
     const handler: StdinHandler = line => line.includes('item.completed') ? { close: true } : undefined;
@@ -48,7 +48,7 @@ test('a non-Codex connector can queue a steer through its per-process stdin capa
   try {
     const { jobId } = await manager.start({ prompt: 'initial', cwd: f.home });
     await until(() => manager.store.get(jobId).state === 'running');
-    assert.deepEqual(await manager.steer(jobId, 'queued message'), { delivered: 'queued' });
+    assert.deepEqual(await manager.steer(jobId, 'queued message'), { delivered: 'queued', message: 'Message queued for the next turn.' });
     assert.equal((await manager.watch(jobId, 20)).final, 'queued message');
     assert.equal(manager.store.get(jobId).steers, 1);
   } finally { await manager.dispose(); f.cleanup(); }
