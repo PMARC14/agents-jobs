@@ -1,4 +1,4 @@
-# agent-jobs
+# agents-jobs
 
 One MCP server, named `agents`, runs persistent Codex and agy background agents. Both connectors use the shared queue, job store and worktree manager.
 
