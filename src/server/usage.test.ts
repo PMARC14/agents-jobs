@@ -2,6 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createUsageTool } from './usage.js';
 import type { ConnectorEntry } from '../connectors/index.js';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fixture, meta } from '../jobs/test-helpers.js';
+import { JobStore } from '../jobs/store.js';
 
 test('usage preserves unavailable reports and explicit cache recovery without an authentication preflight', async () => {
   let reads = 0;
@@ -19,4 +23,25 @@ test('usage preserves unavailable reports and explicit cache recovery without an
   assert.equal(result.available, false);
   assert.match(result.reason, /unavailable/);
   assert.equal(reads, 1);
+});
+
+test('usage scheduling reports active pool counts without estimating costs', async () => {
+  const f = fixture();
+  const previous = process.env.AGENT_JOBS_HOME;
+  process.env.AGENT_JOBS_HOME = f.home;
+  try {
+    writeFileSync(join(f.home, 'models.json'), JSON.stringify({ pools: { codex: { models: ['gpt-*'], windows: ['5h', 'weekly'] } } }));
+    const store = new JobStore(f.home);
+    store.create(meta(f.home, { id: 'active', state: 'running', usage: { pools: ['codex'] } }), 'task');
+    store.create(meta(f.home, { id: 'paused', state: 'paused', usage: { pools: ['codex'] } }), 'task');
+    const entry = { id: 'codex', prefix: 'codex', async usage() { return { available: true }; } } as unknown as ConnectorEntry;
+    const report = JSON.parse(await createUsageTool(entry).execute({}) as string);
+    assert.deepEqual(report.scheduling.windows.map((w: any) => w.activeJobs), [1, 1]);
+    assert.deepEqual(Object.keys(report.scheduling.windows[0]).sort(), ['activeJobs', 'observed', 'pool', 'window']);
+    assert.match(report.scheduling.warnings.join(' '), /no usage snapshot/);
+  } finally {
+    if (previous === undefined) delete process.env.AGENT_JOBS_HOME;
+    else process.env.AGENT_JOBS_HOME = previous;
+    f.cleanup();
+  }
 });

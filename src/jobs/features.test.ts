@@ -65,18 +65,13 @@ test('stall reports and clears on output, and kill permits requeue', async () =>
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
-test('idempotency and optional quota guard use cached usage', async () => {
-  const f = fixture(); let reads = 0; let used = 95;
-  const connector = { ...fakeConnector(f.script), async usagePercent() { reads++; return used; } };
-  const manager = new JobManager(connector, f.config);
+test('idempotency reuses a launch regardless of priority', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
     const first = await manager.start({ prompt: 'hello', cwd: f.home, idempotencyKey: 'same' });
     const again = await manager.start({ prompt: 'other', cwd: f.home, idempotencyKey: 'same', priority: 'optional' });
     assert.equal(again.jobId, first.jobId);
-    await assert.rejects(manager.start({ prompt: 'x', cwd: f.home, priority: 'optional' }), /5-hour or weekly.*95%/);
-    used = 0;
-    await assert.rejects(manager.start({ prompt: 'x', cwd: f.home, priority: 'optional' }), /95%/);
-    assert.equal(reads, 1);
   } finally { await manager.dispose(); f.cleanup(); }
 });
 

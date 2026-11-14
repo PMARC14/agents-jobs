@@ -6,7 +6,6 @@ export interface JobsConfig {
   home: string;
   maxJobs: number;
   wakeHold: boolean;
-  usageCeiling?: number;
   /** Minutes between CLI version/sign-in checks and usage probes (AC / battery). */
   usage?: { intervalMin?: number; batteryIntervalMin?: number };
   /** Terminal jobs older than this many days are pruned (startup and hourly). */
@@ -46,7 +45,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   // (Connector.defaultTransport: app-server for Codex). exec stays selectable.
   if (env.AGENT_JOBS_CODEX_TRANSPORT !== undefined || connectors.codex?.defaultTransport !== undefined)
     connectors.codex = { ...connectors.codex, defaultTransport: transport };
-  return { home, maxJobs, retentionDays, usageCeiling: config.usageCeiling ?? 90, wakeHold: config.wakeHold ?? true, connectors, usage: config.usage };
+  return { home, maxJobs, retentionDays, wakeHold: config.wakeHold ?? true, connectors, usage: config.usage };
 }
 
 export const DEFAULT_USAGE_INTERVAL_MIN = 15;

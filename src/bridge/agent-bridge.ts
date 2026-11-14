@@ -12,6 +12,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { atomicWrite } from "../jobs/store.js";
+import { expireQuestion, QUESTION_EXPIRED_INSTRUCTION } from '../jobs/question-expiry.js';
 import {
   claimQuestion,
   readAnswerFile,
@@ -55,7 +56,7 @@ export function createBridge(home?: string, jobId?: string) {
       {
         name: "ask_orchestrator",
         description:
-          "Ask the orchestrator a question and wait for its answer. It may be shown to the user. Omit timeoutSec unless a short deadline is essential: the orchestrator may take minutes to answer, and an expired question is lost.",
+          "Ask the orchestrator a question and wait for its answer. It may be shown to the user. Omit timeoutSec unless a short deadline is essential: the orchestrator may take minutes to answer. Expiry stops the turn and pauses the job until answered.",
         inputSchema: {
           type: "object",
           properties: {
@@ -155,15 +156,31 @@ export function createBridge(home?: string, jobId?: string) {
             late = undefined;
           }
           cleanup();
-          resolveAnswer(
-            late ??
-              `no answer within ${timeoutSec} s; continue with your best judgement`,
-          );
+          if (late !== undefined) resolveAnswer(late);
+          else {
+            try {
+              if (expireQuestion(dir, id)) resolveAnswer(QUESTION_EXPIRED_INSTRUCTION);
+              else resolveAnswer(readAnswer() ?? QUESTION_EXPIRED_INSTRUCTION);
+            } catch (error) { reject(error); }
+          }
         }, timeoutSec * 1000);
         extra.signal.addEventListener("abort", abort, { once: true });
         if (extra.signal.aborted) abort();
         else check();
       });
+      // Keep the tool call outstanding while the owning manager interrupts/kills the worker.
+      // Returning to a live worker would permit another tool call before the next sampler tick.
+      if (text === QUESTION_EXPIRED_INSTRUCTION) {
+        while (!extra.signal.aborted) {
+          try {
+            const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'));
+            if (meta.state !== 'running') break;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') break;
+          }
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+      }
       return { content: [{ type: "text", text }] };
     } finally {
       asking = false;
