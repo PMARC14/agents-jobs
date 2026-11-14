@@ -5,7 +5,7 @@ import type { JobManager } from '../jobs/manager.js';
 
 /** Calls without a task must stay pending so the client can deliver their next wake. */
 export function needsJobWatch(name: string) {
-  return /_agent(?:_follow|_retry|_resume|_answer|_message)?$/.test(name);
+  return /_agent$/.test(name) || /^agent_(?:follow|retry|resume|answer|message)$/.test(name);
 }
 
 /** Watch tools supply their own heartbeat instead of the server's generic keepalive. */
@@ -17,6 +17,7 @@ export async function executeJobWatch(
     signal: AbortSignal;
     /** Present for implicit waits; explicit follow already watches in its tool handler. */
     manager?: JobManager;
+    managerForJob?: (jobId: string) => JobManager;
     notify: (params: {
       progressToken: string | number;
       progress: number;
@@ -37,18 +38,18 @@ export async function executeJobWatch(
             void reporter.send(message).catch(() => {});
           };
     const manager = options.manager;
-    const implicit = manager && !name.endsWith('_agent_follow');
+    const implicit = manager && !name.endsWith('agent_follow');
     if (implicit) await manager.initialize();
     const previous =
-      implicit && name.endsWith('_agent_answer')
+      implicit && name.endsWith('agent_answer')
         ? manager.store.get(String((args as any).jobId))
         : undefined;
     const result = await executeTool(name, args, onProgress, options.signal);
     if (!implicit) return result;
     const advanced = JSON.parse(result as string);
-    if (name.endsWith('_agent_message') && advanced.delivered !== 'resumed') return result;
-    const jobId = advanced.jobId ?? (args as any).jobId;
-    const watched = await manager.watch(jobId, undefined, {
+    if (name.endsWith('agent_message') && advanced.delivered !== 'resumed') return result;
+    const jobId = advanced.resumedJobId ?? advanced.jobId ?? (args as any).jobId;
+    const watched = await (options.managerForJob?.(jobId) ?? manager).watch(jobId, undefined, {
       unlimited: true,
       untilNextEvent: {
         qid: advanced.qid ?? previous?.awaitingInput?.qid,
@@ -57,7 +58,7 @@ export async function executeJobWatch(
       onProgress,
       signal: options.signal,
     });
-    return JSON.stringify({ ...advanced, ...watched });
+    return JSON.stringify({ ...advanced, ...watched, warning: [advanced.warning, watched.warning].filter(Boolean).join(' ') || undefined });
   } finally {
     active = false;
   }

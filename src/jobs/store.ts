@@ -95,6 +95,18 @@ export function failureReason(job: JobMeta): FailureReason | undefined {
 
 function fstatSize(path: string): number { const fd = openSync(path, 'r'); try { return fstatSync(fd).size; } finally { closeSync(fd); } }
 
+// Only observable job events advance seq; output/progress writes and input removal do not.
+function startsEvent(job: JobMeta, previous?: JobMeta): boolean {
+  if (job.state === 'paused') return previous?.state !== 'paused';
+  if (terminal(job)) return !previous || !terminal(previous);
+  if (job.state !== 'running') return false;
+  return !!(
+    (job.awaitingInput && job.awaitingInput.qid !== previous?.awaitingInput?.qid) ||
+    (job.pendingApproval && (job.pendingApproval.id !== previous?.pendingApproval?.id ||
+      job.pendingApproval.requestedAt !== previous?.pendingApproval?.requestedAt))
+  );
+}
+
 export class JobStore {
   private readonly listeners = new Set<TransitionListener>();
 
@@ -126,6 +138,7 @@ export class JobStore {
   }
 
   create(meta: JobMeta, prompt: string): void {
+    meta.seq = startsEvent(meta) ? 1 : 0;
     mkdirSync(this.dir(meta.id));
     try {
       for (const name of Object.keys(files) as JobFile[])
@@ -183,13 +196,16 @@ export class JobStore {
   // Recovery and claiming unowned records must be performed under the machine lock.
   write(meta: JobMeta): void {
     let previous: JobState | undefined;
+    let current: JobMeta | undefined;
     {
       try {
-        previous = this.get(meta.id).state;
+        current = this.get(meta.id);
+        previous = current.state;
       } catch {
         /* No readable previous record. */
       }
     }
+    meta.seq = (current?.seq ?? meta.seq ?? 0) + (startsEvent(meta, current) ? 1 : 0);
     if ((meta.state === 'queued' || meta.state === 'running') && previous !== meta.state) {
       for (const marker of ['woken', 'collected']) rmSync(join(this.dir(meta.id), marker), { force: true });
     }

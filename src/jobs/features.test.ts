@@ -43,8 +43,8 @@ test('tool titles reach MCP definitions', () => {
   const before = toolRegistry.length;
   try {
     toolRegistry.push(...jobs);
-    const tool = getToolDefinitions().find(t => t.name === 'codex_agent_follow')!;
-    assert.equal(tool.title, 'Codex agent: follow');
+    const tool = getToolDefinitions().find(t => t.name === 'agent_follow')!;
+    assert.equal(tool.title, 'Agent: follow');
     assert.equal(tool.annotations?.title, tool.title);
   } finally { toolRegistry.splice(before); f.cleanup(); }
 });
@@ -65,13 +65,18 @@ test('stall reports and clears on output, and kill permits requeue', async () =>
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
-test('idempotency reuses a launch regardless of priority', async () => {
-  const f = fixture();
-  const manager = new JobManager(fakeConnector(f.script), f.config);
+test('idempotency reuses jobs and high usage remains advisory', async () => {
+  const f = fixture(); let reads = 0; let used = 95;
+  const connector = { ...fakeConnector(f.script), async usagePercent() { reads++; return used; } };
+  const manager = new JobManager(connector, f.config);
   try {
     const first = await manager.start({ prompt: 'hello', cwd: f.home, idempotencyKey: 'same' });
-    const again = await manager.start({ prompt: 'other', cwd: f.home, idempotencyKey: 'same', priority: 'optional' });
+    const again = await manager.start({ prompt: 'other', cwd: f.home, idempotencyKey: 'same' });
     assert.equal(again.jobId, first.jobId);
+    await manager.start({ prompt: 'x', cwd: f.home });
+    used = 0;
+    await manager.start({ prompt: 'x', cwd: f.home });
+    assert.equal(reads, 0);
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
@@ -126,7 +131,7 @@ test('stopped failure categories and partial output are persisted', async () => 
 test('concurrent idempotency keys create only one job and unknown usage fails open', async () => {
   const f = fixture(); const manager = new JobManager({ ...fakeConnector(f.script), async usagePercent() { return undefined; } }, f.config);
   try {
-    const jobs = await Promise.all(Array.from({ length: 3 }, () => manager.start({ prompt: 'hello', cwd: f.home, priority: 'optional', idempotencyKey: 'one' })));
+    const jobs = await Promise.all(Array.from({ length: 3 }, () => manager.start({ prompt: 'hello', cwd: f.home, idempotencyKey: 'one' })));
     assert.equal(new Set(jobs.map(job => job.jobId)).size, 1);
     assert.equal(manager.store.list().length, 1);
   } finally { await manager.dispose(); f.cleanup(); }
@@ -162,7 +167,7 @@ test('only explicit result and follow tools collect fully built stopped results'
       const marker = join(manager.store.dir(job.id), 'collected');
       await manager.result(job.id);
       assert.equal(existsSync(marker), false, 'internal reads leave the wake eligible');
-      const tool = tools.find(t => t.name === `codex_agent_${kind}`)!;
+      const tool = tools.find(t => t.name === `agent_${kind}`)!;
       const tail = manager.store.tail;
       manager.store.tail = () => { throw new Error('result assembly failed'); };
       try { await assert.rejects(tool.execute({ jobId: job.id }), /result assembly failed/); }
@@ -172,8 +177,8 @@ test('only explicit result and follow tools collect fully built stopped results'
       assert.equal(existsSync(marker), true);
     }
     const job = meta(f.home, { id: 'still-queued' }); manager.store.create(job, 'p');
-    await tools.find(t => t.name === 'codex_agent_result')!.execute({ jobId: job.id });
-    await tools.find(t => t.name === 'codex_agent_follow')!.execute({ jobId: job.id, maxWaitSec: 0 });
+    await tools.find(t => t.name === 'agent_result')!.execute({ jobId: job.id });
+    await tools.find(t => t.name === 'agent_follow')!.execute({ jobId: job.id, maxWaitSec: 0 });
     assert.equal(existsSync(join(manager.store.dir(job.id), 'collected')), false);
   } finally { await manager.dispose(); f.cleanup(); }
 });

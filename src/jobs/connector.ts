@@ -49,7 +49,15 @@ export interface JobSpec {
 
 export type FailureReason = 'quota_exhausted' | 'timeout' | 'cancelled' | 'stalled' | 'auth' | 'cli_error' | 'kill_failed' | 'lost' | 'superseded' | 'verify_failed' | 'approval_hook_inactive';
 
+export interface ConnectorCapabilities {
+  steering: 'mid-turn' | 'next-turn' | 'none';
+  approvals: 'native' | 'experimental' | 'none';
+  resume: boolean;
+}
+
 export interface JobMeta extends Omit<JobSpec, 'prompt'> {
+  /** Monotonic event counter, persisted in meta.json. */
+  seq?: number;
   steers?: number;
   /** A worker kept alive after its server died while it awaited an answer; recovery leaves it until it exits. */
   orphanPreserved?: boolean;
@@ -75,7 +83,6 @@ export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   failureReason?: FailureReason;
   partial?: boolean;
   idempotencyKey?: string;
-  priority?: 'normal' | 'optional';
   error?: string;
   resetAt?: number;
   pauseModel?: string;
@@ -109,6 +116,8 @@ export interface JobEvent {
 
 export interface Connector {
   id: string;
+  readonly capabilities: ConnectorCapabilities;
+  capabilitiesFor?(job: Pick<JobSpec, 'transport'>): ConnectorCapabilities;
   normalizeOptions?(options: Pick<JobSpec, 'model' | 'effort'>): Pick<JobSpec, 'model' | 'effort'>;
   validateLaunch?(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'>): void;
   readonly unsupportedOptions?: Record<string, readonly unknown[]>;

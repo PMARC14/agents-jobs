@@ -16,6 +16,7 @@ export async function buildHealthStatus(
         defaultModel?: string;
         reviewModel?: string;
       };
+      const capabilities = connector.capabilitiesFor?.({ transport: settings?.defaultTransport ?? connector.defaultTransport }) ?? connector.capabilities;
       try {
         const detected = await connector.detect();
         if (!detected.available)
@@ -24,6 +25,7 @@ export async function buildHealthStatus(
           entry.id,
           {
             ...detected,
+            capabilities,
             installed: detected.available,
             authenticated: detected.available,
             models: await connector.models(),
@@ -38,6 +40,7 @@ export async function buildHealthStatus(
         return [
           entry.id,
           {
+            capabilities,
             available: false,
             installed: false,
             authenticated: false,

@@ -11,11 +11,13 @@ import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { fixture, fakeConnector, until, meta } from './test-helpers.js';
 import { JobManager } from './manager.js';
 import { registerJobTools } from './tools.js';
-import { progressMessage } from './watch.js';
+import { autoRetries, progressMessage } from './watch.js';
 import { registerMcpTasks, TaskStdioTransport, MODERN_PROTOCOL, TASK_EXTENSION, taskCapabilities } from '../server/mcp-tasks.js';
 import { clientTaskGet, clientTaskList, clientTaskNotification, clientCreateTask } from '../server/client-schemas.js';
 import { TrafficLog, installRequestErrorReporting } from '../server/traffic-log.js';
-import type { UnifiedTool } from '../server/registry.js';
+import { toolRegistry, type UnifiedTool } from '../server/registry.js';
+import { executeJobWatch } from '../server/job-watch-progress.js';
+import { expireQuestion } from './question-expiry.js';
 
 const bridgePath = fileURLToPath(new URL('../bridge/agent-bridge.js', import.meta.url));
 
@@ -79,14 +81,14 @@ async function wire(s: ReturnType<typeof setup>) {
   const server = new Server({ name: 'bridge-contract-test', version: '1' }, { capabilities: { tools: {}, tasks: taskCapabilities } });
   const log = new TrafficLog('codex', s.home);
   installRequestErrorReporting(server, log);
-  const tasks = registerMcpTasks(server, 'codex', s.manager, { capabilities: {} },
+  const tasks = registerMcpTasks(server, s.manager.connector.id, s.manager, { capabilities: {} },
     async (name, args) => s.registry.find(tool => tool.name === name)!.execute(args), s.registry);
   server.setRequestHandler(CallToolRequestSchema, async request => {
     if (request.params.task !== undefined) return tasks.call(request.params.name, request.params.arguments, request.params._meta);
     const tool = s.registry.find(item => item.name === request.params.name)!;
     return { content: [{ type: 'text' as const, text: String(await tool.execute((request.params.arguments ?? {}) as any)) }] };
   });
-  await server.connect(new TaskStdioTransport('codex', log, input, output));
+  await server.connect(new TaskStdioTransport(s.manager.connector.id, log, input, output));
   const rpc = (method: string, params: object = {}) => new Promise<any>((resolve, reject) => {
     const next = ++id;
     const timer = setTimeout(() => { pending.delete(next); reject(new Error(`timeout ${method}`)); }, 10000);
@@ -130,9 +132,9 @@ test('fake worker question completes its task; agent_answer creates a new task w
     await new Promise(resolve => setTimeout(resolve, 1100));
     assert.equal(s.manager.store.get(jobId).state, 'running');
     await assert.rejects(w.rpc('tasks/update', { taskId, inputResponses: { [qid]: { action: 'accept', content: { answer: 'wrong' } } } }), /method not found/i);
-    await assert.rejects(w.rpc('tools/call', { name: 'codex_agent_answer', arguments: { jobId, qid: 'stale', answer: 'wrong' } }), /pending question/);
+    await assert.rejects(w.rpc('tools/call', { name: 'agent_answer', arguments: { jobId, qid: 'stale', answer: 'wrong' } }), /pending question/);
     assert.equal(s.manager.store.get(jobId).awaitingInput!.qid, qid);
-    const answered = await w.rpc('tools/call', { name: 'codex_agent_answer', arguments: { jobId, qid, answer: 'B' } });
+    const answered = await w.rpc('tools/call', { name: 'agent_answer', arguments: { jobId, qid, answer: 'B' } });
     clientCreateTask.parse(answered);
     assert.notEqual(answered.taskId, taskId);
     assert.ok(existsSync(join(s.manager.store.dir(jobId), `answer-${qid}.json`)));
@@ -154,12 +156,12 @@ for (const via of ['answer', 'message'] as const) test(`exec bridge question use
   try {
     const { jobId } = await s.manager.start({ cwd: s.home, prompt: '{}' });
     await until(() => !!s.manager.store.get(jobId).awaitingInput);
-    const tool = s.registry.find(tool => tool.name === `codex_agent_${via}`)!;
+    const tool = s.registry.find(tool => tool.name === `agent_${via}`)!;
     if (via === 'message') {
-      await assert.rejects(tool.execute({ jobId, message: 'B' }), /codex_agent_answer.*qid/);
+      await assert.rejects(tool.execute({ jobId, message: 'B' }), /agent_answer.*qid/);
       assert.ok(s.manager.store.get(jobId).awaitingInput);
     }
-    const answer = s.registry.find(tool => tool.name === 'codex_agent_answer')!;
+    const answer = s.registry.find(tool => tool.name === 'agent_answer')!;
     const result = JSON.parse(await answer.execute({ jobId, answer: 'A' }) as string);
     assert.equal(result.responded, true);
     await until(() => s.manager.store.get(jobId).state === 'completed');
@@ -213,6 +215,102 @@ for (const connectorId of ['codex', 'agy']) for (const via of ['answer', 'messag
     assert.deepEqual(await responder.respond(jobId, { qid, answer: 'Choose B' }), { responded: false, expired: true });
     assert.equal(s.manager.store.list().length, 2);
   } finally { await responder.dispose(); await s.cleanup(); }
+});
+
+for (const connectorId of ['codex', 'agy']) for (const via of ['answer', 'message']) for (const callStyle of ['task', 'blocking']) {
+  test(`${connectorId} expired ${via} observes its real resumed job through ${callStyle} dispatch`, async () => {
+    const s = setup(connectorId);
+    const before = toolRegistry.length;
+    const w = callStyle === 'task' ? await wire(s) : undefined;
+    try {
+      const question = 'Which destination requires approval?';
+      const { jobId } = await s.manager.start({ cwd: s.home, prompt: JSON.stringify({ timeoutSec: 0.7, question }) });
+      await until(() => s.manager.store.get(jobId).state === 'paused', 'real question expiry pauses');
+      const paused = s.manager.store.get(jobId);
+      assert.equal(paused.reason, 'question_expired');
+      assert.equal(paused.awaitingInput!.question, question);
+      assert.equal(autoRetries({ ...paused, resetAt: 1 }), false);
+      assert.match(progressMessage(s.manager, paused), /paused.*Question expired/);
+      const qid = paused.awaitingInput!.qid;
+      const name = `agent_${via}`;
+      const args = via === 'answer' ? { jobId, qid, answer: 'Choose B' } : { jobId, message: 'Choose B' };
+      let result: any;
+      if (w) {
+        const created = await w.rpc('tools/call', { name, arguments: args });
+        clientCreateTask.parse(created);
+        result = JSON.parse((await w.rpc('tasks/result', { taskId: created.taskId })).content[0].text);
+      } else {
+        toolRegistry.push(...s.registry);
+        result = JSON.parse(await executeJobWatch(name, args, {
+          manager: s.manager, managerForJob: () => s.manager,
+          signal: new AbortController().signal, notify: async () => {},
+        }) as string);
+      }
+      assert.notEqual(result.jobId, jobId);
+      assert.equal(result.event, 'stopped');
+      assert.equal(result.state, 'completed');
+      assert.equal(result.seq, 1, 'the continuation owns a fresh event counter');
+      assert.equal(result.sessionId, paused.sessionId);
+      if (via === 'answer') {
+        assert.equal(result.responded, true);
+        assert.equal(result.resumedJobId, result.jobId);
+      } else assert.equal(result.delivered, 'resumed');
+      const resumed = s.manager.store.get(result.jobId);
+      assert.equal(resumed.followUpOf, jobId);
+      assert.equal(resumed.connector, connectorId);
+      assert.equal(resumed.resumeSession, paused.sessionId);
+      assert.match(result.final, /Orchestrator answer:\nChoose B/);
+      assert.ok(result.final.includes(question));
+      assert.equal(s.manager.store.get(jobId).reason, 'superseded');
+      assert.equal(s.manager.store.get(jobId).supersededBy, result.jobId);
+      assert.equal(existsSync(join(s.home, 'post-question-' + jobId)), false);
+    } finally {
+      toolRegistry.splice(before);
+      await w?.close();
+      await s.cleanup();
+    }
+  });
+}
+
+test('a foreign expiry answer can synchronize cleanup after a client has claimed the pause', async t => {
+  const s = setup();
+  const responder = new JobManager(s.manager.connector, s.config);
+  const watch = responder.watch.bind(responder);
+  let observing = false;
+  t.mock.method(responder, 'watch', (jobId: string, maxWaitSec?: number, options: Parameters<JobManager['watch']>[2] = {}) => {
+    observing = true;
+    return watch(jobId, maxWaitSec, { ...options, heartbeatMs: 10 });
+  });
+  let answering: ReturnType<JobManager['respond']> | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await responder.initialize();
+    const { jobId } = await s.manager.start({ cwd: s.home, prompt: JSON.stringify({ timeoutSec: 20 }) });
+    await until(() => !!s.manager.store.get(jobId).awaitingInput);
+    const qid = s.manager.store.get(jobId).awaitingInput!.qid;
+    const paused = s.manager.watch(jobId, 10, { untilNextEvent: { qid } });
+    assert.equal(expireQuestion(s.manager.store.dir(jobId), qid), true);
+    answering = responder.respond(jobId, { qid, answer: 'Choose B' });
+    void answering.catch(() => {});
+    await until(() => observing, 'foreign answer starts cleanup observation');
+    const event = await paused;
+    assert.equal(event.event, 'paused');
+    assert.equal(event.reason, 'question_expired');
+    const response = await Promise.race([
+      answering,
+      new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error('cleanup observation competed for the delivered pause')), 3000); }),
+    ]);
+    assert.equal(response.responded, true);
+    assert.ok(response.resumedJobId);
+    const final = await responder.watch(response.resumedJobId!, 10, { untilNextEvent: {} });
+    assert.equal(final.event, 'stopped');
+    assert.match(final.final, /Choose B/);
+  } finally {
+    clearTimeout(deadline);
+    await responder.dispose();
+    await answering?.catch(() => {});
+    await s.cleanup();
+  }
 });
 
 test('late usage release cannot undo a continuation created by another server', async () => {
@@ -270,7 +368,7 @@ test('bridge timeout cannot change the completed question task; follow observes 
     const qid = JSON.parse(first.content[0].text).awaitingInput.qid;
     await until(() => s.manager.store.get(taskId).state === 'paused');
     assert.deepEqual(await w.rpc('tasks/result', { taskId }), first);
-    const follow = await w.rpc('tools/call', { name: 'codex_agent_follow', arguments: { jobId: taskId } });
+    const follow = await w.rpc('tools/call', { name: 'agent_follow', arguments: { jobId: taskId } });
     const final = JSON.parse((await w.rpc('tasks/result', { taskId: follow.taskId })).content[0].text);
     assert.equal(final.event, 'paused');
     assert.equal(final.reason, 'question_expired');
@@ -305,7 +403,7 @@ test('fresh manager answers a dead owner question through a new agent_answer tas
   const w = await wire(s);
   try {
     await s.manager.initialize();
-    const response = await w.rpc('tools/call', { name: 'codex_agent_answer', arguments: { jobId, qid, answer: 'reply' } });
+    const response = await w.rpc('tools/call', { name: 'agent_answer', arguments: { jobId, qid, answer: 'reply' } });
     clientCreateTask.parse(response);
     assert.notEqual(response.taskId, jobId);
     assert.equal(JSON.parse(readFileSync(join(s.manager.store.dir(jobId), `answer-${qid}.json`), 'utf8')).answer, 'reply');
@@ -329,7 +427,7 @@ test('preserved orphan answer task observes a second bridge question', async () 
   try {
     await s.manager.initialize();
     assert.equal(s.manager.store.get(jobId).orphanPreserved, true);
-    const response = await w.rpc('tools/call', { name: 'codex_agent_answer', arguments: { jobId, qid, answer: 'reply' } });
+    const response = await w.rpc('tools/call', { name: 'agent_answer', arguments: { jobId, qid, answer: 'reply' } });
     writeFileSync(questionPath, JSON.stringify({ id: 'second-question', question: 'Second?', askedAt: Date.now() }));
     await until(() => s.manager.store.get(jobId).awaitingInput?.qid === 'second-question', 'preserved orphan samples its next question', 3000);
     const result = JSON.parse((await w.rpc('tasks/result', { taskId: response.taskId })).content[0].text);
@@ -347,7 +445,7 @@ test('tasks/update cannot answer a worker question or open a user form', async (
     writeFileSync(join(s.manager.store.dir(jobId), 'question.json'), JSON.stringify({ id: qid, question: 'fake', askedAt: Date.now() }));
     await assert.rejects(w.rpc('tasks/update', { taskId: jobId, inputResponses: { [qid]: { action: 'accept', content: { answer: 'fake' } } } }), /method not found/i);
     assert.equal(existsSync(join(s.manager.store.dir(jobId), `answer-${qid}.json`)), false);
-    const followed = await w.rpc('tools/call', { name: 'codex_agent_follow', arguments: { jobId } });
+    const followed = await w.rpc('tools/call', { name: 'agent_follow', arguments: { jobId } });
     const next = clientTaskGet.parse(await w.rpc('tasks/get', { taskId: followed.taskId })) as any;
     assert.equal(next.status, 'completed');
     assert.equal(JSON.parse(next.result.content[0].text).event, 'question');

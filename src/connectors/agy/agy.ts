@@ -50,6 +50,7 @@ export interface AgyConnectorOptions {
 
 export class AgyConnector implements Connector {
   readonly id = 'agy';
+  readonly capabilities = { steering: 'next-turn', approvals: 'experimental', resume: true } as const;
   readonly defaultTransport = 'exec' as const;
   readonly unsupportedOptions = {
     transport: ['app-server'],

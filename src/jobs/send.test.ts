@@ -29,7 +29,7 @@ test('send creates a new resumed follow-up through start, inheriting execution s
     assert.equal((await manager.result(original.jobId, 10)).sessionId, 'fake-session');
     const tools: JobTool[] = [];
     registerJobTools(tools, 'codex', manager);
-    const send = tools.find(tool => tool.name === 'codex_agent_resume')!;
+    const send = tools.find(tool => tool.name === 'agent_resume')!;
     const message = '\nsecond turn\n';
     const result = JSON.parse(await send.execute({ jobId: original.jobId, message }));
     assert.notEqual(result.jobId, original.jobId);
@@ -96,7 +96,7 @@ test('send rejects running, queued, reserved and sessionless jobs with actionabl
     for (const job of [running, queued])
       await assert.rejects(
         manager.send(job.jobId, 'follow-up'),
-        /codex_agent_follow.*codex_agent_stop/
+        /agent_follow.*agent_stop/
       );
     manager.store.create(meta(f.home, { id: 'no-session', state: 'completed' }), 'p');
     await assert.rejects(manager.send('no-session', 'follow-up'), /no sessionId/);
