@@ -9,6 +9,7 @@ One MCP server, `agents`, that runs Codex CLI and Antigravity (`agy`) as backgro
 - [How a job works](#how-a-job-works)
 - [agy approvals](#agy-approvals)
 - [Install and register](#install-and-register)
+- [Retention](#retention)
 - [Test](#test)
 - [Known limits](#known-limits)
 - [Next](#next)
@@ -16,7 +17,7 @@ One MCP server, `agents`, that runs Codex CLI and Antigravity (`agy`) as backgro
 
 ## State
 
-- **Branch and status:** `main`, pushed to `PMARC14/agent-jobs` (private). 464 tests pass twice; `npm run lint` passes.
+- **Branch and status:** `main`, pushed to `PMARC14/agent-jobs` (private). 473 tests pass twice; `npm run lint` passes.
 - **Registered** in Claude Code at user scope as `agents`, with `node.exe` from nvm's stable `.nodejs` link and `dist/index.js`.
 - **Reviews:** four rounds of code review with Astra (Codex) and Argon (agy); the last diff got "no findings" from both. A design review followed on 2026-11-11 with Astra and Fable: `<home>\Documents\Research\mcp-agent-servers\design-review-2026-11-11\synthesis.md`.
 - **Live-checked on the final build:**
@@ -60,6 +61,7 @@ Not automatic:
    - **agy** runs `agy -p` with stream-json input and output. Messages queue as later turns.
 3. **Ask-back:** workers call `ask_orchestrator` on the bridge MCP server. It writes `question.json`; `_agent_answer` writes `answer-<qid>.json`.
 4. **Wake:** an MCP task, or a blocking call when the client lacks tasks, ends at the job's next event: `stopped`, `paused`, `question` or `approval`. Answering starts a new task.
+   - quota pauses follow agy quota groups (Gemini/Hydrogen, Claude/GPT, Argon); model-less Codex errors and legacy entries without a model or scope pause the whole connector. See the behaviour reference for reset and retry rules.
 5. **Settle:** final text and patch are written, then `exit.json` (immutable) is written last, then metadata. A server that crashes mid-settle is recovered from `exit.json`.
 6. **Extras:**
    - each result carries a native resume command;
@@ -93,6 +95,10 @@ claude mcp add agents -s user -- "<nvm>/.nodejs/node.exe" "<repo>/dist/index.js"
 
 `npm run build` swaps `dist` safely (`dist.tmp` → `dist`), but restart Claude Code (or reconnect MCP) after a rebuild so the server loads the new code.
 
+## Retention
+
+Terminal, non-reserved jobs older than `retention.terminalDays` (config.json; `AGENT_JOBS_RETENTION_DAYS` overrides; default 7) are pruned at startup and hourly from the pump loop (`PRUNE_INTERVAL_MS` in `src/jobs/manager.ts`). `store.prune(now, retentionDays)` also removes their task records. Paused, running, queued and reserved jobs are kept.
+
 ## Test
 
 `npm run lint`, then `npm test` twice. Tests are fake workers; `AGENT_JOBS_HOME` and temp directories are per run. Live checks use a headless `claude -p` session (no MCP tasks, so the blocking path) plus one interactive session for the task path. The prompts are in `<home>\Documents\Research\mcp-agent-servers\merge-2026-11-08\live-*.md`.
@@ -107,7 +113,7 @@ claude mcp add agents -s user -- "<nvm>/.nodejs/node.exe" "<repo>/dist/index.js"
 
 ## Next
 
-From the design review, in priority order; the user decides.
+Design-review decisions, in priority order; the user decides.
 
 1. Decide agy approvals: make them experimental or drop them, and prefer Codex for approval work.
 2. One supervisor process per machine, with thin per-chat MCP clients. It replaces cross-process ownership and lock machinery and keeps control across reconnects.

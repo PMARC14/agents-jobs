@@ -34,10 +34,11 @@ export const terminal = (job: JobMeta) =>
 export const sameOwner = (a: Owner | undefined, b: Owner) =>
   a?.pid === b.pid && a.startTime === b.startTime;
 
-/** A connector (and optionally one model) that hit a usage limit, independent of any job record. */
+/** A connector, quota scope or legacy model that hit a usage limit, independent of any job record. */
 export interface QuotaPause {
   connector: string;
   model?: string;
+  scope?: string;
   resetAt?: number;
   since: number;
 }
@@ -260,13 +261,13 @@ export class JobStore {
     }
   }
 
-  prune(now = Date.now()): void {
+  prune(now = Date.now(), retentionDays = 7): void {
     const pruned = new Set<string>();
     for (const job of this.list()) {
       if (
         terminal(job) &&
         !job.reserved &&
-        now - (job.finishedAt ?? job.updatedAt) > 7 * 86400000
+        now - (job.finishedAt ?? job.updatedAt) > retentionDays * 86400000
       ) {
         rmSync(this.dir(job.id), { recursive: true, force: true });
         pruned.add(job.id);

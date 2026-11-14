@@ -2,9 +2,9 @@ import { executeCommandDetailed } from '../../server/commandExecutor.js';
 import { CLI } from './constants.js';
 
 export interface AgyModel {
-  /** Model ID, e.g. "gemini-3.8-flash-high". Accepted by --model. */
+  /** Model ID, e.g. "gemini-4-hydrogen-high". Accepted by --model. */
   id: string;
-  /** Display label, e.g. "Gemini 3.8 Flash (High)". Also accepted by --model. */
+  /** Display label, e.g. "Gemini 4 Hydrogen (High)". Also accepted by --model. */
   label: string;
 }
 

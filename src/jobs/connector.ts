@@ -123,6 +123,9 @@ export interface Connector {
   models(): Promise<string[]>;
   /** Usage for the resolved model's quota pool; omitted model means the connector default. */
   usagePercent?(model?: string): Promise<number | undefined>;
+  /** Shared quota scope for a model (omission uses the connector default). Without this hook,
+   * model-less quota errors pause the connector and named errors pause that model. */
+  quotaPauseScope?(model?: string): string;
   /** Background notifications that do not count as worker progress for stall detection. */
   isNoise?(line: string): boolean;
   build(job: JobSpec): { exe: string; args: string[]; stdin: string; stdinPlan?: StdinPlan };

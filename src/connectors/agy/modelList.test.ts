@@ -3,25 +3,25 @@ import assert from 'node:assert/strict';
 import { parseModelList } from './modelList.js';
 import { MODELS, DEFAULT_MODEL, REVIEW_MODEL } from './constants.js';
 
-// Verbatim `agy models` output (CLI v1.1.14): tab-separated rows on stdout,
+// Representative `agy models` output: tab-separated rows on stdout,
 // preceded by the progress line the CLI emits on stderr.
-const AGY_1_1_14 = [
+const AGY_MODELS = [
   'Fetching available models...',
-  'gemini-3.7-flash-high\tGemini 3.7 Flash (High)',
-  'gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)',
-  'gemini-3.7-flash-low\tGemini 3.7 Flash (Low)',
+  'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+  'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
+  'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)',
   'gemini-3.1-pro-high\tGemini 3.1 Pro (High)',
   'claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)',
   'gpt-oss-120b-medium\tGPT-OSS 120B (Medium)',
   '',
 ].join('\n');
 
-test('parses the tab-separated id/label rows of CLI v1.1.14', () => {
-  const models = parseModelList(AGY_1_1_14);
+test('parses the tab-separated id/label model rows', () => {
+  const models = parseModelList(AGY_MODELS);
   assert.equal(models.length, 6);
   assert.deepEqual(models[0], {
-    id: 'gemini-3.7-flash-high',
-    label: 'Gemini 3.7 Flash (High)',
+    id: 'gemini-4-hydrogen-high',
+    label: 'Gemini 4 Hydrogen (High)',
   });
   assert.deepEqual(models.at(-1), {
     id: 'gpt-oss-120b-medium',
@@ -30,7 +30,7 @@ test('parses the tab-separated id/label rows of CLI v1.1.14', () => {
 });
 
 test("drops the 'Fetching available models...' progress line", () => {
-  assert.ok(!parseModelList(AGY_1_1_14).some(m => m.label.includes('Fetching')));
+  assert.ok(!parseModelList(AGY_MODELS).some(m => m.label.includes('Fetching')));
 });
 
 test('falls back to label-only rows (CLI v1.0.x format)', () => {
@@ -47,9 +47,9 @@ test('returns nothing for empty or progress-only output', () => {
 });
 
 test('collapses rows duplicated across stdout and stderr (TTY runs)', () => {
-  const row = 'gemini-3.7-flash-low\tGemini 3.7 Flash (Low)';
+  const row = 'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)';
   assert.deepEqual(parseModelList(`${row}\n${row}`), [
-    { id: 'gemini-3.7-flash-low', label: 'Gemini 3.7 Flash (Low)' },
+    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
   ]);
 });
 
@@ -59,14 +59,15 @@ test('every label in MODELS is unique and non-empty', () => {
   assert.equal(new Set(labels).size, labels.length);
 });
 
-test('agy 1.4.9 models and defaults match the supplied CLI list', () => {
+test('known models and defaults include Hydrogen effort variants', () => {
   const expected = [
     'gemini-4-argon-low',
     'gemini-4-argon-medium',
     'gemini-4-argon-high',
-    'gemini-3.8-flash-low',
-    'gemini-3.8-flash-medium',
-    'gemini-3.8-flash-high',
+    'gemini-4-hydrogen-low',
+    'gemini-4-hydrogen-medium',
+    'gemini-4-hydrogen-high',
+    'gemini-4-hydrogen-xhigh',
     'claude-opus-5-5-low',
     'claude-opus-5-5-medium',
     'claude-opus-5-5-high',
@@ -76,6 +77,13 @@ test('agy 1.4.9 models and defaults match the supplied CLI list', () => {
     'gpt-oss-120b-medium',
   ];
   assert.deepEqual(Object.values(MODELS), expected);
-  assert.equal(DEFAULT_MODEL, 'gemini-3.8-flash-high');
+  assert.equal(DEFAULT_MODEL, 'gemini-4-hydrogen-medium');
   assert.equal(REVIEW_MODEL, 'gemini-4-argon-high');
+});
+
+test('retired and unknown model ids still parse', () => {
+  assert.deepEqual(parseModelList('gemini-3.8-flash-high\tGemini 3.8 Flash (High)\nunknown-id\tUnknown Model'), [
+    { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
+    { id: 'unknown-id', label: 'Unknown Model' },
+  ]);
 });
