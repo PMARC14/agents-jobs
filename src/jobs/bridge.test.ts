@@ -19,13 +19,18 @@ import type { UnifiedTool } from '../server/registry.js';
 
 const bridgePath = fileURLToPath(new URL('../bridge/agent-bridge.js', import.meta.url));
 
-function setup() {
+function setup(connectorId = 'codex') {
   const f = fixture();
   // The worker is an MCP client of the actual built bridge; no Codex process exists.
   writeFileSync(f.script, `
 let prompt = '';
 process.stdin.on('data', chunk => prompt += chunk);
 process.stdin.on('end', async () => {
+  if (process.argv[6]) {
+    console.log(JSON.stringify({type:'thread.started',thread_id:process.argv[6]}));
+    console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:prompt}}));
+    return;
+  }
   const { Client } = await import(${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/client/index.js'))});
   const { StdioClientTransport } = await import(${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/client/stdio.js'))});
   const client = new Client({name:'fake-worker',version:'1'});
@@ -39,17 +44,18 @@ process.stdin.on('end', async () => {
     if (tools.tools.length !== 2) throw new Error('bridge tools missing');
     await client.callTool({name:'report_progress',arguments:{note:opts.note || 'Milestone reached'}});
     const result = await client.callTool({name:'ask_orchestrator',arguments:{question:opts.question || 'Which option?',options:['A','B'],timeoutSec:opts.timeoutSec || 20}});
+    (await import('node:fs')).writeFileSync(process.argv[3] + '/post-question-' + process.argv[4], 'continued');
     if (opts.holdAfter) await new Promise(resolve => setTimeout(resolve, opts.holdAfter));
     console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:result.content[0].text}}));
   } catch(error) { console.error(error); process.exitCode=1; }
   finally { await client.close(); }
 });`);
-  const connector = fakeConnector(f.script);
+  const connector = fakeConnector(f.script, connectorId);
   connector.build = job => ({ exe: process.execPath,
-    args: [f.script, job.finalPath, f.home, job.id, bridgePath], stdin: job.prompt });
+    args: [f.script, job.finalPath, f.home, job.id, bridgePath, job.resumeSession ?? ''], stdin: job.prompt });
   const manager = new JobManager(connector, f.config);
   const registry: UnifiedTool[] = [];
-  registerJobTools(registry, 'codex', manager);
+  registerJobTools(registry, connectorId, manager);
   return { ...f, manager, registry, cleanup: async () => { await manager.dispose(); f.cleanup(); } };
 }
 
@@ -162,17 +168,82 @@ for (const via of ['answer', 'message'] as const) test(`exec bridge question use
   } finally { await s.cleanup(); }
 });
 
-test('bridge timeout returns best judgement and clears the mailbox and pending metadata', async () => {
-  const s = setup();
+for (const connectorId of ['codex', 'agy']) for (const via of ['answer', 'message']) test(connectorId + ' expired question pauses without continuation; late ' + via + ' resumes the native session', async () => {
+  const s = setup(connectorId);
+  const responder = new JobManager(s.manager.connector, s.config);
   try {
-    const { jobId } = await s.manager.start({ cwd: s.home, prompt: JSON.stringify({ timeoutSec: 0.7 }) });
-    await until(() => s.manager.store.get(jobId).state === 'completed');
-    assert.equal((await s.manager.result(jobId)).final, 'no answer within 0.7 s; continue with your best judgement');
-    assert.equal(existsSync(join(s.manager.store.dir(jobId), 'question.json')), false);
-    assert.equal(s.manager.store.get(jobId).awaitingInput, undefined);
-  } finally { await s.cleanup(); }
+    const question = 'Decision required? ' + 'x'.repeat(700);
+    const { jobId } = await s.manager.start({ cwd: s.home, prompt: JSON.stringify({ timeoutSec: 0.7, question }) });
+    await until(() => s.manager.store.get(jobId).state === 'paused', 'expired pause');
+    const paused = await s.manager.watch(jobId, 0, { untilNextEvent: {} });
+    assert.equal(paused.event, 'paused');
+    assert.equal(paused.reason, 'question_expired');
+    assert.equal(paused.awaitingInput!.question, question);
+    const qid = paused.awaitingInput!.qid;
+    assert.equal(paused.sessionId, 'fake-bridge-session');
+    assert.equal(existsSync(join(s.home, 'post-question-' + jobId)), false, 'expired call never returns to a live worker');
+    // Even a stale reset field must not make expiry eligible for automatic usage retries.
+    s.manager.store.write({ ...s.manager.store.get(jobId), resetAt: Date.now() - 1000 });
+    for (let scan = 0; scan < 3; scan++) await (s.manager as any).pump();
+    assert.equal(s.manager.store.get(jobId).state, 'paused');
+    assert.equal(s.manager.store.list().length, 1);
+    await assert.rejects(s.manager.respond(jobId, { qid: 'stale', answer: 'wrong' }), /pending question/);
+    let resumedJobId: string;
+    if (via === 'answer') {
+      const response = await responder.respond(jobId, { qid, answer: 'Choose B' });
+      assert.equal(response.responded, true);
+      resumedJobId = response.resumedJobId!;
+    } else {
+      const response = await s.manager.message(jobId, 'Choose B');
+      assert.equal(response.delivered, 'resumed');
+      resumedJobId = response.jobId;
+    }
+    assert.ok(resumedJobId);
+    assert.notEqual(resumedJobId, jobId);
+    const resumed = s.manager.store.get(resumedJobId);
+    assert.equal(resumed.resumeSession, paused.sessionId);
+    const prompt = (await s.manager.read(resumedJobId, 'prompt')).text;
+    assert.ok(prompt.includes(question));
+    assert.match(prompt, /Orchestrator answer:\nChoose B/);
+    const next = await (via === 'answer' ? responder : s.manager).watch(resumedJobId, 10, { untilNextEvent: {} });
+    assert.equal(next.event, 'stopped');
+    assert.equal(next.final, prompt);
+    assert.equal(s.manager.store.get(jobId).reason, 'superseded');
+    assert.equal(s.manager.store.get(jobId).supersededBy, resumedJobId);
+    assert.deepEqual(await responder.respond(jobId, { qid, answer: 'Choose B' }), { responded: false, expired: true });
+    assert.equal(s.manager.store.list().length, 2);
+  } finally { await responder.dispose(); await s.cleanup(); }
 });
 
+test('late usage release cannot undo a continuation created by another server', async () => {
+  const s = setup();
+  const responder = new JobManager(s.manager.connector, s.config);
+  let entered!: () => void;
+  let release!: () => void;
+  const probing = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let blocked = false;
+  s.manager.connector.refreshUsage = async () => {
+    if (!blocked && s.manager.store.list().some(job => job.state === 'paused' && job.reason === 'question_expired')) {
+      blocked = true;
+      entered();
+      await gate;
+    }
+  };
+  try {
+    const { jobId } = await s.manager.start({ cwd: s.home, prompt: JSON.stringify({ timeoutSec: 0.7 }) });
+    await probing;
+    const qid = s.manager.store.get(jobId).awaitingInput!.qid;
+    const response = await responder.respond(jobId, { qid, answer: 'Continue with B' });
+    assert.ok(response.resumedJobId);
+    release();
+    await until(() => s.manager.store.get(jobId).usage?.released === true, 'edge release finishes');
+    const original = s.manager.store.get(jobId);
+    assert.equal(original.reason, 'superseded');
+    assert.equal(original.supersededBy, response.resumedJobId);
+    assert.equal(original.state, 'killed');
+  } finally { release(); await responder.dispose(); await s.cleanup(); }
+});
 
 test('another manager answers a pending question with qid and rejects stale qid', async () => {
   const s = setup();
@@ -188,7 +259,7 @@ test('another manager answers a pending question with qid and rejects stale qid'
 });
 
 
-test('bridge timeout cannot change the completed question task; follow observes completion', async () => {
+test('bridge timeout cannot change the completed question task; follow observes pause', async () => {
   const s = setup();
   const w = await wire(s);
   try {
@@ -197,12 +268,13 @@ test('bridge timeout cannot change the completed question task; follow observes 
     } });
     const first = await w.rpc('tasks/result', { taskId });
     const qid = JSON.parse(first.content[0].text).awaitingInput.qid;
-    await until(() => s.manager.store.get(taskId).state === 'completed');
+    await until(() => s.manager.store.get(taskId).state === 'paused');
     assert.deepEqual(await w.rpc('tasks/result', { taskId }), first);
     const follow = await w.rpc('tools/call', { name: 'codex_agent_follow', arguments: { jobId: taskId } });
     const final = JSON.parse((await w.rpc('tasks/result', { taskId: follow.taskId })).content[0].text);
-    assert.equal(final.event, 'stopped');
-    assert.match(final.final, /no answer within 6 s/);
+    assert.equal(final.event, 'paused');
+    assert.equal(final.reason, 'question_expired');
+    assert.equal(final.awaitingInput.qid, qid);
     await assert.rejects(w.rpc('tasks/update', { taskId, inputResponses: { [qid]: { action: 'accept', content: { answer: 'late' } } } }), /method not found/i);
     assert.ok(w.notices.every(n => n.params?.status !== 'input_required'));
   } finally { await w.close(); await s.cleanup(); }

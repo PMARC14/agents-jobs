@@ -9,6 +9,8 @@
 - [Messages and input](#messages-and-input)
 - [Tasks and progress](#tasks-and-progress)
 - [Store and configuration](#store-and-configuration)
+- [Scheduling](#scheduling)
+- [Hand-offs](#hand-offs)
 - [Worktrees and bridge](#worktrees-and-bridge)
 - [Glossary](#glossary)
 
@@ -47,7 +49,7 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | `stallTimeoutMin`, `onStall` | Default 10 minutes and `report`; zero disables stall detection, `kill` stops stalled jobs. |
 | `worktree`, `label` | Optional isolated Git worktree based on HEAD; label is sanitized. |
 | `resumeSession` | Native session to resume in `cwd`. |
-| `priority` | `normal` or `optional`; optional work observes usage ceilings. |
+| `priority` | `normal` or `optional`; retained as metadata with no scheduling effect. |
 | `category` | Advisory scheduling label recorded with the job; see Scheduling. |
 | `handoff` | `{ summary, transcriptPath? }` from Claude Code; see Hand-offs. |
 | `handoffFrom` | Stopped job to continue; see Hand-offs. |
@@ -62,7 +64,9 @@ Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim
 
 Codex app-server accepts mid-turn steering. Exec rejects steering while running. Agy queues stream-json user turns. Messages return immediately while steering; messages that resume stopped jobs wait for the next event or return an MCP task. Mode, model, effort and timeout overrides apply only to resumed jobs.
 
-Pending questions and approvals require `<p>_agent_answer`. Supply exactly one of `answer` or `decision`; decisions are `accept`, `acceptForSession`, `decline`, `cancel`. Codex native user-input requests and MCP elicitations share the bridge question mailbox. Question claims prevent competing answers; stale IDs reject. When the worker's own `timeoutSec` has expired the question, or nothing is pending, `<p>_agent_answer` returns `{ responded: false, expired: true }` and still tracks the job to its next event (a task, or a blocking wait), or returns the `stopped` event if the job already stopped; only an unknown job errors. Workers should omit `timeoutSec` on `ask_orchestrator` unless a short deadline is essential.
+Pending questions and approvals require `<p>_agent_answer`. Supply exactly one of `answer` or `decision`; decisions are `accept`, `acceptForSession`, `decline`, `cancel`. Codex native user-input requests and MCP elicitations share the bridge question mailbox. Question claims prevent competing answers; stale IDs reject. Workers should omit `timeoutSec` on `ask_orchestrator` unless a short deadline is essential; omission retains the default wait.
+
+An unanswered worker question expires into `event: paused` with `reason: question_expired`. The result retains its question text and `qid` in `awaitingInput`, and the native session stays resumable. The bridge directs the worker to end its turn with work done and the open question, without guessing. The server enforces the stop: Codex app-server interrupts the turn; agy and Codex exec stop the process tree. Expired bridge tool calls remain outstanding while the server stops the worker. Expired questions never retry automatically. An answer with the expired `qid`, or a message to the paused job, starts a new job in the same session with the question and answer in its prompt and supersedes the paused job. The answer result's `resumedJobId` identifies that continuation for the next-event wait. An answer arriving before expiry follows the live mailbox flow. When no question is pending, `<p>_agent_answer` returns `{ responded: false, expired: true }` and keeps tracking the job to its next event; only an unknown job errors.
 
 Codex MCP elicitations expose the message as `awaitingInput.question` and enum values as `options`. A single-field form maps your answer to that field in `{ action: "accept", content }`. Use JSON values for boolean, numeric and array fields; use a JSON object for multiple fields. Mismatched field types and enum values decline the elicitation. URL requests expose the URL in the question and accept after your answer. A form with no fields accepts with `content: {}`. An answer of `decline` or `cancel` declines any elicitation, as does `no` for a URL or empty form; `<p>_agent_answer { decision: "decline" | "cancel" }` does the same while an elicitation is pending. A multi-field question lists each field name and type. Unanswered elicitations decline without content.
 
@@ -103,11 +107,11 @@ Usage probes share a machine cache and failure backoff; failed snapshots honour 
 
 ## Scheduling
 
-Advisory only: nothing blocks or delays a launch. Pools come from `pools` in `<home>/models.json` (model patterns and windows); observed usage comes from the shared connector caches (`codex`, `agy-<group>`). Pools without a cache, such as native Claude, read as unavailable.
+Quota snapshots are advisory: no usage percentage or priority blocks or delays a launch. Pools come from `pools` in `<home>/models.json` (model patterns and windows); observed usage comes from the shared connector caches (`codex`, `agy-<group>`). Pools without a cache read as unavailable. Actual CLI usage-limit errors follow the quota pause rules in Store and configuration.
 
-- At launch, under the machine lock, the job records `usage`: category, resolved model and effort, pools, start snapshot references and an estimated commitment per window (`unknown` when nothing is learned). Commitments of queued and running jobs add; settling releases them and records end snapshot references.
-- The launch response carries `advisory`, and `<p>_usage` carries `scheduling`: per pool window the observed used percentage, snapshot age, reset, active commitments, unknown-cost job count, the proposed job's estimate with confidence (`unknown`, `provisional` below three samples, then `moderate`) and sample range, and warnings. A window whose reset has passed reads `unknown — reset passed`, never 0%. Commitments are conservative and may double-count usage already observed.
-- Estimates live in `<home>/usage-estimates.json`, keyed by category, model and effort. Only isolated same-window deltas train them: no other job in the pool overlapped the run, the reset did not change, the delta is not negative, and both snapshots bracket the run. Overlap is checked from the earlier of the job's start and the start snapshot to the later of the job's end and the end snapshot. Overlapping runs are kept as aggregate observations without splitting cost between jobs. Snapshot probes are at least 60 seconds apart, so a job shorter than that gap gets the old snapshot as its end reference and is not learned. Stamping a usage record never fails a launch; a malformed pool or cache file yields an empty record.
+- At launch, the job records its category label, resolved model and effort, and pools. Settling releases it from the active count.
+- The launch response carries `advisory`, and `<p>_usage` carries `scheduling`: each pool window reports observed usage, snapshot age, reset information and the count of other active jobs (queued or running). The usage tool counts all active jobs. No cost estimates, learning samples or projections are stored or reported.
+- Missing snapshots, snapshots older than 30 minutes and passed resets produce warnings. A window whose reset has passed reads `unknown — reset passed`, never 0%. Malformed pool or cache files never fail a launch.
 
 ## Hand-offs
 
