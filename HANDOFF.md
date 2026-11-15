@@ -99,7 +99,7 @@ Terminal, non-reserved jobs older than `retention.terminalDays` (config.json; `A
 
 ## Test
 
-`npm run lint`, then `npm test` twice. Tests are fake workers; `AGENT_JOBS_HOME` and temp directories are per run. Live checks use a headless `claude -p` session (no MCP tasks, so the blocking path) plus one interactive session for the task path. The prompts are in `<home>\Documents\Research\mcp-agent-servers\merge-2026-11-08\live-*.md`.
+`npm run lint`, then `npm test` twice. Tests are fake workers; `AGENT_JOBS_HOME` and temp directories are per run. Run `npm run smoke` after every Codex, agy or Claude Code update and after any connector change. Live checks use a headless `claude -p` session (no MCP tasks, so the blocking path) plus one interactive session for the task path. The prompts are in `<home>\Documents\Research\mcp-agent-servers\merge-2026-11-08\live-*.md`.
 
 ## Known limits
 
