@@ -28,12 +28,13 @@ Review fixes are in [draft PR #4](https://github.com/PMARC14/agents-jobs/pull/4)
 - Unchanged `92f7a3b`: all 496 tests passed in one solo run.
 - Unchanged code under two simultaneous suites: 491/496 and 493/496 passed. Actual `killFailed: true` outcomes and expired-worker continuation were reproduced; see the review record.
 - Updated branch: `npm run lint` passed; 18 focused regression tests passed.
-- Full `npm test` passed once: 503/503. The second sequential run is in progress. Logs and exit codes are in `.test-tmp/handoff-validation-ready.*` and `.test-tmp/handoff-validation-second.*`. Earlier interrupted or failed runs are not passes.
+- Full `npm test`: 503/503 passed once. The repeat passed 501/503 with two MCP timeouts during Modern Standby (09:52–12:22 local, 2026-11-15); it is not a pass. All three targeted MCP cases passed immediately afterward. Logs/exit codes: `.test-tmp/handoff-validation-ready.*` and `.test-tmp/handoff-validation-second.*`.
+- GitHub CI for the functional draft passed all seven OS/Node jobs and package validation. Later handoff-only commits do not change runtime code.
 - Astra completed the original server and companion-repository reviews and one server-fix review. A subsequent review request hit its usage limit. Final changes have not had a completed independent review.
 
 ## Remaining checks
 
-1. Finish the second sequential full suite. Rerun lint and both full suites if code changes.
+1. Run an uninterrupted repeat full suite with the machine awake, preferably on AC; use the companion `hold` skill for long validation. The Modern Standby run does not satisfy the repeat gate. Rerun lint and both full suites if code changes.
 2. Repeat the paired-suite load experiment against the final build, without rebuilding between concurrent runs. Confirm cleanup and expiry behavior; distinguish test readiness failures from product failures.
 3. Run `npm run smoke -- --full`. It spends real Codex/agy quota. The last known installed build passed agy 6/6 and Codex 7/7 with `--full` on 2026-11-14; that does not validate this branch.
 4. Finish independent review, move the draft PR to ready, and merge only passing changes. Coordinate installation/rebuild with other chats, then restart Claude Code.
