@@ -1,6 +1,6 @@
 # Handoff review and load investigation
 
-The server review covers `git diff e8c2d8c..92f7a3b -- src`. Confirmed findings have fixes and regressions in `wip/handoff-review-2026-11-14`; integration validation remains incomplete.
+The server review covers `git diff e8c2d8c..92f7a3b -- src`. Confirmed findings and regressions are merged through [PR #4](https://github.com/PMARC14/agents-jobs/pull/4); post-merge verification remains incomplete.
 
 ## Confirmed findings
 
@@ -36,6 +36,6 @@ Astra independently reviewed the original server changes, the companion reposito
 
 ## Cleanup budget decision
 
-The branch increases Windows cleanup from 10 to 30 seconds, retaining up to 3 seconds for native interruption. It keeps process identities and reserved slots until cleanup is confirmed. This is a provisional product change supported by the reproduced `killFailed` outcomes; it has not yet passed the final load experiment.
+The merged code increases Windows cleanup from 10 to 30 seconds, retaining up to 3 seconds for native interruption. It keeps process identities and reserved slots until cleanup is confirmed. This is a provisional product change supported by the reproduced `killFailed` outcomes; it has not yet passed the final load experiment.
 
 Keep normal test runs sequential. The paired-suite run is a deliberate stress experiment, not the default acceptance command. Tests now separate worker startup, observing a pause, advancing its persisted reset, and confirming cleanup.
