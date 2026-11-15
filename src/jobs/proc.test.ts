@@ -42,7 +42,7 @@ test(
       });
       assert.throws(
         () =>
-          safeSpawn('agent-jobs-impossible-command', [], {
+          safeSpawn('agents-jobs-impossible-command', [], {
             stdio: 'ignore',
             env: { PATH: f.home },
           }),
@@ -396,8 +396,8 @@ test('closing stdin lets the final turn run longer than close grace', { timeout:
 for (const trigger of ['done', 'exit'] as const) test(`${trigger} grace kills a grandchild holding the pipes`, { timeout: 30000 }, async () => {
   const f = fixture();
   const saved = closeGrace.ms;
-  const noJob = process.env.AGENT_JOBS_NO_JOBOBJECT;
-  process.env.AGENT_JOBS_NO_JOBOBJECT = '1';
+  const noJob = process.env.AGENTS_JOBS_NO_JOBOBJECT;
+  process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
   closeGrace.ms = 1500;
   const exitGate = join(f.home, 'exit');
   let spawned = false;
@@ -427,7 +427,7 @@ for (const trigger of ['done', 'exit'] as const) test(`${trigger} grace kills a 
   } finally {
     if (proc) await proc.stop();
     if (grandchild && await isAlive(grandchild)) process.kill(grandchild.pid, 'SIGKILL');
-    if (noJob === undefined) delete process.env.AGENT_JOBS_NO_JOBOBJECT; else process.env.AGENT_JOBS_NO_JOBOBJECT = noJob;
+    if (noJob === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT; else process.env.AGENTS_JOBS_NO_JOBOBJECT = noJob;
     closeGrace.ms = saved; f.cleanup();
   }
 });

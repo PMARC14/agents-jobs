@@ -198,7 +198,7 @@ export class AgyConnector implements Connector {
       env: {
         ...process.env,
         AGENT_JOB_ID: job.id,
-        AGENT_JOBS_HOME: dirname(dirname(dirname(job.finalPath))),
+        AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))),
       },
     };
   }

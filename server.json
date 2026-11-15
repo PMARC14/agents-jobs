@@ -10,14 +10,14 @@
   "packages": [
     {
       "registryType": "npm",
-      "identifier": "agent-jobs",
+      "identifier": "agents-jobs",
       "version": "2.6.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
-          "name": "AGENT_JOBS_HOME",
+          "name": "AGENTS_JOBS_HOME",
           "description": "Override the shared job store",
           "isRequired": false,
           "isSecret": false

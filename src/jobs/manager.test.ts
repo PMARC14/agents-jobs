@@ -506,7 +506,7 @@ test('collect refuses to remove a worktree that a requeued replacement still use
     mkdirSync(root);
     const git = (...args: string[]) => runCommand('git', args, root);
     await git('init');
-    await git('config', 'user.email', 'agent-jobs-test@example.invalid');
+    await git('config', 'user.email', 'agents-jobs-test@example.invalid');
     await git('config', 'user.name', 'Agent jobs tests');
     await git('config', 'commit.gpgsign', 'false');
     writeFileSync(join(root, 'tracked.txt'), 'base\n');

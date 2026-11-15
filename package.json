@@ -1,11 +1,11 @@
 {
-  "name": "agent-jobs",
+  "name": "agents-jobs",
   "version": "2.6.0",
   "description": "MCP background agents for Codex and agy",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "agent-jobs": "dist/index.js"
+    "agents-jobs": "dist/index.js"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -60,7 +60,7 @@
     "LICENSE",
     "scripts/install-agy-bridge.sh",
     "scripts/install-agy-hooks.sh",
-    "docs/agent-jobs.md",
+    "docs/agents-jobs.md",
     "HANDOFF.md"
   ],
   "dependencies": {

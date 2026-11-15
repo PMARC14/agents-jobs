@@ -51,7 +51,7 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
       args: [fileURLToPath(new URL('../index.js', import.meta.url))],
       env: {
         ...(process.env as Record<string, string>),
-        AGENT_JOBS_HOME: f.home,
+        AGENTS_JOBS_HOME: f.home,
         CODEX_CLI_PATH: join(f.home, 'missing-codex'),
         PATH: f.home,
       },

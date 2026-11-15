@@ -69,7 +69,7 @@ class JobWrap {
     if (!CreateProcess(args[0], command, IntPtr.Zero, IntPtr.Zero, true, 0x08000004, IntPtr.Zero, null, ref si, out pi)) { CloseHandle(job); return 127; }
     if (!AssignProcessToJobObject(job, pi.process)) {
       // Preserve job execution on systems that forbid nested jobs, without claiming containment.
-      Console.Error.WriteLine("agent-jobs: Job Object assignment failed; using process-tree cleanup");
+      Console.Error.WriteLine("agents-jobs: Job Object assignment failed; using process-tree cleanup");
     }
     if (ResumeThread(pi.thread) == 0xffffffff) { TerminateProcess(pi.process, 127); CloseHandle(pi.thread); CloseHandle(pi.process); CloseHandle(job); return 127; }
     CloseHandle(pi.thread); WaitForSingleObject(pi.process, 0xffffffff);
@@ -84,11 +84,11 @@ let warned = false;
 
 /** The optional arguments make compiler failure testable without changing the machine. */
 export function jobWrapper(options: { compiler?: string; cacheDir?: string; warn?: (message: string) => void } = {}): string | undefined {
-  if (process.platform !== 'win32' || process.env.AGENT_JOBS_NO_JOBOBJECT === '1') return undefined;
+  if (process.platform !== 'win32' || process.env.AGENTS_JOBS_NO_JOBOBJECT === '1') return undefined;
   const custom = options.compiler !== undefined || options.cacheDir !== undefined;
   if (!custom && cached !== undefined && (cached === null || existsSync(cached))) return cached ?? undefined;
   const hash = createHash('sha256').update(JOB_WRAPPER_SOURCE).digest('hex').slice(0, 8);
-  const dir = options.cacheDir ?? join(process.env.AGENT_JOBS_HOME || join(homedir(), '.agent-jobs'), 'bin');
+  const dir = options.cacheDir ?? join(process.env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'), 'bin');
   const target = join(dir, `jobwrap-${hash}.exe`);
   let result: string | undefined;
   let source: string | undefined;
@@ -108,7 +108,7 @@ export function jobWrapper(options: { compiler?: string; cacheDir?: string; warn
     }
     result = target;
   } catch (error) {
-    if (!warned || options.warn) (options.warn ?? console.warn)(`agent-jobs: Job Object launcher unavailable; using process-tree cleanup: ${String(error)}`);
+    if (!warned || options.warn) (options.warn ?? console.warn)(`agents-jobs: Job Object launcher unavailable; using process-tree cleanup: ${String(error)}`);
     warned = true;
   } finally {
     try { if (source) rmSync(source, { force: true }); } catch { /* Best effort. */ }

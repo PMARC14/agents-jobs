@@ -12,20 +12,20 @@ import { readConfig } from './config.js';
 test('config defaults, file settings and environment overrides are isolated', () => {
   const f = fixture();
   try {
-    const defaults = readConfig({ AGENT_JOBS_HOME: f.home });
+    const defaults = readConfig({ AGENTS_JOBS_HOME: f.home });
     assert.equal(defaults.maxJobs, 8);
     assert.equal(defaults.wakeHold, true);
     writeFileSync(
       join(f.home, 'config.json'),
       JSON.stringify({ maxJobs: 3, wakeHold: false, connectors: { agy: { enabled: false } } })
     );
-    assert.equal(readConfig({ AGENT_JOBS_HOME: f.home }).maxJobs, 3);
-    const overridden = readConfig({ AGENT_JOBS_HOME: f.home, AGENT_JOBS_MAX: '2' });
+    assert.equal(readConfig({ AGENTS_JOBS_HOME: f.home }).maxJobs, 3);
+    const overridden = readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX: '2' });
     assert.equal(overridden.maxJobs, 2);
     assert.equal(overridden.wakeHold, false);
     assert.equal(overridden.connectors.agy.enabled, false);
     assert.deepEqual(defaults.connectors, {});
-    assert.throws(() => readConfig({ AGENT_JOBS_HOME: f.home, AGENT_JOBS_MAX: '0' }));
+    assert.throws(() => readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX: '0' }));
   } finally {
     f.cleanup();
   }

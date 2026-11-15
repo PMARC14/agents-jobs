@@ -16,7 +16,7 @@ export function codexBridge(
   const overrides: Record<string, unknown> = {
     [`${base}.command`]: process.execPath,
     [`${base}.args`]: [path],
-    [`${base}.env.AGENT_JOBS_HOME`]: dirname(dirname(dirname(job.finalPath))),
+    [`${base}.env.AGENTS_JOBS_HOME`]: dirname(dirname(dirname(job.finalPath))),
     [`${base}.env.AGENT_JOB_ID`]: job.id,
     [`${base}.enabled`]: true,
     [`${base}.enabled_tools`]: ['ask_orchestrator', 'report_progress'],
@@ -30,7 +30,7 @@ export function codexBridge(
       agent_bridge: {
         command: process.execPath,
         args: [path],
-        env: { AGENT_JOBS_HOME: dirname(dirname(dirname(job.finalPath))), AGENT_JOB_ID: job.id },
+        env: { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))), AGENT_JOB_ID: job.id },
         enabled: true,
         enabled_tools: ['ask_orchestrator', 'report_progress'],
         tool_timeout_sec: 86500,

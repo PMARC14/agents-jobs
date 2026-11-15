@@ -211,7 +211,7 @@ export function createBridge(home?: string, jobId?: string) {
 }
 
 async function main() {
-  const { AGENT_JOBS_HOME: home, AGENT_JOB_ID: id } = process.env;
+  const { AGENTS_JOBS_HOME: home, AGENT_JOB_ID: id } = process.env;
   const server = createBridge(home, id);
   process.stdin.once("end", () => void server.close());
   process.stdin.once("close", () => void server.close());

@@ -23,8 +23,8 @@ export const lockTestHooks: {
 
 /**
  * Returns the OS-managed mutex address for a given key or lock path.
- * - Windows: named pipe `\\.\pipe\agent-jobs-<sha8>`
- * - Linux: abstract namespace Unix domain socket `\0agent-jobs-<sha8>`
+ * - Windows: named pipe `\\.\pipe\agents-jobs-<sha8>`
+ * - Linux: abstract namespace Unix domain socket `\0agents-jobs-<sha8>`
  * - macOS: socket file under the jobs home
  */
 export function mutexAddress(key: string, home?: string): string {
@@ -46,13 +46,13 @@ export function mutexAddress(key: string, home?: string): string {
   if (process.platform === 'win32') canonical = canonical.replace(/\\/g, '/').toLowerCase();
   const sha8 = createHash('sha256').update(canonical).digest('hex').slice(0, 8);
   if (process.platform === 'win32') {
-    return `\\\\.\\pipe\\agent-jobs-${sha8}`;
+    return `\\\\.\\pipe\\agents-jobs-${sha8}`;
   }
   if (process.platform === 'linux') {
-    return `\0agent-jobs-${sha8}`;
+    return `\0agents-jobs-${sha8}`;
   }
-  const baseDir = home ?? (key.includes('/') || key.includes('\\') ? dirname(key) : join(homedir(), '.agent-jobs'));
-  return join(baseDir, `.agent-jobs-${sha8}.sock`);
+  const baseDir = home ?? (key.includes('/') || key.includes('\\') ? dirname(key) : join(homedir(), '.agents-jobs'));
+  return join(baseDir, `.agents-jobs-${sha8}.sock`);
 }
 
 async function checkSocketLiveness(sockPath: string): Promise<boolean> {
@@ -207,7 +207,7 @@ export async function acquireMutex(
     if (handle) return handle;
 
     if (Date.now() >= deadline) {
-      throw new Error('Timed out waiting for the agent-jobs lock');
+      throw new Error('Timed out waiting for the agents-jobs lock');
     }
 
     await sleep(Math.min(delay, 50));
@@ -378,7 +378,7 @@ export async function withLock<T>(
     while (!(acquired = tryAcquire(path, content))) {
       const stale = await staleContent(path);
       if (stale !== undefined) reclaimStale(path, stale);
-      if (Date.now() >= deadline) throw new Error('Timed out waiting for the agent-jobs lock');
+      if (Date.now() >= deadline) throw new Error('Timed out waiting for the agents-jobs lock');
       await sleep(delay);
       delay = Math.min(delay * 2, 50);
     }

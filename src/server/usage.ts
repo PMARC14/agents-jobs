@@ -13,7 +13,7 @@ export function createUsageTool(entry: ConnectorEntry): UnifiedTool {
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     execute: async args => {
       if (readConfig().connectors[entry.id]?.enabled === false)
-        throw new Error(`${entry.id} is disabled in agent-jobs config`);
+        throw new Error(`${entry.id} is disabled in agents-jobs config`);
       const usage: any = await entry.usage(usageSchema.parse(args));
       let scheduling: unknown;
       try {

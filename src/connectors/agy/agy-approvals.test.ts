@@ -20,8 +20,8 @@ import { registerMcpTasks } from '../../server/mcp-tasks.js';
 import { registerJobTools, type JobTool } from '../../jobs/tools.js';
 import { answerApproval, hookAcknowledged, readApproval, sampleApproval } from '../../jobs/approvals.js';
 
-// The registered hook command points at a stable shim; tests keep it under the test home, never ~/.agent-jobs.
-process.env.AGY_HOOKS_SHIM_PATH = join(process.env.AGENT_JOBS_TEST_HOME ?? tmpdir(), 'shim', 'agy-pretool.mjs');
+// The registered hook command points at a stable shim; tests keep it under the test home, never ~/.agents-jobs.
+process.env.AGY_HOOKS_SHIM_PATH = join(process.env.AGENTS_JOBS_TEST_HOME ?? tmpdir(), 'shim', 'agy-pretool.mjs');
 const entry = fileURLToPath(new URL('../../index.js', import.meta.url));
 const hookInput = readFileSync(
   resolve('src/connectors/agy/fixtures/pretool-run-command.json'),
@@ -29,7 +29,7 @@ const hookInput = readFileSync(
 );
 const installer = resolve('scripts/install-agy-hooks.sh').replace(/\\/g, '/');
 const bash =
-  process.env.AGENT_JOBS_BASH ??
+  process.env.AGENTS_JOBS_BASH ??
   process.env.CLAUDE_CODE_GIT_BASH_PATH ??
   (process.platform === 'win32'
     ? join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git/bin/bash.exe')
@@ -41,7 +41,7 @@ function setup() {
   writeFileSync(
     hooksConfigPath,
     JSON.stringify({
-      'agent-jobs-approvals': {
+      'agents-jobs-approvals': {
         enabled: true,
         PreToolUse: [
           {
@@ -113,7 +113,7 @@ test('hook installer preserves named hooks, backs up, is idempotent and uninstal
       env: {
         ...process.env,
         AGY_HOOKS_CONFIG_PATH: config,
-        AGENT_JOBS_AGY_HOOK_TIMEOUT_SEC: '86400',
+        AGENTS_JOBS_AGY_HOOK_TIMEOUT_SEC: '86400',
       },
     });
   try {
@@ -123,12 +123,12 @@ test('hook installer preserves named hooks, backs up, is idempotent and uninstal
     const installed = readFileSync(config, 'utf8');
     assert.deepEqual(JSON.parse(installed).other, JSON.parse(original).other);
     assert.equal(
-      JSON.parse(installed)['agent-jobs-approvals'].PreToolUse[0].hooks[0].command,
+      JSON.parse(installed)['agents-jobs-approvals'].PreToolUse[0].hooks[0].command,
       agyHookCommand(config)
     );
     const noJobEnv = { ...process.env };
     delete noJobEnv.AGENT_JOB_ID;
-    delete noJobEnv.AGENT_JOBS_HOME;
+    delete noJobEnv.AGENTS_JOBS_HOME;
     const invoked = spawn.sync(agyHookCommand(config), [], {
       cwd: dirname(config),
       shell: true,
@@ -156,15 +156,41 @@ test('hook installer preserves named hooks, backs up, is idempotent and uninstal
   }
 });
 
+test('hook installer removes legacy hook entry on install and uninstall', () => {
+  const f = fixture();
+  const config = join(f.home, 'hooks-legacy.json');
+  const legacyKey = ['agent', 'jobs', 'approvals'].join('-');
+  const run = (...args: string[]) =>
+    spawn.sync(bash, [installer, ...args], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, AGY_HOOKS_CONFIG_PATH: config, AGENTS_JOBS_AGY_HOOK_TIMEOUT_SEC: '86400' },
+    });
+  try {
+    writeFileSync(config, JSON.stringify({ other: { enabled: false }, [legacyKey]: { enabled: true, PreToolUse: [] } }));
+    assert.equal(run().status, 0);
+    const installed = JSON.parse(readFileSync(config, 'utf8'));
+    assert.equal(Object.hasOwn(installed, legacyKey), false);
+    assert.equal(Object.hasOwn(installed, 'agents-jobs-approvals'), true);
+    assert.deepEqual(installed.other, { enabled: false });
+    // Even if only the legacy entry exists, --uninstall removes it.
+    writeFileSync(config, JSON.stringify({ other: { enabled: false }, [legacyKey]: { enabled: true, PreToolUse: [] } }));
+    assert.equal(run('--uninstall').status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), { other: { enabled: false } });
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('on-request requires an enabled, current hook with enough timeout; never requires no registration', async () => {
   const f = setup();
   try {
     const launch = { prompt: 'fake', cwd: f.home, approvals: 'on-request' as const };
     for (const config of [
       {},
-      { 'agent-jobs-approvals': { enabled: false, PreToolUse: [] } },
+      { 'agents-jobs-approvals': { enabled: false, PreToolUse: [] } },
       {
-        'agent-jobs-approvals': {
+        'agents-jobs-approvals': {
           PreToolUse: [{ matcher: '*', hooks: [{ command: agyHookCommand(), timeout: 30 }] }],
         },
       },
@@ -189,12 +215,12 @@ test('hook returns an immediate no-op without either job environment variable an
     for (const identity of [
       {},
       { AGENT_JOB_ID: 'test-job' },
-      { AGENT_JOBS_HOME: f.home },
-      { AGENT_JOB_ID: 'test-job', AGENT_JOBS_HOME: f.home },
+      { AGENTS_JOBS_HOME: f.home },
+      { AGENT_JOB_ID: 'test-job', AGENTS_JOBS_HOME: f.home },
     ]) {
       const env = { ...process.env };
       delete env.AGENT_JOB_ID;
-      delete env.AGENT_JOBS_HOME;
+      delete env.AGENTS_JOBS_HOME;
       const result = spawn.sync(process.execPath, [entry, 'hook', 'agy-pretool'], {
         env: { ...env, ...identity },
         input: hookInput,
@@ -221,7 +247,7 @@ test('real hook allows in-mode calls without creating approval state and denies 
   store.create(job, 'fake');
   const run = (input: string) =>
     spawn.sync(process.execPath, [entry, 'hook', 'agy-pretool'], {
-      env: { ...process.env, AGENT_JOB_ID: job.id, AGENT_JOBS_HOME: f.home },
+      env: { ...process.env, AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home },
       input,
       encoding: 'utf8',
       windowsHide: true,
@@ -393,7 +419,7 @@ test('concurrent real hooks serialize approvals and consume only their own decis
   const children: ReturnType<typeof spawn>[] = [];
   const start = () => {
     const child = spawn(process.execPath, [entry, 'hook', 'agy-pretool'], {
-      env: { ...process.env, AGENT_JOB_ID: job.id, AGENT_JOBS_HOME: f.home },
+      env: { ...process.env, AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home },
       windowsHide: true,
     });
     children.push(child);
@@ -605,8 +631,8 @@ test('hook no-op paths drain a large stdin payload instead of exiting early', as
   store.create(meta(f.home, { connector: 'agy', approvals: 'never', state: 'running' }), 'fake');
   try {
     const big = Buffer.alloc(8 * 1024 * 1024, 'a');
-    const env = { AGENT_JOB_ID: 'test-job', AGENT_JOBS_HOME: f.home };
-    const noEnv = runHook({ AGENT_JOB_ID: '', AGENT_JOBS_HOME: '' }, big);
+    const env = { AGENT_JOB_ID: 'test-job', AGENTS_JOBS_HOME: f.home };
+    const noEnv = runHook({ AGENT_JOB_ID: '', AGENTS_JOBS_HOME: '' }, big);
     const never = runHook(env, big);
     for (const run of [await noEnv.done, await never.done]) {
       assert.equal(run.code, 0);
@@ -626,7 +652,7 @@ test('hook retries an unreadable meta.json, and denies only a job already confir
   const metaPath = join(store.dir(job.id), 'meta.json');
   const marker = join(store.dir(job.id), 'hook-seen');
   const good = readFileSync(metaPath, 'utf8');
-  const env = { AGENT_JOB_ID: job.id, AGENT_JOBS_HOME: f.home };
+  const env = { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home };
   const input = JSON.stringify({ toolCall: { name: 'view_file', args: { AbsolutePath: join(f.home, 'x') } } });
   try {
     // Transient: a partial write that is repaired within the retry window.
@@ -651,7 +677,7 @@ test('approval deadline starts after the lock is held, and a job that stops deni
   const store = new JobStore(f.home);
   const job = meta(f.home, { connector: 'agy', approvals: 'on-request', state: 'running', approvalTimeoutMin: 0.05 });
   store.create(job, 'fake');
-  const env = { AGENT_JOB_ID: job.id, AGENT_JOBS_HOME: f.home };
+  const env = { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home };
   const dir = store.dir(job.id);
   const children: ReturnType<typeof spawn>[] = [];
   try {
