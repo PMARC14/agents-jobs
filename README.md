@@ -4,7 +4,7 @@ One MCP server, named `agents`, runs persistent Codex and agy background agents.
 
 ## Install
 
-Use Node.js 18 or later. Install and authenticate the CLIs you use, then build:
+Use the Node.js version pinned in [`.nvmrc`](.nvmrc). Install and authenticate the CLIs you use, then build:
 
 ```sh
 npm install
@@ -39,3 +39,7 @@ See [the behavior reference](docs/agents-jobs.md) and [developer handoff](HANDOF
 ## Attribution
 
 Derived from [Taras Trishchuk's codex-mcp-tool](https://github.com/x51xxx/codex-mcp-tool) and [Taras Trishchuk's Antigravity MCP server](https://github.com/x51xxx/antigravity-mcp-server), through [the agy fork](https://github.com/PMARC14/antigravity-mcp-server) at `2455a7e`. MIT; upstream copyright notices remain in `LICENSE`.
+
+## CI
+
+Pull requests that change code or tooling run TypeScript, build and package checks on Linux. Full tests run on Linux, macOS and Windows weekly (Monday 04:17 UTC) and through **Actions → CI → Run workflow**. Pushes and documentation-only pull requests do not run CI. Failed tests block full CI and releases.
