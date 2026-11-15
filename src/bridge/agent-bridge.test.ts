@@ -101,3 +101,21 @@ test('live native and bridge questions exclude each other and expired claims can
     assert.equal(existsSync(join(dir, 'question.lock')), false);
   } finally { handler.dispose?.(); await p.close(); f.cleanup(); }
 });
+
+
+test('a managed expired call cannot return when metadata settles before its worker is killed', async () => {
+  const f = fixture();
+  const dir = join(f.home, 'jobs', 'managed-expiry');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'meta.json'), JSON.stringify({ state: 'running' }));
+  const p = await peer(f.home, 'managed-expiry');
+  let returned = false;
+  const ask = p.client.callTool({ name: 'ask_orchestrator', arguments: { question: 'Choose?', timeoutSec: 0.1 } });
+  void ask.then(() => { returned = true; }, () => {});
+  try {
+    await until(() => existsSync(join(dir, 'question-expired.json')));
+    writeFileSync(join(dir, 'meta.json'), JSON.stringify({ state: 'paused' }));
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(returned, false, 'settled metadata is not proof that the worker is dead');
+  } finally { await p.close(); await ask.catch(() => {}); f.cleanup(); }
+});

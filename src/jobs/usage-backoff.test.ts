@@ -35,26 +35,27 @@ test('automatic usage refresh never re-probes or clears a signed-out snapshot', 
   try {
     let now = 1000000;
     let calls = 0;
+    // This case tests the normal interval; host battery state has its own coverage.
     const run = async () => {
       calls++;
       return 'AGY_ERROR: {"status":"UNAUTHENTICATED","short_error":"not signed in"}';
     };
-    await getAgyUsage({ run, now, usageCache: { home: dir } });
+    await getAgyUsage({ run, now, usageCache: { home: dir, onBattery: false } });
     assert.equal(calls, 1);
     const snapshot = join(dir, 'cache', 'agy-usage.json');
     const before = readFileSync(snapshot, 'utf8');
     // Past the 60 s negative expiry, an automatic call still waits for the normal backoff.
     now += 61000;
-    const result = await getAgyUsage({ run, now, automatic: true, usageCache: { home: dir } });
+    const result = await getAgyUsage({ run, now, automatic: true, usageCache: { home: dir, onBattery: false } });
     assert.equal(result?.ok, false);
     assert.equal(calls, 1, 'no probe');
     assert.equal(existsSync(snapshot), true, 'snapshot kept');
     assert.equal(readFileSync(snapshot, 'utf8'), before);
-    await fetchAgyQuota({ run, now, automatic: true, usageCache: { home: dir } });
+    await fetchAgyQuota({ run, now, automatic: true, usageCache: { home: dir, onBattery: false } });
     assert.equal(calls, 1, 'fetchAgyQuota honours automatic');
     // The normal backoff still applies once it has elapsed.
     now += 20 * 60000;
-    await getAgyUsage({ run, now, automatic: true, usageCache: { home: dir } });
+    await getAgyUsage({ run, now, automatic: true, usageCache: { home: dir, onBattery: false } });
     assert.equal(calls, 2);
   } finally {
     rmSync(dir, { recursive: true, force: true });

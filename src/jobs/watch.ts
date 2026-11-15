@@ -31,6 +31,8 @@ export interface WatchOptions {
   onProgress?: (message: string) => void;
   /** Internal task reconciliation: this watch reserved an event and is assembling its result. */
   onEvent?: () => void;
+  /** Internal task reconciliation: expose a sampler after observation is initialized. */
+  onReady?: (sample: () => void) => void;
   signal?: AbortSignal;
   showReasoning?: boolean;
   /** Injectable for tests; production heartbeats never exceed 20 seconds. */
@@ -176,6 +178,7 @@ export async function watchJob(
         Math.min(20000, Math.max(1, options.heartbeatMs ?? 20000))
       );
       if (!options.unlimited) deadline = setTimeout(() => sample(true), maxWaitSec * 1000);
+      options.onReady?.(() => sample());
       sample(!options.unlimited && maxWaitSec === 0);
     });
   } finally {

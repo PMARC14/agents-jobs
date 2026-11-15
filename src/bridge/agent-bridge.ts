@@ -171,15 +171,16 @@ export function createBridge(home?: string, jobId?: string) {
       // Keep the tool call outstanding while the owning manager interrupts/kills the worker.
       // Returning to a live worker would permit another tool call before the next sampler tick.
       if (text === QUESTION_EXPIRED_INSTRUCTION) {
-        while (!extra.signal.aborted) {
-          try {
-            const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'));
-            if (meta.state !== 'running') break;
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') break;
-          }
-          await new Promise(resolve => setTimeout(resolve, 100));
-        }
+        let managed = true;
+        try { statSync(join(dir, 'meta.json')); }
+        catch (error) { managed = (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+        // Metadata can settle before tree termination is confirmed. Never release an expired
+        // call back to a managed worker, even during cancellation; its owner kills this process.
+        if (managed) await new Promise<never>((_, reject) => {
+          const abort = () => reject(new McpError(ErrorCode.InvalidRequest, 'Expired question cancelled'));
+          extra.signal.addEventListener('abort', abort, { once: true });
+          if (extra.signal.aborted) abort();
+        });
       }
       return { content: [{ type: "text", text }] };
     } finally {

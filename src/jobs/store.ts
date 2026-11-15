@@ -83,7 +83,7 @@ export interface ExitSentinel {
 }
 
 export function failureReason(job: JobMeta): FailureReason | undefined {
-  if (job.state === 'queued' || job.state === 'running') return undefined;
+  if (job.state === 'queued' || job.state === 'running' || (job.state === 'paused' && job.reason === 'question_expired')) return undefined;
   if (job.verify && !job.verify.passed && job.state === 'completed') return 'verify_failed';
   if (job.state === 'completed') return undefined;
   const reasons: Record<string, FailureReason> = { usage_limit: 'quota_exhausted', timeout: 'timeout', cancelled: 'cancelled', stalled: 'stalled', 'kill-failed': 'kill_failed', owner_gone: 'lost', superseded: 'superseded', approval_hook_inactive: 'approval_hook_inactive' };
