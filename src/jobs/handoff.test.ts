@@ -112,7 +112,7 @@ for (const [from, to] of [['codex', 'agy'], ['agy', 'codex']] as const) {
       // Back to Claude through the tool, compact.
       const tools: JobTool[] = [];
       registerJobTools(tools, to, manager);
-      const resultTool = tools.find(tool => tool.name === `${to}_agent_result`)!;
+      const resultTool = tools.find(tool => tool.name === 'agent_result')!;
       const back = JSON.parse(await resultTool.execute({ jobId: job.jobId, handoff: true, includeReasoning: false, waitSec: 0 }));
       assert.equal(back.state, 'completed');
       assert.ok(back.handoff.length <= 2048);

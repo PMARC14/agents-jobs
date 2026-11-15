@@ -239,7 +239,7 @@ test('app-server steers mid-turn and queues a new turn when completion races the
       await f.ready(jobId);
       const tools: JobTool[] = [];
       registerJobTools(tools, 'codex', f.manager);
-      const message = tools.find(t => t.name === 'codex_agent_message')!;
+      const message = tools.find(t => t.name === 'agent_message')!;
       assert.deepEqual(
         JSON.parse(
           await message.execute({
@@ -259,7 +259,7 @@ test('app-server steers mid-turn and queues a new turn when completion races the
       assert.notEqual(saved.effort, 'ultra');
       assert.equal(saved.timeoutMin, 120);
       assert.equal((await f.manager.watch(jobId, 20)).state, 'completed');
-      assert.equal(((await f.manager.status(jobId)) as any).steers, 1);
+      assert.equal(((await f.manager.status(jobId, true)) as any).steers, 1);
       const log = JSON.parse(readFileSync(join(f.manager.store.dir(jobId), 'steer.log'), 'utf8'));
       assert.equal(log.message, 'new instruction');
       assert.ok(Number.isFinite(Date.parse(log.timestamp)));
@@ -281,7 +281,7 @@ test('exec rejects steering clearly and remains write-and-close', async () => {
     await until(() => manager.store.get(jobId).state === 'running');
     await assert.rejects(
       () => manager.steer(jobId, 'hello'),
-      /this job can't take mid-turn messages; use codex_agent_message after it stops, or start it with transport: app-server/
+      /this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server/
     );
     assert.equal((await manager.watch(jobId, 20)).state, 'completed');
     assert.equal(manager.store.get(jobId).steers, 0);
@@ -391,7 +391,7 @@ test('approvals persist, complete event tasks, and accept through agent_answer',
       assert.equal(job.pendingApproval!.kind, kind);
       assert.ok(job.pendingApproval!.summary.length <= 300);
       assert.match(progressMessage(f.manager, job), /awaiting approval/);
-      const followed = await tasks.call('codex_agent_follow', { jobId });
+      const followed = await tasks.call('agent_follow', { jobId });
       assert.ok(followed.task);
       const task = await handlers.get('tasks/get')({
         params: {
@@ -406,7 +406,7 @@ test('approvals persist, complete event tasks, and accept through agent_answer',
       assert.deepEqual(event.pendingApproval, job.pendingApproval);
       assert.equal(task.inputRequests, undefined);
       assert.equal(handlers.has('tasks/update'), false);
-      const answered = await tasks.call('codex_agent_answer', { jobId, decision: 'accept' });
+      const answered = await tasks.call('agent_answer', { jobId, decision: 'accept' });
       assert.ok(answered.task);
       assert.notEqual(answered.task.taskId, followed.task.taskId);
       const final = await handlers.get('tasks/result')(
@@ -700,7 +700,7 @@ test('MCP elicitation ends the waiting task as a question and agent_answer retur
     assert.equal(event.event, 'question');
     assert.equal(event.awaitingInput.question, 'Choose an environment?');
     assert.deepEqual(event.awaitingInput.options, ['staging', 'production']);
-    const answered = await tasks.call('codex_agent_answer', { jobId: event.jobId, answer: 'staging', qid: event.awaitingInput.qid });
+    const answered = await tasks.call('agent_answer', { jobId: event.jobId, answer: 'staging', qid: event.awaitingInput.qid });
     const stopped = await result(answered);
     assert.equal(stopped.event, 'stopped');
     assert.deepEqual(JSON.parse(stopped.final), { action: 'accept', content: { environment: 'staging' } });
@@ -843,7 +843,7 @@ for (const decision of ['decline', 'acceptForSession'] as const)
           !!f.manager.store.get(jobId).pendingApproval &&
           f.manager.store.get(jobId).state === 'running'
       );
-      const followed = await tasks.call('codex_agent_follow', { jobId });
+      const followed = await tasks.call('agent_follow', { jobId });
       assert.ok(followed.task);
       const task = await handlers.get('tasks/get')({
         params: {
@@ -854,7 +854,7 @@ for (const decision of ['decline', 'acceptForSession'] as const)
       assert.equal(task.status, 'completed');
       assert.equal(JSON.parse(task.result.content[0].text).event, 'approval');
       assert.equal(task.inputRequests, undefined);
-      const answered = await tasks.call('codex_agent_answer', { jobId, decision });
+      const answered = await tasks.call('agent_answer', { jobId, decision });
       assert.ok(answered.task);
       await handlers.get('tasks/result')(
         { params: { taskId: answered.task.taskId } },

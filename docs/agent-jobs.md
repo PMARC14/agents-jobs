@@ -6,10 +6,14 @@
 
 - [Tools](#tools)
 - [Launch settings](#launch-settings)
+- [Capabilities](#capabilities)
 - [Messages and input](#messages-and-input)
 - [Tasks and progress](#tasks-and-progress)
 - [Store and configuration](#store-and-configuration)
+- [Scheduling](#scheduling)
+- [Hand-offs](#hand-offs)
 - [Worktrees and bridge](#worktrees-and-bridge)
+- [Smoke suite](#smoke-suite)
 - [Glossary](#glossary)
 
 ## Tools
@@ -19,18 +23,20 @@ Replace `<p>` with `codex` or `agy`.
 | Tool | Behavior |
 | --- | --- |
 | `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. |
-| `<p>_agent_status` | Read state, input requests, session and recent events; omit `jobId` for live jobs. |
-| `<p>_agent_result` | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line; `waitSec` is 0–10. Marks stopped output collected. |
-| `<p>_agent_follow` | Wait for the next stop, pause, question or approval. Explicit `maxWaitSec`: default 1800, maximum 7200. |
-| `<p>_agent_message` | Steer a running worker; resume a stopped native session as a new job. Queued jobs reject messages. |
-| `<p>_agent_resume` | Resume a stopped session with a nonblank message. |
-| `<p>_agent_answer` | Answer with `answer` and optional `qid`, or respond to a pending approval with `decision`. |
-| `<p>_agent_stop` | Stop an owned process tree; wait up to 10 seconds and report unconfirmed cleanup. |
-| `<p>_agent_list` | List recent jobs across connectors; default 50, maximum 100. |
-| `<p>_agent_read` | Page saved `prompt`, `stdout`, `stderr`, `final`, `patch`, `verify`, `reasoning` or `notes`. |
-| `<p>_agent_retry` | Replace paused, lost, failed or stalled work; optional model or target `agent`. |
-| `<p>_agent_collect` | Save a binary patch, then optionally remove a stopped worktree and branch. |
+| `agent_status` | Read compact state, capabilities, latest `seq` and last activity; `verbose: true` adds raw events and stderr. Omit `jobId` for compact live jobs across connectors. |
+| `agent_result` | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line; `waitSec` is 0–10. Marks stopped output collected. |
+| `agent_follow` | Wait for the next stop, pause, question or approval. Explicit `maxWaitSec`: default 1800, maximum 7200. |
+| `agent_message` | Steer a running worker; resume a stopped native session as a new job. Queued jobs reject messages. |
+| `agent_resume` | Resume a stopped session with a nonblank message. |
+| `agent_answer` | Answer with `answer` and optional `qid`, or respond to a pending approval with `decision`. |
+| `agent_stop` | Stop an owned process tree; wait up to 10 seconds and report unconfirmed cleanup. |
+| `agent_list` | List recent jobs across connectors; default 50, maximum 100. |
+| `agent_read` | Page saved `prompt`, `stdout`, `stderr`, `final`, `patch`, `verify`, `reasoning` or `notes`. |
+| `agent_retry` | Replace paused, lost, failed or stalled work; optional model or target `connector`, defaulting to the job's connector. Target connector options are validated. |
+| `agent_collect` | Save a binary patch and return diff stat, patch path and removal result; `includePatch: true` adds capped patch text. Optionally remove a stopped worktree and branch. |
 | `<p>_usage` | Read cached quota, used percentages, reset times and meters, plus the advisory `scheduling` summary. |
+
+Management tools resolve `jobId` through the shared store and dispatch to its connector; unknown IDs error. Connector prefixes apply only to launch and usage. Recent/live list entries contain id, connector, label, state, model and elapsed or finished time. A single-job status adds reason, effort, elapsed seconds, latest `seq`, capabilities, pending input, worktree path and one activity line of at most 200 characters.
 
 Results and file pages cap text at 20,000 characters. Stopped jobs without final text include bounded diagnostics. `health` reports all connectors, `selftest` checks both prefixes with fake jobs, and `debug_log` reads the bounded, redacted server traffic log.
 
@@ -41,14 +47,13 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | `mode` | `read` by default; also `write`, `trusted`, `full`. Request `full` explicitly. |
 | `model`, `effort` | Omission uses connector defaults. With explicit effort, agy drops the model's `-low`, `-medium`, `-high`, `-xhigh` or `-max` suffix and passes the effort separately. Codex preserves the pair. Metadata and immediate results report the resolved pair. Agy rejects `ultra`. |
 | `transport` | Codex: `app-server` by default, or `exec`; agy accepts `exec` and rejects `app-server`. |
-| `approvals` | `never` by default. Codex app-server and agy support `on-request`. Agy requires the [approval hook](#agy-approval-hook). |
+| `approvals` | `never` by default; `on-request` uses native Codex app-server approvals or experimental agy hooks, where a missing hook is detected only after one tool call runs; use Codex for approval-dependent work. See [Agy approval hook](#agy-approval-hook). |
 | `approvalTimeoutMin` | Decline unanswered approvals and Codex MCP elicitations after 30 minutes by default. Agy rejects values above the registered hook ceiling. |
 | `timeoutMin` | Positive wall-clock limit, default 120 minutes; cleanup covers descendants. |
 | `stallTimeoutMin`, `onStall` | Default 10 minutes and `report`; zero disables stall detection, `kill` stops stalled jobs. |
 | `worktree`, `label` | Optional isolated Git worktree based on HEAD; label is sanitized. |
 | `resumeSession` | Native session to resume in `cwd`. |
-| `priority` | `normal` or `optional`; optional work observes usage ceilings. |
-| `category` | Advisory scheduling label recorded with the job; see Scheduling. |
+| `category` | Recorded label for the job. |
 | `handoff` | `{ summary, transcriptPath? }` from Claude Code; see Hand-offs. |
 | `handoffFrom` | Stopped job to continue; see Hand-offs. |
 | `idempotencyKey` | Reuse a matching recent launch. |
@@ -58,19 +63,37 @@ Codex modes use read-only, workspace-write, or danger-full-access sandboxes. Ful
 
 Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim resolution and process-tree cleanup. Agy read mode requests a recovery turn only after an empty first response or denied actions; an empty recovery response preserves earlier text.
 
+## Capabilities
+
+Launch, status and result report the job's `capabilities`. `health` reports each connector's effective default transport capabilities, including when unavailable.
+
+| Connector / transport | `steering` | `approvals` | `resume` |
+| --- | --- | --- | --- |
+| Codex / app-server | `mid-turn` | `native` | `true` |
+| Codex / exec | `none` | `none` | `true` |
+| agy / exec | `next-turn` | `experimental` | `true` |
+
+Capabilities describe transport support; the job's `approvals` policy still selects whether approvals are requested. Codex exec preserves headless permissions and native resume, without interactive approvals. `agent_message` rejects steering on `none` jobs and acknowledges `next-turn` messages as queued for the next turn.
+
 ## Messages and input
 
 Codex app-server accepts mid-turn steering. Exec rejects steering while running. Agy queues stream-json user turns. Messages return immediately while steering; messages that resume stopped jobs wait for the next event or return an MCP task. Mode, model, effort and timeout overrides apply only to resumed jobs.
 
-Pending questions and approvals require `<p>_agent_answer`. Supply exactly one of `answer` or `decision`; decisions are `accept`, `acceptForSession`, `decline`, `cancel`. Codex native user-input requests and MCP elicitations share the bridge question mailbox. Question claims prevent competing answers; stale IDs reject. When the worker's own `timeoutSec` has expired the question, or nothing is pending, `<p>_agent_answer` returns `{ responded: false, expired: true }` and still tracks the job to its next event (a task, or a blocking wait), or returns the `stopped` event if the job already stopped; only an unknown job errors. Workers should omit `timeoutSec` on `ask_orchestrator` unless a short deadline is essential.
+Pending questions and approvals require `agent_answer`. Supply exactly one of `answer` or `decision`; decisions are `accept`, `acceptForSession`, `decline`, `cancel`. Codex native user-input requests and MCP elicitations share the bridge question mailbox. Question claims prevent competing answers; stale IDs reject. Workers should omit `timeoutSec` on `ask_orchestrator` unless a short deadline is essential; omission retains the default wait.
 
-Codex MCP elicitations expose the message as `awaitingInput.question` and enum values as `options`. A single-field form maps your answer to that field in `{ action: "accept", content }`. Use JSON values for boolean, numeric and array fields; use a JSON object for multiple fields. Mismatched field types and enum values decline the elicitation. URL requests expose the URL in the question and accept after your answer. A form with no fields accepts with `content: {}`. An answer of `decline` or `cancel` declines any elicitation, as does `no` for a URL or empty form; `<p>_agent_answer { decision: "decline" | "cancel" }` does the same while an elicitation is pending. A multi-field question lists each field name and type. Unanswered elicitations decline without content.
+An unanswered worker question expires into `event: paused` with `reason: question_expired`. The result retains its question text and `qid` in `awaitingInput`, and the native session stays resumable. The bridge directs the worker to end its turn with work done and the open question, without guessing. The server enforces the stop: Codex app-server interrupts the turn; agy and Codex exec stop the process tree. Expired bridge tool calls remain outstanding while the server stops the worker. Expired questions never retry automatically. An answer with the expired `qid`, or a message to the paused job, starts a new job in the same session with the question and answer in its prompt and supersedes the paused job. The answer result's `resumedJobId` identifies that continuation for the next-event wait. An answer arriving before expiry follows the live mailbox flow. When no question is pending, `agent_answer` returns `{ responded: false, expired: true }` and observes the next unreported event; a final event already delivered in this process is not repeated. Only an unknown job errors.
+
+Codex MCP elicitations expose the message as `awaitingInput.question` and enum values as `options`. A single-field form maps your answer to that field in `{ action: "accept", content }`. Use JSON values for boolean, numeric and array fields; use a JSON object for multiple fields. Mismatched field types and enum values decline the elicitation. URL requests expose the URL in the question and accept after your answer. A form with no fields accepts with `content: {}`. An answer of `decline` or `cancel` declines any elicitation, as does `no` for a URL or empty form; `agent_answer { decision: "decline" | "cancel" }` does the same while an elicitation is pending. A multi-field question lists each field name and type. Unanswered elicitations decline without content.
 
 Follow-ups inherit the native session, settings and worktree. Removed worktrees fall back to the original cwd. Retrying or resuming paused work supersedes the old job atomically and preserves its quota pause. Retry handoffs create fresh native sessions on the target connector.
 
 ## Tasks and progress
 
-Launch, follow, retry, resume, answer and resuming messages support MCP tasks. Each task captures one next event: stop, pause, question or approval. Input completes the task with details; answer through the agent tool to create the next observation. No elicitation form is emitted.
+Launch, follow, retry, resume, answer and messages support MCP tasks. A task-augmented running-job steer returns an already-completed acknowledgement task; an ordinary call returns the acknowledgement directly. Each task captures one next event: stop, pause, question or approval. Input completes the task with details; answer through `agent_answer` to create the next observation.
+
+Each persisted question, approval, pause or stop advances the job's monotonic `seq` in `meta.json`. A task or blocking wait reporting an event includes `event` and its `seq`. Within a server process, only one watcher claims each `(jobId, seq)`; concurrent watchers wait for the next event. At a terminal event, other watchers finish with `alreadyDelivered: true` and no repeated `event`. A watch started on a finished job has `alreadyFinal: true` and reports its final event once if this process has not delivered it. Status and result are reads and always return the latest `seq`. Other processes read the same persisted sequence values.
+
+The quota `advisory` appears only in the launch response (task creation or blocking launch result), never in subsequent wake results. No elicitation form is emitted.
 
 `server/discover` supports `2026-07-28` and the `io.modelcontextprotocol/tasks` extension. Permission is per call through protocol/client-capability metadata. Modern create returns `resultType: task`; reads, lists and notifications use status-discriminated records. The `2025-11-25` initialize protocol and explicit `task: {}` fallback remain supported.
 
@@ -103,17 +126,17 @@ Usage probes share a machine cache and failure backoff; failed snapshots honour 
 
 ## Scheduling
 
-Advisory only: nothing blocks or delays a launch. Pools come from `pools` in `<home>/models.json` (model patterns and windows); observed usage comes from the shared connector caches (`codex`, `agy-<group>`). Pools without a cache, such as native Claude, read as unavailable.
+Quota snapshots are advisory: no usage percentage or priority blocks or delays a launch. Pools come from `pools` in `<home>/models.json` (model patterns and windows); observed usage comes from the shared connector caches (`codex`, `agy-<group>`). Pools without a cache read as unavailable. Actual CLI usage-limit errors follow the quota pause rules in Store and configuration.
 
-- At launch, under the machine lock, the job records `usage`: category, resolved model and effort, pools, start snapshot references and an estimated commitment per window (`unknown` when nothing is learned). Commitments of queued and running jobs add; settling releases them and records end snapshot references.
-- The launch response carries `advisory`, and `<p>_usage` carries `scheduling`: per pool window the observed used percentage, snapshot age, reset, active commitments, unknown-cost job count, the proposed job's estimate with confidence (`unknown`, `provisional` below three samples, then `moderate`) and sample range, and warnings. A window whose reset has passed reads `unknown — reset passed`, never 0%. Commitments are conservative and may double-count usage already observed.
-- Estimates live in `<home>/usage-estimates.json`, keyed by category, model and effort. Only isolated same-window deltas train them: no other job in the pool overlapped the run, the reset did not change, the delta is not negative, and both snapshots bracket the run. Overlap is checked from the earlier of the job's start and the start snapshot to the later of the job's end and the end snapshot. Overlapping runs are kept as aggregate observations without splitting cost between jobs. Snapshot probes are at least 60 seconds apart, so a job shorter than that gap gets the old snapshot as its end reference and is not learned. Stamping a usage record never fails a launch; a malformed pool or cache file yields an empty record.
+- At launch, the job records its category label, resolved model and effort, and pools. Settling releases it from the active count.
+- The launch response carries `advisory`, and `<p>_usage` carries `scheduling`: each pool window reports observed usage, snapshot age, reset information and the count of other active jobs (queued or running). The usage tool counts all active jobs.
+- Missing snapshots, snapshots older than 30 minutes and passed resets produce warnings. A window whose reset has passed reads `unknown — reset passed`, never 0%. Malformed pool or cache files never fail a launch.
 
 ## Hand-offs
 
-- **Failover.** `<p>_agent_retry` with a different `agent`, or a launch with `handoffFrom: <jobId>` on a different connector, starts the new prompt with a hand-off of about 4 KB: original task, last agent message, progress notes, files changed (`git status`, plus commits since the base for worktrees), what remains and the old job's resume line. The hand-off names the old job's directory, because the listed files live there and the new job may run elsewhere. When the old prompt already opened with a hand-off, the new one keeps the original task text, never a nested hand-off. A launch with `handoffFrom` on the same connector resumes the native session without a summary. The job records `handoffFrom`.
+- **Failover.** `agent_retry` with a different `connector`, or a launch with `handoffFrom: <jobId>` on a different connector, starts the new prompt with a hand-off of about 4 KB: original task, last agent message, progress notes, files changed (`git status`, plus commits since the base for worktrees), what remains and the old job's resume line. The hand-off names the old job's directory, because the listed files live there and the new job may run elsewhere. When the old prompt already opened with a hand-off, the new one keeps the original task text, never a nested hand-off. A launch with `handoffFrom` on the same connector resumes the native session without a summary. The job records `handoffFrom`.
 - **Claude Code to worker.** `handoff` prepends the summary and "read the transcript at the path for detail; it is read-only". The path must be an existing file and is never copied. The job records `handoffFrom: claude`.
-- **Worker to Claude Code.** `<p>_agent_result` with `handoff: true` returns about 2 KB: state, work done, files changed, open questions and the native resume line.
+- **Worker to Claude Code.** `agent_result` with `handoff: true` returns about 2 KB: state, work done, files changed, open questions and the native resume line.
 
 Wake holds inhibit sleep while jobs run; Windows Modern Standby can also hold the display. Set `wakeHold: false` to disable.
 
@@ -129,7 +152,7 @@ Workers call `ask_orchestrator` for decisions and `report_progress` for mileston
 
 ### Agy approval hook
 
-Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final checkout. The installer adds the named `agent-jobs-approvals` entry to `~/.gemini/config/hooks.json`, with a `PreToolUse` matcher of `*`. It backs up changed configuration and preserves other named hooks. `--uninstall` removes only this entry and the shim. `AGY_HOOKS_CONFIG_PATH` and `AGY_HOOKS_SHIM_PATH` redirect the installer, and the launch check, for tests.
+agy on-request approvals are experimental. Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final checkout. The installer adds the named `agent-jobs-approvals` entry to `~/.gemini/config/hooks.json`, with a `PreToolUse` matcher of `*`. It backs up changed configuration and preserves other named hooks. `--uninstall` removes only this entry and the shim. `AGY_HOOKS_CONFIG_PATH` and `AGY_HOOKS_SHIM_PATH` redirect the installer, and the launch check, for tests.
 
 The registered command runs a stable shim, `~/.agent-jobs/hooks/agy-pretool.mjs`, that uses only Node built-ins. It reads stdin fully, then imports the checkout's `dist/hooks/agy-pretool.js` (path embedded at install). If the import fails, for example while `dist` is rebuilding, it prints nothing and exits 0 (agy reads `{}` as a deny), unless `AGENT_JOB_ID` and `AGENT_JOBS_HOME` identify a job whose `meta.json` has `approvals: "on-request"`; that job gets a deny with a reason. `npm run build` compiles into `dist.tmp`, then renames `dist` to `dist.old` and `dist.tmp` to `dist` (retrying briefly on EPERM, EACCES and EBUSY, restoring `dist.old` if the swap fails) only when `tsc` succeeds, so `dist` always exists.
 
@@ -142,6 +165,13 @@ On-request agy jobs use accept-edits with session allow rules for file access, c
 A missing hook is detected, not prevented. On-request jobs hold broad session rules and the hook is the gate, so a hook that is not running must not go unnoticed. Before deciding, the hook appends `<conversationId>:<stepIdx>` to `hook-seen` in the job folder for every call it handles for an on-request job. Every `step_update` with `step_type: "tool"` carries the same conversation ID and step index, and agy runs the hook before the tool. A step reported `DONE` whose key `hook-seen` proves missing stops the job with `reason: approval_hook_inactive` (`failureReason` likewise) and an error naming `scripts/install-agy-hooks.sh`; that tool has already run. A step still unacknowledged after 30 seconds, or at a normal exit, fails the same way. An unreadable `hook-seen` (retried briefly) proves nothing, cancelled steps and cancelled or timed-out jobs are not counted, and there is no latch: each step needs its own line. Measured on agy 1.5.3: `read_file`, `run_command`, `write_file`, `edit_file` and `call_mcp_tool` all call the hook with matching keys.
 
 The hook retries an unreadable or partial `meta.json` for about a second. It denies only once the job is established as an on-request agy job (or, for an unreadable `meta.json`, when the marker proves it); an invalid job ID, a missing job or an early failure prints nothing. A sampler read error on `approval.json` counts as no change. Each approval's deadline starts once the hook holds the approval lock, not while it queued. While waiting, the hook re-reads `meta.json` (at most every 2 seconds) and denies if the job is no longer running. After the deadline it reads the answer once more, so an answer accepted at the last moment is honoured.
+
+## Smoke suite
+
+`npm run smoke` builds the server and drives real `codex` and `agy` CLIs through `node dist/index.js` over MCP stdio without task augmentation. It uses a temporary `AGENT_JOBS_HOME` (copying `<real home>/models.json` if present) and runs `light` models at `low` effort.
+
+- **Checks:** `health` (missing/signed-out CLIs skip unless named in `--require`), `<p>_usage`, `models` (registry models matched against `health` model IDs directly or with `-<effort>`), plain `read` job (`capabilities` and `seq`), `ask_orchestrator` + `agent_answer`, `agent_stop` with process-tree cleanup, and Codex mid-turn `agent_message` behind `--full`.
+- **Flags and output:** `--only codex|agy`, `--require codex,agy`, `--timeout <s>` (default 180), `--full`. Each check prints `PASS`, `FAIL` or `SKIP`; failures print `jobId` and its `meta.json` path and keep the temp home for inspection, while passing runs delete it.
 
 ## Glossary
 

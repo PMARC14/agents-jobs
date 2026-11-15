@@ -13,7 +13,7 @@ function setup(heartbeatMs = 20) {
   const manager = new JobManager(fakeConnector(f.script), f.config);
   const tools: JobTool[] = [];
   registerJobTools(tools, 'codex', manager, { watchHeartbeatMs: heartbeatMs });
-  const watch = tools.find(tool => tool.name === 'codex_agent_follow')!;
+  const watch = tools.find(tool => tool.name === 'agent_follow')!;
   return {
     f,
     manager,

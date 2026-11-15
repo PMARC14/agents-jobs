@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { JobMeta } from './connector.js';
 import type { JobStore } from './store.js';
+import { expireQuestion, expiredQuestion } from './question-expiry.js';
 
 /** Default wait of a question whose claim file is missing (matches the bridge's default timeout). */
 export const LEGACY_QUESTION_MS = 1_800_000;
@@ -17,6 +18,15 @@ export function bridgeSampler(store: JobStore, job: JobMeta) {
   let deadline = Infinity;
   return () => {
     let changed = false;
+    const dir = store.dir(job.id);
+    const expired = expiredQuestion(dir);
+    if (expired) {
+      const changed = job.reason !== 'question_expired' || job.awaitingInput?.qid !== expired.qid;
+      job.reason = 'question_expired';
+      job.awaitingInput = expired;
+      job.resetAt = undefined;
+      return changed;
+    }
     const questionPath = join(store.dir(job.id), 'question.json');
     try {
       const info = statSync(questionPath);
@@ -32,6 +42,7 @@ export function bridgeSampler(store: JobStore, job: JobMeta) {
           const claim = JSON.parse(readFileSync(join(store.dir(job.id), 'question.lock'), 'utf8'));
           if (claim.id === question.id && Number.isFinite(claim.ts) && Number.isFinite(claim.timeoutMs)) deadline = claim.ts + claim.timeoutMs;
         } catch { /* A mailbox without a claim uses the default timeout. */ }
+        if (question.timeoutAction === 'decline') deadline = Infinity;
         if (!isFile(join(store.dir(job.id), `answer-${question.id}.json`))) {
           job.stalled = false; job.stalledSince = undefined;
           job.awaitingInput = { qid: question.id, question: question.question.slice(0, 500),
@@ -40,8 +51,15 @@ export function bridgeSampler(store: JobStore, job: JobMeta) {
           changed = true;
         }
       }
-      if (job.awaitingInput && (isFile(join(store.dir(job.id), `answer-${job.awaitingInput.qid}.json`)) || Date.now() > deadline + 5000)) {
-        job.awaitingInput = undefined; changed = true;
+      if (job.awaitingInput) {
+        if (isFile(join(dir, `answer-${job.awaitingInput.qid}.json`))) {
+          job.awaitingInput = undefined; changed = true;
+        } else if (Date.now() >= deadline && expireQuestion(dir, job.awaitingInput.qid)) {
+          job.awaitingInput = expiredQuestion(dir);
+          job.reason = 'question_expired';
+          job.resetAt = undefined;
+          changed = true;
+        }
       }
     } catch (error) {
       if (!missing(error)) throw error;
@@ -75,6 +93,7 @@ export function answerBridge(store: JobStore, job: JobMeta, answer: string, expe
   if (!job.awaitingInput) throw new Error('No pending question for this running job');
   const { qid } = job.awaitingInput;
   if (expectedQid !== undefined && expectedQid !== qid) throw new Error('inputResponses key does not match the pending question');
+  if (expiredQuestion(store.dir(job.id))) throw new Error('Question expired; no answer delivered');
   let question;
   try { question = JSON.parse(readFileSync(join(store.dir(job.id), 'question.json'), 'utf8')); }
   catch (error) {

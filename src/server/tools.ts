@@ -1,6 +1,6 @@
 import { toolRegistry } from './registry.js';
 import { registerJobTools } from '../jobs/tools.js';
-import { connectors, jobManagers, validateOptions } from '../connectors/index.js';
+import { connectors, jobManagers, managerForJob, validateOptions } from '../connectors/index.js';
 import { createUsageTool } from './usage.js';
 import { healthTool } from './health.js';
 import { selftestTool, debugLogTool } from './debug-tools.js';
@@ -9,6 +9,13 @@ for (const entry of connectors) {
   const manager = jobManagers[entry.id];
   registerJobTools(toolRegistry, entry.prefix, manager, {
     validate: args => validateOptions(entry, args),
+    managerForJob,
+    validateRetry: (source, args) => {
+      const job = source.store.get(args.jobId);
+      const target = connectors.find(candidate => candidate.id === (args.connector ?? job.connector));
+      if (!target) throw new Error(`Unknown connector: ${args.connector}`);
+      validateOptions(target, { ...job, model: args.model ?? job.model, transport: target.id === job.connector ? job.transport : undefined });
+    },
   });
   toolRegistry.push(createUsageTool(entry));
 }

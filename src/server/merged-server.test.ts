@@ -65,13 +65,14 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
       assert.deepEqual(
         tools.map(tool => tool.name).sort(),
         [
-          ...['codex', 'agy'].flatMap(prefix => suffixes.map(suffix => `${prefix}_${suffix}`)),
+          ...['codex', 'agy'].flatMap(prefix => ['agent', 'usage'].map(suffix => `${prefix}_${suffix}`)),
+          ...suffixes.filter(suffix => suffix !== 'agent' && suffix !== 'usage'),
           'health',
           'selftest',
           'debug_log',
         ].sort()
       );
-      for (const suffix of suffixes) {
+      for (const suffix of ['agent', 'usage']) {
         assert.deepEqual(
           tools.find(tool => tool.name === `codex_${suffix}`)!.inputSchema,
           tools.find(tool => tool.name === `agy_${suffix}`)!.inputSchema
@@ -161,7 +162,7 @@ for (const read of [false, true])
     const getSchema = (await import('./client-schemas.js')).clientTaskGet;
     const resultSchema = (await import('@modelcontextprotocol/sdk/types.js')).CallToolResultSchema;
     try {
-      await owner.tasks.call('agy_agent_follow', { jobId: job.id }, params._meta);
+      await owner.tasks.call('agent_follow', { jobId: job.id }, params._meta);
       assert.equal(
         (await observer.client.request({ method: 'tasks/get', params }, getSchema)).status,
         'working'
