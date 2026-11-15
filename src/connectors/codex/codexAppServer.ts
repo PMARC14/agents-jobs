@@ -8,6 +8,7 @@ import type { ApprovalDecision, StdinHandler, StdinPlan } from '../../jobs/stdin
 import { usageLimit } from '../../jobs/usage-reset.js';
 import { claimQuestion, readAnswerFile, releaseQuestion } from '../../jobs/question-claim.js';
 import { elicitationForm } from './codexElicitation.js';
+import { expireQuestion } from '../../jobs/question-expiry.js';
 
 const wire = (message: object) => JSON.stringify(message) + '\n';
 const input = (text: string) => [{ type: 'text', text, text_elements: [] }];
@@ -24,7 +25,7 @@ export function buildAppServer(
   job: JobSpec,
   exe: string,
   bridge = codexBridge(job),
-  options: { questionPollMs?: number } = {}
+  options: { questionPollMs?: number; questionTimeoutMs?: number } = {}
 ) {
   const stdinPlan: StdinPlan = context => {
     let sequence = 1;
@@ -97,7 +98,7 @@ export function buildAppServer(
         });
         return;
       }
-      const timeoutMs = elicitation ? (job.approvalTimeoutMin ?? 30) * 60000 : 1800000;
+      const timeoutMs = elicitation ? (job.approvalTimeoutMin ?? 30) * 60000 : options.questionTimeoutMs ?? 1800000;
       const questions = elicitation
         ? [{ id: 'elicitation', question: elicitation.question }]
         : message.params?.questions;
@@ -136,6 +137,7 @@ export function buildAppServer(
           questionPath,
           JSON.stringify({
             id: qid,
+            timeoutAction: elicitation ? 'decline' : 'pause',
             question: elicitation
               ? elicitation.question
               : questions.map(q => `${q.id}: ${q.question}`).join('\n'),
@@ -214,11 +216,12 @@ export function buildAppServer(
           clearQuestion(message.id);
           return;
         }
-        reply(
-          typeof late === 'string'
-            ? late
-            : 'no answer within 1800 s; continue with your best judgement'
-        );
+        if (typeof late === 'string') reply(late);
+        else if (expireQuestion(dirname(questionPath), qid)) {
+          // Interrupt with the native request outstanding; do not let a tool reply restart work.
+          context.apply(handler.onInterrupt?.() ?? { close: true });
+          clearQuestion(message.id);
+        }
       }, timeoutMs);
       nativeQuestions.set(message.id, { qid, questions, timer, deadline });
     };

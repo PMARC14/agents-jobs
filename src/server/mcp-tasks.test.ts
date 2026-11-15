@@ -44,6 +44,12 @@ for (const prefix of ['codex', 'agy']) {
     connector.detect = async () => { appendFileSync(${JSON.stringify(detectsPath)}, 'detect\\n'); return detect(); };
     Object.assign(manager, { connector });
     manager.config.wakeHold = false;
+    for (const [id, sibling] of Object.entries(jobManagers)) {
+      if (id === ${JSON.stringify(prefix)}) continue;
+      Object.assign(sibling, { connector: fakeConnector(${JSON.stringify(f.script)}, id) });
+      sibling.config.wakeHold = false;
+      sibling.pump = async () => {};
+    }
     if (${!!options.slowInitialize}) {
       const initialize = manager.initialize.bind(manager);
       let ready;
@@ -227,13 +233,13 @@ for (const prefix of ['codex', 'agy']) {
     qid: string
   ) {
     const response = await s.raw('tools/call', {
-      name: `${prefix}_agent_message`,
+      name: `agent_message`,
       arguments: { jobId, message: 'no' },
       ...(era === 'modern' ? { _meta: modernMeta() } : {}),
     });
     assert.match(
       response.error?.message ?? response.result.content[0].text,
-      new RegExp(`${prefix}_agent_answer.*${qid}`)
+      new RegExp(`agent_answer.*${qid}`)
     );
   }
 
@@ -254,16 +260,8 @@ for (const prefix of ['codex', 'agy']) {
           assert.deepEqual(
             tools.filter((t: any) => t.execution).map((t: any) => t.name),
             [
-              ...['codex', 'agy'].flatMap(prefix =>
-                [
-                  'agent',
-                  'agent_follow',
-                  'agent_message',
-                  'agent_resume',
-                  'agent_answer',
-                  'agent_retry',
-                ].map(suffix => `${prefix}_${suffix}`)
-              ),
+              'codex_agent', 'agent_follow', 'agent_message', 'agent_resume',
+              'agent_answer', 'agent_retry', 'agy_agent',
             ]
           );
         else assert.ok(tools.every((t: any) => t.execution === undefined));
@@ -295,7 +293,7 @@ for (const prefix of ['codex', 'agy']) {
         assert.equal(update.error.code, -32601);
         assert.equal(existsSync(join(s.store.dir(jobId), 'answer-first.json')), false);
         const answered = await s.call(
-          `${prefix}_agent_answer`,
+          `agent_answer`,
           { jobId, qid: 'first', answer: 'yes' },
           taskArg
         );
@@ -315,7 +313,7 @@ for (const prefix of ['codex', 'agy']) {
           'completed question is immutable'
         );
         const finish = await s.call(
-          `${prefix}_agent_answer`,
+          `agent_answer`,
           { jobId, qid: 'second', answer: 'no' },
           taskArg
         );
@@ -384,7 +382,7 @@ for (const prefix of ['codex', 'agy']) {
         assert.equal(eventResult(paused).state, 'paused');
         assert.equal((await s.rpc('tasks/get', { taskId: sourceId })).status, 'completed');
         const retryId = taskIdOf(
-          await s.call(`${prefix}_agent_retry`, { jobId: sourceId }, taskArg)
+          await s.call(`agent_retry`, { jobId: sourceId }, taskArg)
         );
         assert.notEqual(retryId, sourceId);
         const retried = eventResult(await s.rpc('tasks/result', { taskId: retryId }));
@@ -396,7 +394,7 @@ for (const prefix of ['codex', 'agy']) {
         );
         const resumeId = taskIdOf(
           await s.call(
-            `${prefix}_agent_message`,
+            `agent_message`,
             {
               jobId: retryId,
               message: JSON.stringify({ final: 'resumed' }),
@@ -420,7 +418,7 @@ for (const prefix of ['codex', 'agy']) {
         assert.equal(result.final, 'resumed');
         assert.equal(result.delivered, 'resumed');
         const explicit = await s.call(
-          `${prefix}_agent_resume`,
+          `agent_resume`,
           { jobId: resumeId, message: JSON.stringify({ final: 'explicit resume' }) },
           taskArg
         );
@@ -499,13 +497,13 @@ for (const prefix of ['codex', 'agy']) {
         assert.equal(initial.awaitingInput.qid, 'first');
         let settled = false;
         const answer = s
-          .call(`${prefix}_agent_answer`, { jobId, qid: 'first', answer: 'yes' })
+          .call(`agent_answer`, { jobId, qid: 'first', answer: 'yes' })
           .then(value => {
             settled = true;
             return value;
           });
         await until(() => existsSync(join(s.store.dir(jobId), 'answer-first.json')));
-        await s.call(`${prefix}_agent_status`, { jobId });
+        await s.call(`agent_status`, { jobId });
         assert.equal(settled, false);
         ask(s, jobId, 'second');
         const next = eventResult(await answer);
@@ -513,7 +511,7 @@ for (const prefix of ['codex', 'agy']) {
         assert.equal(next.qid, 'first');
         assert.equal(next.awaitingInput.qid, 'second');
         await rejectMessage(s, era, jobId, 'second');
-        const finish = s.call(`${prefix}_agent_answer`, { jobId, qid: 'second', answer: 'no' });
+        const finish = s.call(`agent_answer`, { jobId, qid: 'second', answer: 'no' });
         await until(() => existsSync(join(s.store.dir(jobId), 'answer-second.json')));
         writeFileSync(gate, '');
         const final = eventResult(await finish);
@@ -551,7 +549,7 @@ for (const prefix of ['codex', 'agy']) {
           assert.equal(first.event, 'question');
           // The worker's own timeout expires the question before the orchestrator answers.
           rmSync(join(s.store.dir(jobId), 'question.json'));
-          const answer = s.call(`${prefix}_agent_answer`, { jobId, qid: 'first', answer: 'yes' }, tasks ? taskArg : undefined);
+          const answer = s.call(`agent_answer`, { jobId, qid: 'first', answer: 'yes' }, tasks ? taskArg : undefined);
           let final: any;
           if (tasks) {
             const answered = await answer;
@@ -568,10 +566,12 @@ for (const prefix of ['codex', 'agy']) {
           assert.equal(final.event, 'stopped');
           assert.equal(final.state, 'completed');
           assert.equal(existsSync(join(s.store.dir(jobId), 'answer-first.json')), false);
-          // A stopped job answers with its stopped event instead of an error.
-          const late = eventResult(await s.call(`${prefix}_agent_answer`, { jobId, qid: 'first', answer: 'yes' }, tasks ? taskArg : undefined).then(async value => (tasks ? s.rpc('tasks/result', { taskId: taskIdOf(value) }) : value)));
+          // A stopped job remains readable without repeating its already delivered event.
+          const late = eventResult(await s.call(`agent_answer`, { jobId, qid: 'first', answer: 'yes' }, tasks ? taskArg : undefined).then(async value => (tasks ? s.rpc('tasks/result', { taskId: taskIdOf(value) }) : value)));
           assert.equal(late.expired, true);
-          assert.equal(late.event, 'stopped');
+          assert.equal(late.event, undefined);
+          assert.equal(late.alreadyDelivered, true);
+          assert.equal(late.seq, final.seq);
         } finally {
           await s.cleanup();
           s.f.cleanup();
@@ -587,7 +587,7 @@ for (const prefix of ['codex', 'agy']) {
         );
         assert.equal(source.event, 'paused');
         let retried = false;
-        const retry = s.call(`${prefix}_agent_retry`, { jobId: source.jobId }).then(value => {
+        const retry = s.call(`agent_retry`, { jobId: source.jobId }).then(value => {
           retried = true;
           return value;
         });
@@ -598,14 +598,14 @@ for (const prefix of ['codex', 'agy']) {
               job => job.requeuedFrom === source.jobId && job.state === 'running' && !!job.sessionId
             )
         );
-        await s.call(`${prefix}_agent_list`, {});
+        await s.call(`agent_list`, {});
         assert.equal(retried, false);
         writeFileSync(gate, '');
         const result = eventResult(await retry);
         assert.notEqual(result.jobId, source.jobId);
         assert.equal(result.event, 'stopped');
         const resumeGate = join(s.f.home, 'resume-finish');
-        const resume = s.call(`${prefix}_agent_resume`, {
+        const resume = s.call(`agent_resume`, {
           jobId: result.jobId,
           message: JSON.stringify({ gate: resumeGate }),
         });
@@ -621,7 +621,7 @@ for (const prefix of ['codex', 'agy']) {
         const next = eventResult(await resume);
         assert.equal(next.jobId, job.id);
         assert.equal(next.event, 'question');
-        const finish = s.call(`${prefix}_agent_answer`, {
+        const finish = s.call(`agent_answer`, {
           jobId: job.id,
           qid: 'resume-question',
           answer: 'yes',
@@ -649,7 +649,7 @@ for (const prefix of ['codex', 'agy']) {
           let settled = false;
           const pending = s
             .call(
-              `${prefix}_agent_message`,
+              `agent_message`,
               {
                 jobId: failed.jobId,
                 message: JSON.stringify({ gate, final: 'resumed failed job' }),
@@ -675,7 +675,7 @@ for (const prefix of ['codex', 'agy']) {
           assert.equal(job.mode, 'write');
           assert.equal(job.effort, 'high');
           assert.equal(job.timeoutMin, 5);
-          await s.call(`${prefix}_agent_status`, { jobId: job.id });
+          await s.call(`agent_status`, { jobId: job.id });
           if (!tasks) assert.equal(settled, false, 'message resume stays pending until an event');
           writeFileSync(gate, '');
           const response = await pending;
@@ -702,22 +702,25 @@ for (const prefix of ['codex', 'agy']) {
       await until(() => s.store.list().some(job => job.state === 'running' && !!job.sessionId));
       const jobId = s.store.list()[0].id;
       const timeout = eventResult(
-        await s.call(`${prefix}_agent_follow`, { jobId, maxWaitSec: 0.01 })
+        await s.call(`agent_follow`, { jobId, maxWaitSec: 0.01 })
       );
       assert.equal(timeout.timedOut, true);
       assert.equal(timeout.event, undefined);
-      const follow = s.call(`${prefix}_agent_follow`, { jobId });
+      const follow = s.call(`agent_follow`, { jobId, maxWaitSec: 10 });
       ask(s, jobId, 'follow-question');
-      assert.equal(eventResult(await follow).event, 'question');
-      assert.equal(eventResult(await start).event, 'question');
-      const finish = s.call(`${prefix}_agent_answer`, {
+      const question = eventResult(await start);
+      assert.equal(question.event, 'question');
+      const finish = s.call(`agent_answer`, {
         jobId,
         qid: 'follow-question',
         answer: 'yes',
       });
       await until(() => existsSync(join(s.store.dir(jobId), 'answer-follow-question.json')));
       writeFileSync(gate, '');
-      await finish;
+      const endings = [eventResult(await follow), eventResult(await finish)];
+      assert.equal(endings.filter(result => result.event === 'stopped').length, 1);
+      assert.equal(endings.filter(result => result.alreadyDelivered).length, 1);
+      assert.ok(endings.every(result => result.seq > question.seq));
       s.store.create(
         meta(s.f.home, {
           id: 'paused',
@@ -728,7 +731,7 @@ for (const prefix of ['codex', 'agy']) {
         'p'
       );
       assert.equal(
-        eventResult(await s.call(`${prefix}_agent_follow`, { jobId: 'paused' })).event,
+        eventResult(await s.call(`agent_follow`, { jobId: 'paused' })).event,
         'paused'
       );
     } finally {
@@ -762,9 +765,9 @@ for (const prefix of ['codex', 'agy']) {
       },
     };
     const registry = [
-      { name: `${prefix}_agent_follow`, zodSchema: z.object({ jobId: z.string() }) },
+      { name: `agent_follow`, zodSchema: z.object({ jobId: z.string() }) },
       {
-        name: `${prefix}_agent_answer`,
+        name: `agent_answer`,
         zodSchema: z.object({ jobId: z.string(), decision: z.string() }),
       },
     ] as any;
@@ -777,9 +780,9 @@ for (const prefix of ['codex', 'agy']) {
       registry
     );
     try {
-      const job = meta(f.home, { state: 'running' });
+      const job = meta(f.home, { state: 'running', connector: prefix });
       store.create(job, 'p');
-      const first = await tasks.call(`${prefix}_agent_follow`, { jobId: job.id }, modernMeta());
+      const first = await tasks.call(`agent_follow`, { jobId: job.id }, modernMeta());
       assert.ok(first.task);
       const approval = {
         id: 1,
@@ -795,7 +798,7 @@ for (const prefix of ['codex', 'agy']) {
       assert.equal(eventResult(firstResult.result).event, 'approval');
       assert.deepEqual(eventResult(firstResult.result).pendingApproval, approval);
       const answer = await tasks.call(
-        `${prefix}_agent_answer`,
+        `agent_answer`,
         { jobId: job.id, decision: 'accept' },
         modernMeta()
       );
@@ -867,7 +870,7 @@ for (const prefix of ['codex', 'agy']) {
       for (const state of ['failed', 'lost', 'paused'] as const) {
         const jobId = `seed-${state}`;
         s.store.create(meta(s.f.home, { id: jobId, state, pauseCleared: true }), 'p');
-        const created = await s.call(`${prefix}_agent_follow`, { jobId });
+        const created = await s.call(`agent_follow`, { jobId });
         const reply = await s.rpc('tasks/get', { taskId: taskIdOf(created) });
         assert.equal(reply.status, 'completed');
         assert.equal(eventResult(reply.result).event, state === 'paused' ? 'paused' : 'stopped');
@@ -891,7 +894,7 @@ for (const prefix of ['codex', 'agy']) {
       for (const state of ['running', 'completed'] as const) {
         const jobId = `missing-${state}`;
         s.store.create(meta(s.f.home, { id: jobId, state }), 'p');
-        const taskId = taskIdOf(await s.call(`${prefix}_agent_follow`, { jobId }));
+        const taskId = taskIdOf(await s.call(`agent_follow`, { jobId }));
         rmSync(s.store.dir(jobId), { recursive: true });
         assert.equal((await s.raw('tasks/get', { taskId })).error?.code, -32602);
         assert.equal((await s.raw('tasks/result', { taskId })).error?.code, -32602);
@@ -911,7 +914,7 @@ for (const prefix of ['codex', 'agy']) {
       let taskId = '';
       try {
         first.store.create(meta(f.home, { id: jobId, state: 'running' }), 'p');
-        taskId = taskIdOf(await first.call(`${prefix}_agent_follow`, { jobId }, {}));
+        taskId = taskIdOf(await first.call(`agent_follow`, { jobId }, {}));
         await first.disconnect();
       } finally {
         await first.cleanup();
@@ -923,7 +926,7 @@ for (const prefix of ['codex', 'agy']) {
         assert.equal(s.store.get(jobId).state, 'running');
         assert.equal((await s.rpc('tasks/get', { taskId })).status, 'cancelled');
         assert.equal(existsSync(join(s.store.dir(jobId), 'collected')), false);
-        const follow = taskIdOf(await s.call(`${prefix}_agent_follow`, { jobId }, {}));
+        const follow = taskIdOf(await s.call(`agent_follow`, { jobId }, {}));
         assert.equal((await s.rpc('tasks/get', { taskId: follow })).status, 'working');
       } finally {
         await s.cleanup();
@@ -941,7 +944,7 @@ for (const prefix of ['codex', 'agy']) {
         'First thought. Reasoning progress sentence.'
       );
       const taskId = taskIdOf(
-        await s.call(`${prefix}_agent_follow`, { jobId, showReasoning: true })
+        await s.call(`agent_follow`, { jobId, showReasoning: true })
       );
       const working = await s.rpc('tasks/get', { taskId });
       assert.match(working.statusMessage, /Reasoning progress sentence/);
@@ -988,9 +991,9 @@ for (const prefix of ['codex', 'agy']) {
     const first = await setup(f, 'modern');
     let replacementId = '';
     try {
-      first.store.create(meta(f.home, { id: 'handoff-source', state: 'failed' }), 'handoff prompt');
+      first.store.create(meta(f.home, { id: 'handoff-source', state: 'failed', connector: prefix }), 'handoff prompt');
       replacementId = taskIdOf(
-        await first.call(`${prefix}_agent_retry`, { jobId: 'handoff-source', agent: otherPrefix })
+        await first.call(`agent_retry`, { jobId: 'handoff-source', connector: otherPrefix })
       );
       assert.equal(first.store.get(replacementId).connector, otherPrefix);
       assert.equal((await first.rpc('tasks/get', { taskId: replacementId })).status, 'working');
@@ -1008,7 +1011,7 @@ for (const prefix of ['codex', 'agy']) {
       const result = eventResult(await s.rpc('tasks/result', { taskId: replacementId }));
       assert.equal(result.event, 'stopped');
       assert.equal(result.jobId, replacementId);
-      const resumed = await s.call(`${prefix}_agent_resume`, {
+      const resumed = await s.call(`agent_resume`, {
         jobId: replacementId,
         message: 'continue handoff',
       });

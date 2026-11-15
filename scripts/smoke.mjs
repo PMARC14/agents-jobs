@@ -1,0 +1,754 @@
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
+import { execFile } from 'node:child_process';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { processTreeAlive } from '../dist/jobs/proc.js';
+
+const execFileAsync = promisify(execFile);
+const ALL_CONNECTORS = ['codex', 'agy'];
+const EFFORT_SUFFIXES = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const DEFAULT_TIMEOUT_SEC = 180;
+const REQUIRED_TOOLS = [
+  'health',
+  'codex_agent',
+  'codex_usage',
+  'agy_agent',
+  'agy_usage',
+  'agent_status',
+  'agent_result',
+  'agent_answer',
+  'agent_stop',
+  'agent_message',
+  'agent_list',
+];
+
+function parseArgs(argv) {
+  let only = [...ALL_CONNECTORS];
+  const required = new Set();
+  let timeoutSec = DEFAULT_TIMEOUT_SEC;
+  let full = false;
+
+  const takeValue = (flag, index) => {
+    const arg = argv[index];
+    const eq = arg.indexOf('=');
+    if (eq !== -1) return { value: arg.slice(eq + 1), nextIndex: index };
+    if (index + 1 >= argv.length) throw new Error(`Missing value for ${flag}`);
+    return { value: argv[index + 1], nextIndex: index + 1 };
+  };
+
+  const parseConnectors = (flag, raw) => {
+    const items = raw.split(',').map(s => s.trim()).filter(Boolean);
+    if (!items.length) throw new Error(`${flag} requires at least one connector (codex, agy)`);
+    for (const item of items) {
+      if (!ALL_CONNECTORS.includes(item)) {
+        throw new Error(`Unknown connector in ${flag}: ${item} (expected codex or agy)`);
+      }
+    }
+    return [...new Set(items)];
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') {
+      console.log(
+        'Usage: node scripts/smoke.mjs [--only codex|agy] [--require codex,agy] [--timeout <s>] [--full]'
+      );
+      process.exit(0);
+    }
+    if (arg === '--full') {
+      full = true;
+      continue;
+    }
+    if (arg === '--only' || arg.startsWith('--only=')) {
+      const { value, nextIndex } = takeValue('--only', i);
+      only = parseConnectors('--only', value);
+      i = nextIndex;
+      continue;
+    }
+    if (arg === '--require' || arg.startsWith('--require=')) {
+      const { value, nextIndex } = takeValue('--require', i);
+      for (const item of parseConnectors('--require', value)) required.add(item);
+      i = nextIndex;
+      continue;
+    }
+    if (arg === '--timeout' || arg.startsWith('--timeout=')) {
+      const { value, nextIndex } = takeValue('--timeout', i);
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        throw new Error(`--timeout must be a positive number of seconds, got: ${value}`);
+      }
+      timeoutSec = parsed;
+      i = nextIndex;
+      continue;
+    }
+    throw new Error(`Unknown option: ${arg}`);
+  }
+
+  return { only: new Set(only), required, timeoutSec, full };
+}
+
+const singleLine = text => String(text ?? '').replace(/\s+/g, ' ').trim();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const recordPath = (home, jobId) => join(home, 'jobs', jobId, 'meta.json');
+
+function readJsonSafe(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+function listJobIds(home) {
+  const jobsDir = join(home, 'jobs');
+  if (!existsSync(jobsDir)) return [];
+  return readdirSync(jobsDir).filter(name => /^[a-zA-Z0-9-]+$/.test(name));
+}
+
+function getLightModel(registry, connector) {
+  const entry = registry?.categories?.light?.[connector];
+  if (typeof entry === 'string' && entry.trim()) return entry.trim();
+  if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[0].trim()) return entry[0].trim();
+  return undefined;
+}
+
+function getRegistryModels(registry, connector) {
+  const found = [];
+  const seen = new Set();
+  const collect = source => {
+    if (!source || typeof source !== 'object') return;
+    for (const [category, entry] of Object.entries(source)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const raw = entry[connector];
+      const effort = typeof entry.effort === 'string' ? entry.effort.trim() : undefined;
+      const values = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : [];
+      for (const value of values) {
+        if (typeof value !== 'string' || !value.trim()) continue;
+        const model = value.trim();
+        const key = `${model}\0${effort ?? ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        found.push({ category, model, effort });
+      }
+    }
+  };
+  collect(registry?.categories);
+  collect(registry?.substitutes);
+  return found;
+}
+
+function matchRegistryModel(entry, cliSet) {
+  if (cliSet.has(entry.model)) return `${entry.model}=exact`;
+  if (entry.effort) {
+    const suffixed = `${entry.model}-${entry.effort}`;
+    if (cliSet.has(suffixed)) return `${entry.model}+${entry.effort}->${suffixed}`;
+    return undefined;
+  }
+  const variant = EFFORT_SUFFIXES.map(e => `${entry.model}-${e}`).find(v => cliSet.has(v));
+  return variant ? `${entry.model}->${variant}` : undefined;
+}
+
+async function callToolJson(client, name, args, timeoutMs, onProgress) {
+  const result = await client.callTool(
+    { name, arguments: args },
+    undefined,
+    { timeout: timeoutMs, ...(onProgress ? { onprogress: onProgress } : {}) }
+  );
+  const text = Array.isArray(result?.content)
+    ? result.content.find(item => item?.type === 'text' && typeof item.text === 'string')?.text ?? ''
+    : '';
+  if (result?.isError) {
+    throw new Error(singleLine(text || `${name} returned isError=true`));
+  }
+  if (text) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      if (result?.structuredContent) return result.structuredContent;
+      throw new Error(`${name} returned non-JSON text: ${singleLine(text.slice(0, 200))}`);
+    }
+  }
+  if (result?.structuredContent) return result.structuredContent;
+  throw new Error(`${name} returned empty content`);
+}
+
+function extractJobIdFromProgress(progress) {
+  const message = typeof progress?.message === 'string' ? progress.message : '';
+  return /^(?:codex|agy)\s+([a-zA-Z0-9-]+)\s+/.exec(message)?.[1];
+}
+
+function resolveNewJobId(home, beforeIds, trackedId) {
+  return trackedId ?? listJobIds(home).find(id => !beforeIds.has(id));
+}
+
+async function safeStopJob(client, jobId) {
+  if (!jobId) return;
+  try {
+    await callToolJson(client, 'agent_stop', { jobId }, 15000);
+  } catch {
+    /* Best-effort cleanup so a failed check never leaves a worker running. */
+  }
+}
+
+async function findRemainingProcesses(jobId, rootPid) {
+  if (process.platform !== 'win32') return [];
+  const ps = join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe'
+  );
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    `$jobId = ${JSON.stringify(jobId)}`,
+    `$rootPid = ${Number.isInteger(rootPid) ? rootPid : -1}`,
+    '$selfPid = $PID',
+    `$smokePid = ${process.pid}`,
+    '@(Get-CimInstance Win32_Process | Where-Object {',
+    '  $_.ProcessId -ne $selfPid -and $_.ProcessId -ne $smokePid -and (',
+    '    ($rootPid -gt 0 -and $_.ParentProcessId -eq $rootPid) -or',
+    '    ($_.CommandLine -and $_.CommandLine.Contains($jobId))',
+    '  )',
+    '} | Select-Object ProcessId,Name,ParentProcessId) | ConvertTo-Json -Compress',
+  ].join('; ');
+  try {
+    const { stdout } = await execFileAsync(
+      ps,
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: 10000 }
+    );
+    const trimmed = stdout.trim();
+    if (!trimmed || trimmed === 'null') return [];
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    return [];
+  }
+}
+
+async function waitForTreeDead(home, jobId, preStopMeta) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const postMeta = readJsonSafe(recordPath(home, jobId)) ?? preStopMeta;
+    const alive = await processTreeAlive(postMeta?.process, postMeta?.descendants ?? []);
+    const remaining = await findRemainingProcesses(jobId, postMeta?.process?.pid);
+    if (!alive && remaining.length === 0 && postMeta?.reserved !== true) {
+      return { dead: true };
+    }
+    await sleep(200);
+  }
+  const postMeta = readJsonSafe(recordPath(home, jobId)) ?? preStopMeta;
+  const alive = await processTreeAlive(postMeta?.process, postMeta?.descendants ?? []);
+  const remaining = await findRemainingProcesses(jobId, postMeta?.process?.pid);
+  return { dead: !alive && remaining.length === 0, alive, remaining };
+}
+
+function startBackgroundLaunch(client, toolName, args, timeoutMs, onJobId) {
+  let settled = false;
+  const promise = callToolJson(client, toolName, args, timeoutMs, p => onJobId(extractJobIdFromProgress(p)))
+    .then(value => {
+      settled = true;
+      return { ok: true, value };
+    })
+    .catch(error => {
+      settled = true;
+      return { ok: false, error };
+    });
+  return { promise, isSettled: () => settled };
+}
+
+async function checkHealth(client, options, stepTimeoutMs, getStderr, report) {
+  const ready = { codex: false, agy: false };
+  const reason = { codex: 'not checked', agy: 'not checked' };
+  try {
+    const { tools } = await client.listTools(undefined, { timeout: stepTimeoutMs });
+    const names = new Set(tools.map(tool => tool.name));
+    for (const expected of REQUIRED_TOOLS) {
+      if (!names.has(expected)) throw new Error(`Missing MCP tool: ${expected}`);
+    }
+    const health = await callToolJson(client, 'health', {}, stepTimeoutMs);
+    const parts = [];
+    const missingRequired = [];
+    for (const id of ALL_CONNECTORS) {
+      const entry = health?.connectors?.[id];
+      const available = Boolean(
+        entry?.available && entry?.installed && entry?.authenticated && entry?.jobsEnabled !== false
+      );
+      ready[id] = available;
+      reason[id] = available
+        ? `${entry.version ?? 'ready'}`
+        : (entry?.reason ?? 'CLI unavailable or signed out');
+      if (!available && options.required.has(id)) {
+        missingRequired.push(`${id} (${reason[id]})`);
+      }
+      if (options.only.has(id) || options.required.has(id)) {
+        parts.push(available ? `${id}=${entry.version ?? 'ok'}` : `${id}=unavailable (${reason[id]})`);
+      }
+    }
+    if (missingRequired.length) {
+      report('health', 'FAIL', `required CLI unavailable: ${missingRequired.join('; ')}`);
+    } else {
+      const serverVer = client.getServerVersion()?.version ?? 'unknown';
+      report('health', 'PASS', `server ${serverVer} (${tools.length} tools); ${parts.join(', ')}`);
+    }
+    return { health, ready, reason };
+  } catch (error) {
+    const stderr = getStderr().trim();
+    const detail = stderr ? `${error.message} | stderr: ${singleLine(stderr)}` : error.message;
+    report('health', 'FAIL', detail);
+    return { health: undefined, ready, reason };
+  }
+}
+
+async function checkUsage(client, id, stepTimeoutMs, report) {
+  try {
+    const usage = await callToolJson(client, `${id}_usage`, {}, stepTimeoutMs);
+    if (!usage?.available) throw new Error(usage?.reason || 'usage.available is false');
+    if (id === 'codex') {
+      const windows = [usage.fiveHour && '5h', usage.weekly && 'weekly'].filter(Boolean);
+      if (!windows.length) throw new Error('codex_usage returned no fiveHour or weekly window');
+      report(`${id}/usage`, 'PASS', `source=${usage.source ?? 'unknown'}, windows=${windows.join('+')}`);
+      return;
+    }
+    const groups = Array.isArray(usage.groups) ? usage.groups : [];
+    const windows = groups.flatMap(g =>
+      [g.fiveHour && `${g.short}:5h`, g.weekly && `${g.short}:weekly`].filter(Boolean)
+    );
+    if (!windows.length) throw new Error('agy_usage returned no quota windows');
+    report(
+      `${id}/usage`,
+      'PASS',
+      `source=${usage.source ?? 'unknown'}, windows=${windows.length} (${windows.slice(0, 4).join(', ')})`
+    );
+  } catch (error) {
+    report(`${id}/usage`, 'FAIL', error.message);
+  }
+}
+
+function checkModels(health, registry, hasRegistry, id, report) {
+  try {
+    const expected = getRegistryModels(registry, id);
+    if (!expected.length) {
+      report(
+        `${id}/models`,
+        'SKIP',
+        hasRegistry ? `models.json names no models for ${id}` : 'models.json not present in real home'
+      );
+      return;
+    }
+    const serverModels = health?.connectors?.[id]?.models;
+    const cliModels = Array.isArray(serverModels) ? serverModels : [];
+    if (!cliModels.length) throw new Error(`health.connectors.${id}.models is empty`);
+    const cliSet = new Set(cliModels);
+    const matched = [];
+    const missing = [];
+    for (const entry of expected) {
+      const form = matchRegistryModel(entry, cliSet);
+      if (form) matched.push(form);
+      else missing.push(`${entry.model}${entry.effort ? `+${entry.effort}` : ''} (${entry.category})`);
+    }
+    if (missing.length) {
+      throw new Error(`missing from CLI list [${cliModels.join(', ')}]: ${missing.join(', ')}`);
+    }
+    report(
+      `${id}/models`,
+      'PASS',
+      `matched ${matched.length}/${expected.length} (${matched.join(', ')}; ${cliModels.length} CLI models)`
+    );
+  } catch (error) {
+    report(`${id}/models`, 'FAIL', error.message);
+  }
+}
+
+async function checkPlain(client, ctx, id, lightModel, report) {
+  const beforeIds = new Set(listJobIds(ctx.tempHome));
+  let trackedId;
+  try {
+    const args = {
+      prompt: 'Reply with the single word ok.',
+      cwd: ctx.workDir,
+      mode: 'read',
+      ...(lightModel ? { model: lightModel } : {}),
+      effort: 'low',
+    };
+    const res = await callToolJson(client, `${id}_agent`, args, ctx.stepTimeoutMs, p => {
+      trackedId ??= extractJobIdFromProgress(p);
+    });
+    trackedId ??= res.jobId;
+    if (!res.jobId) throw new Error('launch response missing jobId');
+    if (
+      !res.capabilities ||
+      typeof res.capabilities !== 'object' ||
+      !('steering' in res.capabilities) ||
+      !('approvals' in res.capabilities) ||
+      !('resume' in res.capabilities)
+    ) {
+      throw new Error(`launch response missing capabilities: ${JSON.stringify(res.capabilities)}`);
+    }
+    if (typeof res.seq !== 'number' || res.seq < 1) {
+      throw new Error(`launch response missing valid seq (got ${JSON.stringify(res.seq)})`);
+    }
+    if (res.event !== 'stopped') {
+      throw new Error(`expected event=stopped, got ${res.event} (state=${res.state})`);
+    }
+    if (res.state !== 'completed') {
+      throw new Error(`expected state=completed, got ${res.state} (${res.error ?? res.reason ?? 'no error'})`);
+    }
+    if (typeof res.final !== 'string' || !/\bok\b/i.test(res.final)) {
+      throw new Error(`final text does not contain ok: ${JSON.stringify(res.final)}`);
+    }
+    const fetched = await callToolJson(client, 'agent_result', { jobId: res.jobId }, ctx.stepTimeoutMs);
+    if (typeof fetched.seq !== 'number' || fetched.seq !== res.seq) {
+      throw new Error(`agent_result seq mismatch: ${fetched.seq} vs ${res.seq}`);
+    }
+    if (!fetched.capabilities || typeof fetched.capabilities !== 'object') {
+      throw new Error('agent_result missing capabilities');
+    }
+    if (typeof fetched.final !== 'string' || !/\bok\b/i.test(fetched.final)) {
+      throw new Error(`agent_result final missing ok: ${JSON.stringify(fetched.final)}`);
+    }
+    report(
+      `${id}/plain`,
+      'PASS',
+      `job ${res.jobId} model=${res.model ?? 'default'} seq=${res.seq} capabilities=${res.capabilities.steering}/${res.capabilities.approvals} final=${JSON.stringify(singleLine(res.final).slice(0, 40))}`
+    );
+  } catch (error) {
+    const jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
+    await safeStopJob(client, jobId);
+    report(`${id}/plain`, 'FAIL', error.message, jobId);
+  }
+}
+
+async function checkQuestion(client, ctx, id, lightModel, report) {
+  const beforeIds = new Set(listJobIds(ctx.tempHome));
+  let trackedId;
+  const deadline = Date.now() + ctx.stepTimeoutMs;
+  try {
+    const args = {
+      prompt:
+        "Call the ask_orchestrator tool with the question 'Which colour?'. Then reply with exactly the answer you receive.",
+      cwd: ctx.workDir,
+      mode: 'read',
+      ...(lightModel ? { model: lightModel } : {}),
+      effort: 'low',
+    };
+    const qRes = await callToolJson(client, `${id}_agent`, args, ctx.stepTimeoutMs, p => {
+      trackedId ??= extractJobIdFromProgress(p);
+    });
+    trackedId ??= qRes.jobId;
+    if (!qRes.jobId) throw new Error('launch response missing jobId');
+    if (qRes.event !== 'question') {
+      throw new Error(
+        `expected event=question, got event=${qRes.event} state=${qRes.state} final=${JSON.stringify(singleLine(qRes.final).slice(0, 80))}`
+      );
+    }
+    const qid = qRes.awaitingInput?.qid;
+    const aRes = await callToolJson(
+      client,
+      'agent_answer',
+      { jobId: qRes.jobId, answer: 'blue', ...(qid ? { qid } : {}) },
+      Math.max(5000, deadline - Date.now())
+    );
+    if (!aRes.responded) throw new Error(`agent_answer responded=false: ${JSON.stringify(aRes)}`);
+    if (aRes.event !== 'stopped') {
+      throw new Error(`expected event=stopped after answer, got ${aRes.event} (state=${aRes.state})`);
+    }
+    if (aRes.state !== 'completed') {
+      throw new Error(`expected state=completed after answer, got ${aRes.state} (${aRes.error ?? aRes.reason ?? 'no error'})`);
+    }
+    if (typeof aRes.final !== 'string' || !/blue/i.test(aRes.final)) {
+      throw new Error(`final text does not contain blue: ${JSON.stringify(aRes.final)}`);
+    }
+    report(
+      `${id}/question`,
+      'PASS',
+      `job ${qRes.jobId} question->blue->completed seq=${aRes.seq} final=${JSON.stringify(singleLine(aRes.final).slice(0, 40))}`
+    );
+  } catch (error) {
+    const jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
+    await safeStopJob(client, jobId);
+    report(`${id}/question`, 'FAIL', error.message, jobId);
+  }
+}
+
+async function checkStop(client, ctx, id, lightModel, report) {
+  const beforeIds = new Set(listJobIds(ctx.tempHome));
+  let trackedId;
+  const deadline = Date.now() + ctx.stepTimeoutMs;
+  const remainingMs = () => Math.max(1000, deadline - Date.now());
+  const launch = startBackgroundLaunch(
+    client,
+    `${id}_agent`,
+    {
+      prompt: 'Count slowly from 1 to 500, one number per line.',
+      cwd: ctx.workDir,
+      mode: 'read',
+      ...(lightModel ? { model: lightModel } : {}),
+      effort: 'low',
+    },
+    ctx.stepTimeoutMs,
+    jid => {
+      trackedId ??= jid;
+    }
+  );
+  try {
+    let jobId;
+    let startedMeta;
+    while (Date.now() < deadline) {
+      jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
+      if (jobId) {
+        const meta = readJsonSafe(recordPath(ctx.tempHome, jobId));
+        if (meta?.state === 'running' && meta.process?.pid) {
+          startedMeta = meta;
+          break;
+        }
+        if (meta && !['queued', 'running'].includes(meta.state)) {
+          throw new Error(`job ${jobId} ended (${meta.state}) before agent_stop could run`);
+        }
+      }
+      if (launch.isSettled()) {
+        const settled = await launch.promise;
+        throw new Error(
+          settled.ok
+            ? `job settled (${settled.value?.state}) before agent_stop could run`
+            : `launch failed before running: ${settled.error.message}`
+        );
+      }
+      await sleep(200);
+    }
+    if (!jobId || !startedMeta) throw new Error('timed out waiting for job to start with PID');
+
+    const stopRes = await callToolJson(client, 'agent_stop', { jobId }, Math.min(30000, remainingMs()));
+    if (stopRes.state !== 'killed') {
+      throw new Error(`agent_stop returned state=${stopRes.state}, expected killed`);
+    }
+    const outcome = await Promise.race([
+      launch.promise,
+      sleep(Math.min(15000, remainingMs())).then(() => ({ timeout: true })),
+    ]);
+    if (outcome?.timeout) throw new Error('blocked launch call did not settle after agent_stop');
+    if (outcome.ok && outcome.value?.state !== 'killed') {
+      throw new Error(`launch settled with state=${outcome.value?.state}, expected killed`);
+    }
+    const cleanup = await waitForTreeDead(ctx.tempHome, jobId, startedMeta);
+    if (!cleanup.dead) {
+      throw new Error(
+        `lingering process after agent_stop (alive=${cleanup.alive}, remaining=${JSON.stringify(cleanup.remaining)})`
+      );
+    }
+    report(`${id}/stop`, 'PASS', `job ${jobId} pid=${startedMeta.process.pid} killed; no process left running`);
+  } catch (error) {
+    const jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
+    await safeStopJob(client, jobId);
+    await Promise.race([launch.promise, sleep(2000)]);
+    report(`${id}/stop`, 'FAIL', error.message, jobId);
+  }
+}
+
+async function checkCodexSteer(client, ctx, lightModel, report) {
+  const beforeIds = new Set(listJobIds(ctx.tempHome));
+  let trackedId;
+  const deadline = Date.now() + ctx.stepTimeoutMs;
+  const remainingMs = () => Math.max(1000, deadline - Date.now());
+  const launch = startBackgroundLaunch(
+    client,
+    'codex_agent',
+    {
+      prompt: 'Count slowly from 1 to 200, one number per line.',
+      cwd: ctx.workDir,
+      mode: 'read',
+      transport: 'app-server',
+      ...(lightModel ? { model: lightModel } : {}),
+      effort: 'low',
+    },
+    ctx.stepTimeoutMs,
+    jid => {
+      trackedId ??= jid;
+    }
+  );
+  try {
+    let jobId;
+    while (Date.now() < deadline) {
+      jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
+      if (jobId) {
+        const meta = readJsonSafe(recordPath(ctx.tempHome, jobId));
+        if (meta?.state === 'running' && meta.sessionId) {
+          let stdout = '';
+          try {
+            stdout = readFileSync(join(ctx.tempHome, 'jobs', jobId, 'stdout'), 'utf8');
+          } catch {
+            stdout = '';
+          }
+          if (stdout.includes('"turn/started"')) break;
+        }
+        if (meta && !['queued', 'running'].includes(meta.state)) {
+          throw new Error(`job ${jobId} ended (${meta.state}) before steer`);
+        }
+      }
+      if (launch.isSettled()) {
+        const settled = await launch.promise;
+        throw new Error(
+          settled.ok
+            ? `job settled (${settled.value?.state}) before steer`
+            : `launch failed before steer: ${settled.error.message}`
+        );
+      }
+      await sleep(200);
+    }
+    if (!jobId) throw new Error('timed out waiting for active app-server turn');
+
+    const steerRes = await callToolJson(
+      client,
+      'agent_message',
+      { jobId, message: 'Stop counting now and reply with the single word steered.' },
+      remainingMs()
+    );
+    if (steerRes.jobId !== jobId || steerRes.delivered !== 'mid-turn') {
+      throw new Error(`unexpected steer ack: ${JSON.stringify(steerRes)} (expected delivered=mid-turn)`);
+    }
+    const finalOutcome = await Promise.race([
+      launch.promise,
+      sleep(remainingMs()).then(() => ({ timeout: true })),
+    ]);
+    if (finalOutcome?.timeout) throw new Error('steered job did not finish before step timeout');
+    if (!finalOutcome.ok) throw new Error(`steered job failed: ${finalOutcome.error.message}`);
+    if (finalOutcome.value?.state !== 'completed') {
+      throw new Error(`steered job ended with state=${finalOutcome.value?.state}`);
+    }
+    report(
+      'codex/steer',
+      'PASS',
+      `job ${jobId} delivered=${steerRes.delivered}, finalState=${finalOutcome.value.state}`
+    );
+  } catch (error) {
+    const jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
+    await safeStopJob(client, jobId);
+    await Promise.race([launch.promise, sleep(2000)]);
+    report('codex/steer', 'FAIL', error.message, jobId);
+  }
+}
+
+function skipConnector(id, reason, full, report) {
+  for (const check of ['usage', 'models', 'plain', 'question', 'stop']) {
+    report(`${id}/${check}`, 'SKIP', reason);
+  }
+  if (id === 'codex') {
+    report('codex/steer', 'SKIP', full ? reason : 'requires --full');
+  }
+}
+
+async function run() {
+  const options = parseArgs(process.argv.slice(2));
+  const stepTimeoutMs = options.timeoutSec * 1000;
+  const realModelsPath = join(homedir(), '.agent-jobs', 'models.json');
+  const tempHome = mkdtempSync(join(tmpdir(), 'agent-jobs-smoke-'));
+  const workDir = join(tempHome, 'cwd');
+  mkdirSync(workDir, { recursive: true });
+
+  let hasModelsRegistry = false;
+  if (existsSync(realModelsPath)) {
+    copyFileSync(realModelsPath, join(tempHome, 'models.json'));
+    hasModelsRegistry = true;
+  }
+  const registry = hasModelsRegistry ? readJsonSafe(join(tempHome, 'models.json')) : undefined;
+
+  const results = [];
+  const report = (name, status, reason, jobId) => {
+    const suffix =
+      status === 'FAIL' && jobId ? `; jobId=${jobId} record=${recordPath(tempHome, jobId)}` : '';
+    results.push({ name, status, reason, jobId });
+    console.log(`[${status}] ${name}: ${singleLine(reason)}${suffix}`);
+  };
+
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL('../dist/index.js', import.meta.url))],
+    env: {
+      ...process.env,
+      AGENT_JOBS_HOME: tempHome,
+      AGENT_JOBS_CLAUDE_USAGE_DIR: join(tempHome, 'claude-usage'),
+    },
+    stderr: 'pipe',
+  });
+  let serverStderr = '';
+  transport.stderr?.on('data', chunk => {
+    serverStderr = (serverStderr + String(chunk)).slice(-4000);
+  });
+
+  const client = new Client({ name: 'agent-jobs-smoke', version: '1.0.0' });
+  const ctx = { tempHome, workDir, stepTimeoutMs };
+
+  try {
+    let healthState;
+    try {
+      await client.connect(transport, { timeout: stepTimeoutMs });
+      healthState = await checkHealth(client, options, stepTimeoutMs, () => serverStderr, report);
+    } catch (error) {
+      const detail = serverStderr.trim()
+        ? `${error.message} | stderr: ${singleLine(serverStderr)}`
+        : error.message;
+      report('health', 'FAIL', detail);
+      healthState = { health: undefined, ready: { codex: false, agy: false }, reason: {} };
+    }
+
+    for (const id of ALL_CONNECTORS) {
+      if (!healthState.health) {
+        skipConnector(id, 'skipped because health failed', options.full, report);
+        continue;
+      }
+      if (!options.only.has(id)) {
+        skipConnector(id, `excluded by --only ${[...options.only].join(',')}`, options.full, report);
+        continue;
+      }
+      if (!healthState.ready[id]) {
+        skipConnector(id, `CLI unavailable: ${healthState.reason[id]}`, options.full, report);
+        continue;
+      }
+
+      const lightModel = getLightModel(registry, id);
+      await checkUsage(client, id, stepTimeoutMs, report);
+      checkModels(healthState.health, registry, hasModelsRegistry, id, report);
+      await checkPlain(client, ctx, id, lightModel, report);
+      await checkQuestion(client, ctx, id, lightModel, report);
+      await checkStop(client, ctx, id, lightModel, report);
+
+      if (id === 'codex') {
+        if (!options.full) report('codex/steer', 'SKIP', 'requires --full');
+        else await checkCodexSteer(client, ctx, lightModel, report);
+      }
+    }
+  } finally {
+    try { await client.close(); } catch { /* ignore */ }
+    try { await transport.close(); } catch { /* ignore */ }
+
+    const failed = results.filter(r => r.status === 'FAIL').length;
+    const passed = results.filter(r => r.status === 'PASS').length;
+    const skipped = results.filter(r => r.status === 'SKIP').length;
+    if (failed > 0) {
+      console.log(`Summary: ${passed} passed, ${skipped} skipped, ${failed} failed`);
+      console.log(`Kept temp AGENT_JOBS_HOME for inspection: ${tempHome}`);
+      process.exitCode = 1;
+    } else {
+      rmSync(tempHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      console.log(`Summary: ${passed} passed, ${skipped} skipped, 0 failed`);
+    }
+  }
+}
+
+run().catch(error => {
+  console.error(`[FAIL] smoke: ${error?.stack || error}`);
+  process.exitCode = 1;
+});

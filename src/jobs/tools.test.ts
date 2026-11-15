@@ -15,24 +15,24 @@ test('portable registration exposes prefixed tools with bounded schemas and expl
       tools.map(tool => tool.name),
       [
         'codex_agent',
-        'codex_agent_status',
-        'codex_agent_result',
-        'codex_agent_follow',
-        'codex_agent_message',
-        'codex_agent_resume',
-        'codex_agent_answer',
-        'codex_agent_stop',
-        'codex_agent_list',
-        'codex_agent_read',
-        'codex_agent_retry',
-        'codex_agent_collect',
+        'agent_status',
+        'agent_result',
+        'agent_follow',
+        'agent_message',
+        'agent_resume',
+        'agent_answer',
+        'agent_stop',
+        'agent_list',
+        'agent_read',
+        'agent_retry',
+        'agent_collect',
       ]
     );
     assert.equal(tools[0].title, 'Codex agent');
     assert.match(tools[0].description, /^Launch a background Codex agent/);
     for (const tool of tools)
       assert.ok(JSON.stringify(zodToJsonSchema(tool.zodSchema)).includes('object'));
-    for (const tool of tools.slice(1)) assert.equal(tool.title, `Codex agent: ${tool.name.slice('codex_agent_'.length)}`);
+    for (const tool of tools.slice(1)) assert.equal(tool.title, `Agent: ${tool.name.slice('agent_'.length)}`);
     const agy: JobTool[] = [];
     registerJobTools(agy, 'agy', manager);
     assert.deepEqual(agy.map(t => t.name), tools.map(t => t.name.replace('codex_', 'agy_')));
@@ -42,10 +42,10 @@ test('portable registration exposes prefixed tools with bounded schemas and expl
     assert.equal(start.zodSchema.parse({ prompt: 'p', cwd: f.home }).mode, 'read');
     assert.equal(start.zodSchema.parse({ prompt: 'p', cwd: f.home, mode: 'full' }).mode, 'full');
     assert.throws(() => tools[2].zodSchema.parse({ jobId: 'a', waitSec: 11 }));
-    const watch = tools.find(tool => tool.name === 'codex_agent_follow')!;
+    const watch = tools.find(tool => tool.name === 'agent_follow')!;
     assert.equal(watch.zodSchema.parse({ jobId: 'a' }).maxWaitSec, 1800);
     assert.throws(() => watch.zodSchema.parse({ jobId: 'a', maxWaitSec: 7201 }));
-    const read = tools.find(tool => tool.name === 'codex_agent_read')!;
+    const read = tools.find(tool => tool.name === 'agent_read')!;
     assert.throws(() => read.zodSchema.parse({ jobId: 'a', name: 'stdout', limit: 20001 }));
     await assert.rejects(() => start.execute({ cwd: f.home }), /exactly one/);
     await assert.rejects(

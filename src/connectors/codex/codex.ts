@@ -20,6 +20,13 @@ interface CodexUsageOptions extends UsageCacheOptions {
 
 export class CodexConnector implements Connector {
   readonly id = 'codex';
+  readonly capabilities = { steering: 'mid-turn', approvals: 'native', resume: true } as const;
+
+  capabilitiesFor(job: Pick<JobSpec, 'transport'>) {
+    return job.transport === 'exec'
+      ? { steering: 'none', approvals: 'none', resume: true } as const
+      : this.capabilities;
+  }
   readonly reviewModel = 'gpt-6-astra';
   readonly defaultTransport = 'app-server' as const;
 
