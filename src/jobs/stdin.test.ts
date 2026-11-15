@@ -1,20 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
+import { text as streamText } from 'node:stream/consumers';
 import { updateStdin } from './stdin.js';
 import { writeFileSync } from 'node:fs';
 import { JobManager } from './manager.js';
 import { fakeConnector, fixture, until } from './test-helpers.js';
 import type { StdinHandler } from './stdin.js';
 
-test('stdin actions write once, close, and ignore later actions', () => {
+test('stdin actions write once, close, and ignore later actions', async () => {
   const pipe = new PassThrough();
   updateStdin(pipe, { write: 'first' });
   assert.equal(pipe.writableEnded, false);
   updateStdin(pipe, { write: 'second', close: true });
   updateStdin(pipe, { write: 'ignored', close: true });
-  assert.equal(pipe.read().toString(), 'firstsecond');
   assert.equal(pipe.writableEnded, true);
+  assert.equal(await streamText(pipe), 'firstsecond');
 });
 
 test('stdin actions ignore synchronous pipe errors on write and close', () => {
