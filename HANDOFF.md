@@ -30,13 +30,13 @@ The server race, lifecycle and diagnostic bugs were found in this session by Cod
 - Merged runtime changes: lint passed, 18 focused regressions passed, and one full suite passed 503/503.
 - The repeat passed 501/503 with two MCP timeouts while Modern Standby overlapped the run (09:52–12:22 local, 2026-11-15). All three targeted MCP cases passed immediately afterward. This is not a passing repeat. Evidence: `.test-tmp/handoff-validation-ready.*` and `.test-tmp/handoff-validation-second.*` in the retained worktree.
 - CI passed all seven OS/Node jobs and package validation on the runtime changes. Consult GitHub for later merge/head checks.
-- Astra completed the original server/companion reviews and one server-fix review. A subsequent request hit its usage limit; final independent review remains incomplete.
+- Astra completed the original server/companion reviews and one server-fix review. Argon high completed an independent static review and citation audit at `a4e9839`: [Argon report](docs/reviews/2026-11-15-argon-review.md). Its retained findings require triage; this review does not close the runtime validation gates.
 
 ## Remaining work
 
 1. Run an uninterrupted repeat full suite with the machine awake, preferably on AC. Use the companion `hold` skill for long validation. Rerun lint and both full suites if code changes.
 2. Repeat the paired-suite load experiment against the final build, without rebuilding between concurrent runs. Confirm cleanup and expiry behavior separately from test readiness.
-3. Complete final independent review. Any follow-up fixes land through a new PR.
+3. Triage the retained findings in the Argon report. Reproduce code defects before implementation; land follow-up fixes through new PRs and rerun affected checks.
 4. Coordinate the permanent build and installers with other chats. Run `npm run smoke -- --full` against the matching build, then restart Claude Code and verify one real task wake. Smoke spends real CLI quota. The 2026-11-14 installed baseline passed agy 6/6 and Codex 7/7; those results do not validate these fixes.
 5. Review the companion supervisor proposal before implementation. No supervisor, Windows sandbox backend or multi-account implementation exists yet.
 6. After retaining needed evidence and completing integration, remove obsolete worktrees and branches.
