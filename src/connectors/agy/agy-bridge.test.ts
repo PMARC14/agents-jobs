@@ -11,7 +11,7 @@ import { fixture, until } from '../../jobs/test-helpers.js';
 
 const installer = resolve('scripts/install-agy-bridge.sh').replace(/\\/g, '/');
 const bash =
-  process.env.AGENT_JOBS_BASH ??
+  process.env.AGENTS_JOBS_BASH ??
   process.env.CLAUDE_CODE_GIT_BASH_PATH ??
   (process.platform === 'win32'
     ? join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git/bin/bash.exe')
@@ -66,6 +66,44 @@ test('global bridge installer is idempotent, backs up originals and preserves ot
   }
 });
 
+test('global bridge installer removes legacy bridge entries on install and uninstall', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy installer legacy '));
+  const config = join(dir, 'mcp_config.json');
+  const oldRepo = ['agent', 'jobs'].join('-');
+  const run = (...args: string[]) =>
+    spawn.sync(bash, [installer, ...args], {
+      env: { ...process.env, AGY_MCP_CONFIG_PATH: config },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  const seed = () =>
+    writeFileSync(
+      config,
+      JSON.stringify({
+        mcpServers: {
+          other: { command: 'user-command' },
+          old_repo: { command: 'node', args: [`C:\\Users\\test\\Git\\${oldRepo}\\dist\\bridge\\agent-bridge.js`] },
+          old_home: { command: `C:/Users/test/.${oldRepo}/bridge/agent-bridge.js`, args: [] },
+        },
+      })
+    );
+  try {
+    seed();
+    assert.equal(run().status, 0);
+    const installed = JSON.parse(readFileSync(config, 'utf8'));
+    assert.deepEqual(Object.keys(installed.mcpServers).sort(), ['agent_bridge', 'other']);
+    assert.equal(
+      installed.mcpServers.agent_bridge.args[0],
+      fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url))
+    );
+    seed();
+    assert.equal(run('--uninstall').status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')).mcpServers, { other: { command: 'user-command' } });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('shared runner passes worker identity through agy spawn env to an inheriting fake MCP child', async () => {
   const f = fixture();
   const connector = new AgyConnector({
@@ -82,7 +120,7 @@ test('shared runner passes worker identity through agy spawn env to an inheritin
     f.script,
     `
     const { spawnSync } = require("node:child_process");
-    const script = 'console.log(JSON.stringify({ id: process.env.AGENT_JOB_ID, home: process.env.AGENT_JOBS_HOME }))';
+    const script = 'console.log(JSON.stringify({ id: process.env.AGENT_JOB_ID, home: process.env.AGENTS_JOBS_HOME }))';
     const child = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', windowsHide: true });
     process.stdin.resume();
     process.stdin.on('end', () => console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: child.stdout.trim() } })));
@@ -110,7 +148,7 @@ test('shared runner passes worker identity through agy spawn env to an inheritin
 test('bridge without worker env advertises no tools and exits quietly on EOF', async () => {
   const env = { ...process.env };
   delete env.AGENT_JOB_ID;
-  delete env.AGENT_JOBS_HOME;
+  delete env.AGENTS_JOBS_HOME;
   const child = spawn(
     process.execPath,
     [fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url))],

@@ -6,7 +6,7 @@ export const AGY_HOOK_TIMEOUT_SEC = 86400;
 export const agyHooksPath = () => join(homedir(), '.gemini', 'config', 'hooks.json');
 /** Stable shim outside the checkout, so rebuilding or deleting dist never breaks the registered command. */
 export const agyShimPath = () =>
-  process.env.AGY_HOOKS_SHIM_PATH || join(homedir(), '.agent-jobs', 'hooks', 'agy-pretool.mjs');
+  process.env.AGY_HOOKS_SHIM_PATH || join(homedir(), '.agents-jobs', 'hooks', 'agy-pretool.mjs');
 /**
  * agy runs Windows hooks through cmd /c and mangles quoted paths, so Windows registers the
  * installer's .cmd launcher by a path relative to hooks.json (the hook's working directory).
@@ -25,7 +25,7 @@ export function requireAgyHook(path: string, timeoutMin: number) {
   } catch {
     /* report below */
   }
-  const entry = hooks?.['agent-jobs-approvals'];
+  const entry = hooks?.['agents-jobs-approvals'];
   const handlers = entry?.enabled === false ? undefined : entry?.PreToolUse;
   const installed =
     Array.isArray(handlers) &&

@@ -5,7 +5,7 @@ import type { Connector, JobMeta, JobSpec } from './connector.js';
 import { readConfig } from './config.js';
 
 export function fixture() {
-  const home = mkdtempSync(join(tmpdir(), 'agent-jobs-test-'));
+  const home = mkdtempSync(join(tmpdir(), 'agents-jobs-test-'));
   const script = join(home, 'fake-worker.cjs');
   writeFileSync(
     script,
@@ -41,7 +41,7 @@ process.stdin.on('end', () => {
 });
 `
   );
-  const config = readConfig({ AGENT_JOBS_HOME: home, AGENT_JOBS_MAX: '1' });
+  const config = readConfig({ AGENTS_JOBS_HOME: home, AGENTS_JOBS_MAX: '1' });
   config.wakeHold = false;
   return { home, script, config, cleanup: () => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) };
 }

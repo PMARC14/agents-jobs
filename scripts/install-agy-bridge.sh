@@ -54,15 +54,27 @@ try {
   const object = value => value && typeof value === "object" && !Array.isArray(value);
   if (!object(config) || (config.mcpServers !== undefined && !object(config.mcpServers))) throw new Error("Invalid MCP config object; no changes made");
   const entry = { command: process.execPath, args: [bridge], timeoutSeconds: 86500 };
+  const isLegacyPath = value => typeof value === "string" && /(?:^|\/)(?:Git\/agent-jobs|\.agent-jobs)(?:\/|$)/i.test(value.replace(/\\/g, "/")); // Cleanup: remove pre-rename entries pointing into Git/agent-jobs or .agent-jobs.
+  const isLegacyBridgeEntry = server => object(server) && (isLegacyPath(server.command) || (Array.isArray(server.args) && server.args.some(isLegacyPath)));
+  let removedLegacy = false;
+  if (config.mcpServers) {
+    for (const [key, server] of Object.entries(config.mcpServers)) {
+      if (isLegacyBridgeEntry(server)) {
+        delete config.mcpServers[key];
+        removedLegacy = true;
+      }
+    }
+  }
   if (mode === "uninstall") {
-    if (!config.mcpServers || !Object.hasOwn(config.mcpServers, "agent_bridge")) {
+    const hadCurrent = Boolean(config.mcpServers && Object.hasOwn(config.mcpServers, "agent_bridge"));
+    if (hadCurrent) delete config.mcpServers.agent_bridge;
+    if (!hadCurrent && !removedLegacy) {
       console.log("agent_bridge is already absent");
       return;
     }
-    delete config.mcpServers.agent_bridge;
   } else {
     config.mcpServers ??= {};
-    if (JSON.stringify(config.mcpServers.agent_bridge) === JSON.stringify(entry)) {
+    if (!removedLegacy && JSON.stringify(config.mcpServers.agent_bridge) === JSON.stringify(entry)) {
       console.log("agent_bridge is already installed");
       return;
     }

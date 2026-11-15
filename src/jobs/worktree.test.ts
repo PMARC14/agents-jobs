@@ -19,7 +19,7 @@ async function repo(home: string) {
   mkdirSync(root);
   const git = (...args: string[]) => runCommand('git', args, root);
   await git('init');
-  await git('config', 'user.email', 'agent-jobs-test@example.invalid');
+  await git('config', 'user.email', 'agents-jobs-test@example.invalid');
   await git('config', 'user.name', 'Agent jobs tests');
   await git('config', 'core.autocrlf', 'false');
   await git('config', 'core.hooksPath', join(home, 'no-hooks'));
@@ -94,7 +94,7 @@ test('worktree creation falls back inside the git dir when the sibling directory
     const { root } = await repo(f.home);
     writeFileSync(`${root}.worktrees`, 'blocks mkdir');
     const worktree = await createWorktree(root, undefined, 'fallback-id', 'codex');
-    assert.ok(worktree.path.includes('agent-jobs-worktrees'));
+    assert.ok(worktree.path.includes('agents-jobs-worktrees'));
     const result = await collectWorktree(worktree, join(f.home, 'patch.diff'), 'worktree+branch');
     assert.equal(result.removalError, undefined);
   } finally {

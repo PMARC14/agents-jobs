@@ -50,7 +50,7 @@ export async function main(input?: string) {
     if (Object.keys(value).length) process.stdout.write(JSON.stringify(value) + '\n');
   };
   const raw = input ?? (await readStdin());
-  const { AGENT_JOB_ID: id, AGENT_JOBS_HOME: home } = process.env;
+  const { AGENT_JOB_ID: id, AGENTS_JOBS_HOME: home } = process.env;
   // Machine-wide fast path: no mailbox locks, process probes or server imports.
   if (!id || !home) {
     print({});
@@ -67,7 +67,7 @@ export async function main(input?: string) {
     if (!read.job) {
       // Deny only a job already confirmed on-request by an earlier handled call; otherwise no-op.
       if (existsSync(marker))
-        print({ decision: 'deny', reason: `agent-jobs hook: cannot read job metadata: ${String(read.error)}` });
+        print({ decision: 'deny', reason: `agents-jobs hook: cannot read job metadata: ${String(read.error)}` });
       else print({});
       return;
     }
@@ -170,6 +170,6 @@ export async function main(input?: string) {
       await mutex.release();
     }
   } catch (error) {
-    if (owned) print({ decision: 'deny', reason: `agent-jobs hook: ${String(error)}` });
+    if (owned) print({ decision: 'deny', reason: `agents-jobs hook: ${String(error)}` });
   }
 }
