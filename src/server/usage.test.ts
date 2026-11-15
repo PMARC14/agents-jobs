@@ -27,8 +27,8 @@ test('usage preserves unavailable reports and explicit cache recovery without an
 
 test('usage scheduling reports active pool counts without estimating costs', async () => {
   const f = fixture();
-  const previous = process.env.AGENT_JOBS_HOME;
-  process.env.AGENT_JOBS_HOME = f.home;
+  const previous = process.env.AGENTS_JOBS_HOME;
+  process.env.AGENTS_JOBS_HOME = f.home;
   try {
     writeFileSync(join(f.home, 'models.json'), JSON.stringify({ pools: { codex: { models: ['gpt-*'], windows: ['5h', 'weekly'] } } }));
     const store = new JobStore(f.home);
@@ -40,8 +40,8 @@ test('usage scheduling reports active pool counts without estimating costs', asy
     assert.deepEqual(Object.keys(report.scheduling.windows[0]).sort(), ['activeJobs', 'observed', 'pool', 'window']);
     assert.match(report.scheduling.warnings.join(' '), /no usage snapshot/);
   } finally {
-    if (previous === undefined) delete process.env.AGENT_JOBS_HOME;
-    else process.env.AGENT_JOBS_HOME = previous;
+    if (previous === undefined) delete process.env.AGENTS_JOBS_HOME;
+    else process.env.AGENTS_JOBS_HOME = previous;
     f.cleanup();
   }
 });

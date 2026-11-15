@@ -3,7 +3,7 @@
     "agents": {
       "command": "node",
       "args": [
-        "C:/path/to/agent-jobs/dist/index.js"
+        "C:/path/to/agents-jobs/dist/index.js"
       ]
     }
   }

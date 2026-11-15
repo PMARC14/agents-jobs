@@ -24,26 +24,26 @@ export interface JobsConfig {
 }
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
-  const home = resolve(env.AGENT_JOBS_HOME || join(homedir(), '.agent-jobs'));
+  const home = resolve(env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'));
   let config: Partial<JobsConfig> = {};
   try {
     config = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  const maxJobs = Number(env.AGENT_JOBS_MAX ?? config.maxJobs ?? 8);
+  const maxJobs = Number(env.AGENTS_JOBS_MAX ?? config.maxJobs ?? 8);
   if (!Number.isInteger(maxJobs) || maxJobs < 1)
-    throw new Error('AGENT_JOBS_MAX / maxJobs must be a positive integer');
-  const retentionDays = Number(env.AGENT_JOBS_RETENTION_DAYS ?? config.retention?.terminalDays ?? 7);
+    throw new Error('AGENTS_JOBS_MAX / maxJobs must be a positive integer');
+  const retentionDays = Number(env.AGENTS_JOBS_RETENTION_DAYS ?? config.retention?.terminalDays ?? 7);
   if (!Number.isFinite(retentionDays) || retentionDays <= 0)
-    throw new Error('AGENT_JOBS_RETENTION_DAYS / retention.terminalDays must be a positive number');
+    throw new Error('AGENTS_JOBS_RETENTION_DAYS / retention.terminalDays must be a positive number');
   const connectors = config.connectors ?? {};
-  const transport = env.AGENT_JOBS_CODEX_TRANSPORT ?? connectors.codex?.defaultTransport ?? 'app-server';
+  const transport = env.AGENTS_JOBS_CODEX_TRANSPORT ?? connectors.codex?.defaultTransport ?? 'app-server';
   if (transport !== 'exec' && transport !== 'app-server')
-    throw new Error('AGENT_JOBS_CODEX_TRANSPORT / connectors.codex.defaultTransport must be exec or app-server');
+    throw new Error('AGENTS_JOBS_CODEX_TRANSPORT / connectors.codex.defaultTransport must be exec or app-server');
   // Resolution order: environment, then config.json, then the connector's own default
   // (Connector.defaultTransport: app-server for Codex). exec stays selectable.
-  if (env.AGENT_JOBS_CODEX_TRANSPORT !== undefined || connectors.codex?.defaultTransport !== undefined)
+  if (env.AGENTS_JOBS_CODEX_TRANSPORT !== undefined || connectors.codex?.defaultTransport !== undefined)
     connectors.codex = { ...connectors.codex, defaultTransport: transport };
   return { home, maxJobs, retentionDays, wakeHold: config.wakeHold ?? true, connectors, usage: config.usage };
 }
@@ -53,14 +53,14 @@ export const DEFAULT_USAGE_BATTERY_INTERVAL_MIN = 30;
 
 /**
  * Cadence of version/sign-in checks and usage probes, in milliseconds. Order: environment
- * (AGENT_JOBS_USAGE_INTERVAL_MIN, AGENT_JOBS_USAGE_BATTERY_INTERVAL_MIN), then
+ * (AGENTS_JOBS_USAGE_INTERVAL_MIN, AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN), then
  * config.json usage.{intervalMin,batteryIntervalMin}, then 15 and 30 minutes. Tolerant: a bad
  * value falls back to the next source, and the battery interval is never shorter than the AC one.
  */
 export function usageIntervals(env: NodeJS.ProcessEnv = process.env): { intervalMs: number; batteryIntervalMs: number } {
   let file: JobsConfig['usage'];
   try {
-    file = JSON.parse(readFileSync(join(resolve(env.AGENT_JOBS_HOME || join(homedir(), '.agent-jobs')), 'config.json'), 'utf8')).usage;
+    file = JSON.parse(readFileSync(join(resolve(env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs')), 'config.json'), 'utf8')).usage;
   } catch { /* No or unreadable config: defaults. */ }
   const pick = (...values: unknown[]) => {
     for (const value of values) {
@@ -69,7 +69,7 @@ export function usageIntervals(env: NodeJS.ProcessEnv = process.env): { interval
     }
     return undefined;
   };
-  const interval = pick(env.AGENT_JOBS_USAGE_INTERVAL_MIN, file?.intervalMin) ?? DEFAULT_USAGE_INTERVAL_MIN;
-  const battery = pick(env.AGENT_JOBS_USAGE_BATTERY_INTERVAL_MIN, file?.batteryIntervalMin) ?? DEFAULT_USAGE_BATTERY_INTERVAL_MIN;
+  const interval = pick(env.AGENTS_JOBS_USAGE_INTERVAL_MIN, file?.intervalMin) ?? DEFAULT_USAGE_INTERVAL_MIN;
+  const battery = pick(env.AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN, file?.batteryIntervalMin) ?? DEFAULT_USAGE_BATTERY_INTERVAL_MIN;
   return { intervalMs: interval * 60_000, batteryIntervalMs: Math.max(battery, interval) * 60_000 };
 }

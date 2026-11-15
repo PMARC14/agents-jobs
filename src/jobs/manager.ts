@@ -73,7 +73,7 @@ const sleep = (ms: number) => new Promise(resolveResult => setTimeout(resolveRes
 let gitBash: Promise<string | undefined> | undefined;
 async function verifyShell(): Promise<string> {
   if (process.platform !== 'win32') return 'bash';
-  const override = process.env.AGENT_JOBS_BASH || process.env.CLAUDE_CODE_GIT_BASH_PATH;
+  const override = process.env.AGENTS_JOBS_BASH || process.env.CLAUDE_CODE_GIT_BASH_PATH;
   if (override) {
     if (!win32.isAbsolute(override)) throw new Error('Git Bash override must be an absolute path');
     if (/(?:^|[\\/])system32[\\/]bash(?:\.exe)?$/i.test(override)) throw new Error('System32 bash is not supported');
@@ -87,7 +87,7 @@ async function verifyShell(): Promise<string> {
   if (found) return found;
   const fallback = join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe');
   if (existsSync(fallback)) return fallback;
-  throw new Error('Git Bash not found; set AGENT_JOBS_BASH');
+  throw new Error('Git Bash not found; set AGENTS_JOBS_BASH');
 }
 const quiet: JobLogger = { warn() {} };
 const DETECT_TTL_MS = 60_000;
@@ -303,7 +303,7 @@ export class JobManager {
   private async available(): Promise<void> {
     if (this.config.connectors[this.connector.id]?.enabled === false)
       throw new Error(
-        `${this.connector.id} is disabled in agent-jobs config; enable it and restart this MCP server`
+        `${this.connector.id} is disabled in agents-jobs config; enable it and restart this MCP server`
       );
     await this.refreshUsage(); // pre-dispatch budget check; also keeps detect() on a fresh snapshot
     const detected = await this.connector.detect();
@@ -347,7 +347,7 @@ export class JobManager {
     }
     if (connector === this.connector.id) await this.available();
     else if (this.config.connectors[connector]?.enabled === false)
-      throw new Error(`${connector} is disabled in agent-jobs config`);
+      throw new Error(`${connector} is disabled in agents-jobs config`);
     if ((options.prompt === undefined) === (options.promptFile === undefined))
       throw new Error('Provide exactly one of prompt or promptFile');
     let prompt = options.prompt ?? readFileSync(options.promptFile!, 'utf8');

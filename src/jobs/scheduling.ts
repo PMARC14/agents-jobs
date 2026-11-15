@@ -5,7 +5,7 @@ import type { JobMeta } from './connector.js';
 /**
  * Advisory scheduling. Nothing here blocks or delays a launch: every reader fails open and every
  * function returns text or numbers for the caller to weigh. Pools come from `models.json` in the
- * agent-jobs home; observed usage comes from the shared connector caches.
+ * agents-jobs home; observed usage comes from the shared connector caches.
  */
 
 export interface Pool { name: string; models: string[]; windows: string[] }

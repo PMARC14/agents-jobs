@@ -98,7 +98,7 @@ export async function createWorktree(
   try {
     mkdirSync(dirname(path), { recursive: true });
   } catch {
-    path = join(commonDir, 'agent-jobs-worktrees', name);
+    path = join(commonDir, 'agents-jobs-worktrees', name);
     mkdirSync(dirname(path), { recursive: true });
   }
   const branchExisted = !!(await group.text(root, 'rev-parse', '--verify', `refs/heads/${branch}`).catch(() => undefined));
@@ -118,7 +118,7 @@ export async function createWorktree(
       )
     )
       throw error;
-    path = join(commonDir, 'agent-jobs-worktrees', name);
+    path = join(commonDir, 'agents-jobs-worktrees', name);
     mkdirSync(dirname(path), { recursive: true });
     const existing = await group.text(root, 'rev-parse', '--verify', `refs/heads/${branch}`).catch(() => undefined);
     if (existing && existing !== baseSha) throw error;

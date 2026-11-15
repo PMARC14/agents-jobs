@@ -39,7 +39,7 @@ process.stdin.on('end', async () => {
   try {
     const opts = JSON.parse(prompt);
     const transport = new StdioClientTransport({command:process.execPath,args:[process.argv[5]],
-      env:{...process.env,AGENT_JOBS_HOME:process.argv[3],AGENT_JOB_ID:process.argv[4]}});
+      env:{...process.env,AGENTS_JOBS_HOME:process.argv[3],AGENT_JOB_ID:process.argv[4]}});
     await client.connect(transport);
     console.log(JSON.stringify({type:'thread.started',thread_id:'fake-bridge-session'}));
     const tools = await client.listTools();
@@ -383,7 +383,7 @@ test('bridge exits after stdin ends with a pending question', async () => {
   const f = fixture();
   const jobId = 'bridge-eof';
   mkdirSync(join(f.home, 'jobs', jobId), { recursive: true });
-  const child = spawn(process.execPath, [bridgePath], { env: { ...process.env, AGENT_JOBS_HOME: f.home, AGENT_JOB_ID: jobId }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [bridgePath], { env: { ...process.env, AGENTS_JOBS_HOME: f.home, AGENT_JOB_ID: jobId }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   try {
     child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask_orchestrator', arguments: { question: 'Fake?', timeoutSec: 60 } } }) + '\n');
     await until(() => existsSync(join(f.home, 'jobs', jobId, 'question.json')), 'question created', 5000);

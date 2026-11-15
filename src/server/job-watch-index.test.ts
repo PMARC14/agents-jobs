@@ -49,7 +49,7 @@ async function setup() {
     await import(${JSON.stringify(new URL('./index.js', import.meta.url).href)});
   `;
   const child = spawn(process.execPath, ['--input-type=module', '-e', bootstrap], {
-    env: { ...process.env, AGENT_JOBS_HOME: f.home, AGENT_JOBS_MAX: '1' },
+    env: { ...process.env, AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX: '1' },
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
