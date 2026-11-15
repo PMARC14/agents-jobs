@@ -89,11 +89,12 @@ test('implicit watches have no two-hour cap and ignore only the input being answ
 
 test('only advancing calls and follow use native pending-call progress', () => {
   for (const prefix of ['codex', 'agy']) {
-    for (const suffix of ['', '_retry', '_resume', '_follow', '_message'])
-      assert.equal(needsJobWatch(`${prefix}_agent${suffix}`), true);
-    assert.equal(needsJobWatch(`${prefix}_agent_answer`), true);
+    assert.equal(needsJobWatch(`${prefix}_agent`), true);
+    for (const suffix of ['retry', 'resume', 'follow', 'message'])
+      assert.equal(needsJobWatch(`agent_${suffix}`), true);
+    assert.equal(needsJobWatch(`agent_answer`), true);
     for (const suffix of ['status', 'result', 'read', 'stop', 'collect', 'list'])
-      assert.equal(needsJobWatch(`${prefix}_agent_${suffix}`), false);
+      assert.equal(needsJobWatch(`agent_${suffix}`), false);
   }
 });
 
@@ -133,22 +134,23 @@ test('message steering returns immediately through both task and non-task dispat
   );
   try {
     const direct = await executeJobWatch(
-      'codex_agent_message',
+      'agent_message',
       { jobId: job.id, message: 'continue' } as any,
       { manager, signal: new AbortController().signal, notify: async () => {} }
     );
     assert.deepEqual(JSON.parse(direct as string), { jobId: job.id, delivered: 'mid-turn' });
-    const promoted = await tasks.call('codex_agent_message', {
+    const promoted = await tasks.call('agent_message', {
       jobId: job.id,
       message: 'continue',
     });
-    assert.equal(promoted.task, undefined);
-    assert.deepEqual(JSON.parse(promoted.content![0].text!), {
+    assert.equal(promoted.task.status, 'completed');
+    const saved = JSON.parse((await import('node:fs')).readFileSync(join(f.home, 'tasks', `${promoted.task.taskId}.json`), 'utf8'));
+    assert.deepEqual(JSON.parse(saved.result.content[0].text), {
       jobId: job.id,
       delivered: 'mid-turn',
     });
     assert.equal(steers, 2);
-    assert.equal(existsSync(join(f.home, 'tasks')), false);
+    assert.equal(existsSync(join(f.home, 'tasks')), true);
     store.write({
       ...job,
       pendingApproval: {
@@ -159,8 +161,8 @@ test('message steering returns immediately through both task and non-task dispat
       },
     });
     await assert.rejects(
-      tasks.call('codex_agent_message', { jobId: job.id, message: 'yes' }),
-      /codex_agent_answer.*approval-1/
+      tasks.call('agent_message', { jobId: job.id, message: 'yes' }),
+      /agent_answer.*approval-1/
     );
     assert.equal(steers, 2);
   } finally {

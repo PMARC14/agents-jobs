@@ -35,7 +35,7 @@ src/
   index.ts              # `hook agy-pretool`, `usage-refresh`, or the MCP server
   server/               # tools, MCP tasks (2026-07-28 + 2025-11-25), watches, diagnostics
   connectors/
-    index.ts            # connector table: prefix, adapter, usage, unsupported options
+    index.ts            # connector table: launch/usage prefix, capabilities, shared management routing
     codex/              # exec + app-server transports, elicitations, bridge config, usage probe
     agy/                # stream-json, command builder, usage, model list, fixtures
   hooks/                # agy PreToolUse handler, mode policy, registration check
@@ -45,11 +45,9 @@ src/
 scripts/  build.mjs, test-env.mjs, install-agy-bridge.sh, install-agy-hooks.sh
 ```
 
-**Adding a harness:** add a folder under `src/connectors/` and one entry in `connectors/index.ts`. The entry gives a prefix (for example `dsh`), the adapter (implementing the `Connector` contract in `jobs/connector.ts`), a usage reader and any unsupported options. After `npm run build` and an MCP reconnect (or Claude Code restart), the server registers the same 13 tools under that prefix.
+**Adding a harness:** add a folder under `src/connectors/` and one entry in `connectors/index.ts`. The entry gives a prefix (for example `dsh`), the adapter (implementing the `Connector` contract in `jobs/connector.ts`), a usage reader and any unsupported options. The connector declares steering, approvals and resume capabilities. After `npm run build` and an MCP reconnect (or Claude Code restart), the server adds exactly two tools, `<prefix>_agent` and `<prefix>_usage`, alongside the shared `agent_*` management set keyed by job ID. Task titles and health use the connector entry.
 
 Not automatic:
-- **Display title:** only Codex has a special case (`jobs/tools.ts`, `server/mcp-tasks.ts`).
-- **Health:** add a `<id>Cli` key in `server/health.ts`.
 - **Quota pools:** map the new pool to its usage cache in `jobs/scheduling.ts` and `server/usage.ts`, or its usage shows as unknown.
 - **Routing:** add models and pools to `config/models.json` in multi-agent.
 
@@ -82,7 +80,7 @@ agy has no approval protocol in print mode: actions outside its permission rules
    - **Other calls** become `pendingApproval` (`commandExecution`, `fileChange` or `permissions`), and the job's task ends with `event: "approval"`. The hook blocks until `agy_agent_answer { decision }` arrives or the job's `approvalTimeoutMin` passes, then prints `allow` or `deny` with a reason.
 4. **Missing-hook detection:** a tool step reported `DONE` without its `hook-seen` key stops the job with `approval_hook_inactive`. So does a step unacknowledged after 30 s, or at exit. This is **detection, not prevention**: that tool already ran. Launch refuses on-request jobs when the hook isn't registered.
 5. **Why deny is the gate:** in print mode a hook `allow` does not override agy's own rules, but `deny` always blocks (measured on 1.5.3; agy issue #548). Hence broad rules plus a denying hook.
-6. **Design review verdict (Astra and Fable):** the weakest part of the system. Their recommendation is to make agy on-request **experimental**, or remove it, and route approval-dependent work to Codex, whose app-server enforces approvals natively. Not yet decided.
+6. **Experimental:** agy on-request approvals detect a missing hook only after one tool call has run. Use Codex for approval-dependent work; its app-server enforces approvals natively.
 
 ## Install and register
 
@@ -101,7 +99,7 @@ Terminal, non-reserved jobs older than `retention.terminalDays` (config.json; `A
 
 ## Test
 
-`npm run lint`, then `npm test` twice. Tests are fake workers; `AGENT_JOBS_HOME` and temp directories are per run. Live checks use a headless `claude -p` session (no MCP tasks, so the blocking path) plus one interactive session for the task path. The prompts are in `<home>\Documents\Research\mcp-agent-servers\merge-2026-11-08\live-*.md`.
+`npm run lint`, then `npm test` twice. Tests are fake workers; `AGENT_JOBS_HOME` and temp directories are per run. Run `npm run smoke` after every Codex, agy or Claude Code update and after any connector change. Live checks use a headless `claude -p` session (no MCP tasks, so the blocking path) plus one interactive session for the task path. The prompts are in `<home>\Documents\Research\mcp-agent-servers\merge-2026-11-08\live-*.md`.
 
 ## Known limits
 
