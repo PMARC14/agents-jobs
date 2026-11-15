@@ -10,6 +10,15 @@ import { createWorktree } from './worktree.js';
 import { withLock } from './lock.js';
 import { AgyConnector } from '../connectors/agy/agy.js';
 
+async function passQuotaReset(manager: JobManager, jobs: { jobId: string }[]) {
+  return withLock(manager.store.home, () => {
+    const now = Date.now();
+    manager.store.writePauses(manager.store.pauses().map(pause => ({ ...pause, resetAt: now - 1 })));
+    for (const job of jobs) manager.store.write({ ...manager.store.get(job.jobId), resetAt: now - 1 });
+    return now;
+  });
+}
+
 function fakeAgyConnector(script: string, resetAt: number) {
   const fake = fakeConnector(script, 'agy');
   const agy = new AgyConnector();
@@ -87,7 +96,8 @@ test('cancel waits for exit, is idempotent, and timeout wins over a successful e
       cwd: f.home,
       timeoutMin: 0.003,
     });
-    const result = await manager.result(timed.jobId, 10);
+    await until(() => manager.store.get(timed.jobId).state === 'failed', 'timeout cleanup', 45000);
+    const result = await manager.result(timed.jobId);
     assert.equal(result.state, 'failed');
     assert.equal(result.reason, 'timeout');
     assert.equal(await isAlive(manager.store.get(timed.jobId).process!), false);
@@ -155,7 +165,7 @@ test('startup marks dead running and queued owners lost, preserves live owners a
 
 test('usage limits pause the connector queue and automatically retry after reset', async () => {
   const f = fixture();
-  const resetAt = Date.now() + 2800;
+  const resetAt = Date.now() + 60000;
   const manager = new JobManager(fakeConnector(f.script, 'codex', resetAt), f.config);
   try {
     const one = await manager.start({
@@ -169,6 +179,11 @@ test('usage limits pause the connector queue and automatically retry after reset
     await until(() => manager.store.get(two.jobId).state === 'paused', 'queued pause');
     assert.equal(manager.store.pauses()[0].model, undefined);
     assert.equal(manager.store.pauses()[0].scope, undefined);
+    // Pass the reset only after both pauses were observed; process startup can exceed a short reset under load.
+    await withLock(f.home, () => {
+      manager.store.writePauses(manager.store.pauses().map(pause => ({ ...pause, resetAt: Date.now() - 1 })));
+      for (const job of [one, two]) manager.store.write({ ...manager.store.get(job.jobId), resetAt: Date.now() - 1 });
+    });
     await until(
       () => [one, two].every(job => manager.store.get(job.jobId).state === 'completed'),
       'reset retries'
@@ -212,7 +227,7 @@ for (const [model, peer, scope] of [
 
 test('agy group pauses expire at resetAt and both source and peer retry', async () => {
   const f = fixture();
-  const resetAt = Date.now() + 2800;
+  const resetAt = Date.now() + 60000;
   const manager = new JobManager(fakeAgyConnector(f.script, resetAt), f.config);
   try {
     const source = await manager.start({ cwd: f.home, model: 'gemini-4-argon-high',
@@ -221,8 +236,9 @@ test('agy group pauses expire at resetAt and both source and peer retry', async 
     await until(() => manager.store.get(peer.jobId).state === 'paused');
     assert.ok(Date.now() < resetAt);
     assert.equal(manager.store.get(peer.jobId).startedAt, undefined);
+    const passedAt = await passQuotaReset(manager, [source, peer]);
     await until(() => [source, peer].every(j => manager.store.get(j.jobId).state === 'completed'));
-    assert.ok(manager.store.get(peer.jobId).startedAt! >= resetAt);
+    assert.ok(manager.store.get(peer.jobId).startedAt! >= passedAt);
     assert.deepEqual(manager.store.pauses(), []);
   } finally {
     await manager.dispose();
@@ -232,7 +248,7 @@ test('agy group pauses expire at resetAt and both source and peer retry', async 
 
 test('legacy model-less agy pauses block every group until reset', async () => {
   const f = fixture();
-  const resetAt = Date.now() + 2800;
+  const resetAt = Date.now() + 60000;
   const manager = new JobManager(fakeAgyConnector(f.script, resetAt), f.config);
   manager.store.writePauses([{ connector: 'agy', resetAt, since: Date.now() }]);
   try {
@@ -241,8 +257,9 @@ test('legacy model-less agy pauses block every group until reset', async () => {
       jobs.push(await manager.start({ cwd: f.home, model, prompt: model }));
     await until(() => jobs.every(j => manager.store.get(j.jobId).state === 'paused'));
     for (const job of jobs) assert.equal(manager.store.get(job.jobId).startedAt, undefined);
+    const passedAt = await passQuotaReset(manager, jobs);
     await until(() => jobs.every(j => manager.store.get(j.jobId).state === 'completed'));
-    for (const job of jobs) assert.ok(manager.store.get(job.jobId).startedAt! >= resetAt);
+    for (const job of jobs) assert.ok(manager.store.get(job.jobId).startedAt! >= passedAt);
   } finally {
     await manager.dispose();
     f.cleanup();

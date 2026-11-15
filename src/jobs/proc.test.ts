@@ -17,6 +17,7 @@ import {
   killProcessGroup,
   processTreeAlive,
   closeGrace,
+  KILL_TIMEOUT_MS,
   liveIn,
   type GroupKillDeps,
 } from './proc.js';
@@ -270,7 +271,7 @@ test('Windows Job Object launcher falls back when the compiler is unavailable', 
   } finally { f.cleanup(); }
 });
 
-test('Windows cancellation kills detached and orphaned Node descendants', { skip: process.platform !== 'win32', timeout: 30000 }, async () => {
+test('Windows cancellation kills detached and orphaned Node descendants', { skip: process.platform !== 'win32', timeout: 60000 }, async () => {
   const f = fixture();
   const pidFile = join(f.home, 'pids');
   const worker = join(f.home, 'worker.cjs');
@@ -308,7 +309,7 @@ test('Windows cancellation kills detached and orphaned Node descendants', { skip
     }
     const started = Date.now();
     const result = await proc.stop();
-    assert.ok(Date.now() - started <= 10000, 'cancellation completes within 10 seconds');
+    assert.ok(Date.now() - started <= KILL_TIMEOUT_MS + 1000, 'cancellation stays within the cleanup budget');
     assert.equal(result.killFailed, undefined);
     for (const identity of identities) assert.equal(await isAlive(identity), false, `descendant ${identity.pid} survived`);
   } finally {

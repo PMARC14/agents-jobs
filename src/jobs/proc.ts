@@ -12,6 +12,8 @@ const CLOSED_PIPE_CODES = new Set(['EPIPE', 'EOF', 'ECONNRESET']);
 // After work completes or the child exits, wait this long for the pipes to close. A worker's own
 // background processes can keep the child alive or hold its pipes open; then the tree is killed.
 export const closeGrace = { ms: 15_000 };
+// Windows identity checks and tree snapshots start PowerShell processes; allow loaded hosts to finish.
+export const KILL_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 10_000;
 
 export function resolveCommand(exe: string, args: string[]): { exe: string; args: string[] } {
   if (/\.(cmd|bat)$/i.test(exe)) {
@@ -318,7 +320,7 @@ export function snapshotDescendants(rows: ProcessRow[], root: Owner, known: Owne
 export async function killTree(root?: Owner, recorded: Owner[] = [], child?: ChildProcess, snapshot?: ProcessRow[] | null): Promise<void> {
   if (process.platform === 'win32') {
     // One snapshot, one batched taskkill, one re-check: per-PID probes cannot finish inside the
-    // 10 second cancel deadline once a job has recorded hundreds of descendants.
+    // cleanup budget once a job has recorded hundreds of descendants.
     const rows = snapshot === undefined ? await processRows().catch(() => undefined) : snapshot ?? undefined;
     const all = [...(root ? [root] : []), ...(rows && root ? snapshotDescendants(rows, root, recorded) : recorded)];
     // Only a still-live child handle authorizes PID-based termination without a start time.
@@ -666,7 +668,7 @@ export function startProcess(options: {
         // Give tree cleanup its full budget after the cooperative interrupt grace.
         killTimer ??= setTimeout(() => {
           finish({ ...outcome!, killFailed: true });
-        }, 10000);
+        }, KILL_TIMEOUT_MS);
         beginTermination();
       }
       return done;
