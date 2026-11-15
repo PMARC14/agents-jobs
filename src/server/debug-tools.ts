@@ -31,7 +31,7 @@ import { connectors } from '../connectors/index.js';
 /** Run the real stdio adapter and request handlers against an isolated fake manager.
  * No JobManager.initialize, connector, CLI, process, or model is involved. */
 export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex') {
-  const home = mkdtempSync(join(tmpdir(), 'agent-jobs-selftest-'));
+  const home = mkdtempSync(join(tmpdir(), 'agents-jobs-selftest-'));
   const store = new JobStore(home);
   const steps: { step: string; pass: boolean; error?: string }[] = [];
   const notices: any[] = [];

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 // Vendored from Claude Code 2.1.319: _ / re / X_a / se / ne.
-// Binary schema extraction: ~/.agent-jobs/research/claude-code-2.1.319-tasks.txt.
+// Binary schema extraction: ~/.agents-jobs/research/claude-code-2.1.319-tasks.txt.
 // WTe and xq in chunk-h29cx855: 128 and printable ASCII without spaces.
 export const clientWireId = z
   .string()

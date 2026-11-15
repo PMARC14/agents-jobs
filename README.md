@@ -20,7 +20,7 @@ Register the built server in your MCP client with an absolute path:
   "mcpServers": {
     "agents": {
       "command": "node",
-      "args": ["C:/path/to/agent-jobs/dist/index.js"]
+      "args": ["C:/path/to/agents-jobs/dist/index.js"]
     }
   }
 }
@@ -34,7 +34,7 @@ Each connector exposes `<prefix>_agent` and `<prefix>_usage`. Shared management 
 
 Shared diagnostics: `health`, `selftest`, `debug_log`. Start with `codex_agent` or `agy_agent`, supplying `prompt` or `promptFile` and an absolute `cwd`. Default mode is `read`.
 
-See [the behavior reference](docs/agent-jobs.md) and [developer handoff](HANDOFF.md).
+See [the behavior reference](docs/agents-jobs.md) and [developer handoff](HANDOFF.md).
 
 ## Attribution
 

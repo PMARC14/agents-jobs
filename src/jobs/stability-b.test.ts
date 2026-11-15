@@ -182,12 +182,12 @@ const MIN = 60_000;
 test('usage intervals default to 15/30 minutes; config.json then env override them', () => {
   const f = fixture();
   try {
-    const env = { AGENT_JOBS_HOME: f.home };
+    const env = { AGENTS_JOBS_HOME: f.home };
     assert.deepEqual(usageIntervals(env), { intervalMs: 15 * MIN, batteryIntervalMs: 30 * MIN });
     writeFileSync(join(f.home, 'config.json'), JSON.stringify({ usage: { intervalMin: 20, batteryIntervalMin: 45 } }));
     assert.deepEqual(usageIntervals(env), { intervalMs: 20 * MIN, batteryIntervalMs: 45 * MIN });
-    assert.deepEqual(usageIntervals({ ...env, AGENT_JOBS_USAGE_INTERVAL_MIN: '5', AGENT_JOBS_USAGE_BATTERY_INTERVAL_MIN: '7' }), { intervalMs: 5 * MIN, batteryIntervalMs: 7 * MIN });
-    assert.deepEqual(usageIntervals({ ...env, AGENT_JOBS_USAGE_INTERVAL_MIN: 'junk' }), { intervalMs: 20 * MIN, batteryIntervalMs: 45 * MIN });
+    assert.deepEqual(usageIntervals({ ...env, AGENTS_JOBS_USAGE_INTERVAL_MIN: '5', AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN: '7' }), { intervalMs: 5 * MIN, batteryIntervalMs: 7 * MIN });
+    assert.deepEqual(usageIntervals({ ...env, AGENTS_JOBS_USAGE_INTERVAL_MIN: 'junk' }), { intervalMs: 20 * MIN, batteryIntervalMs: 45 * MIN });
   } finally { f.cleanup(); }
 });
 
@@ -219,17 +219,17 @@ test('usage probes: job edges probe, 14 idle minutes do not, a reader at 16 minu
 test('usage intervals follow config and environment overrides in the cache', async () => {
   const f = fixture(); let time = 10_000_000, probes = 0;
   const probe = async () => { probes++; return { ok: true, raw: 1, parsed: 1 }; };
-  const saved = process.env.AGENT_JOBS_HOME, savedInterval = process.env.AGENT_JOBS_USAGE_INTERVAL_MIN;
+  const saved = process.env.AGENTS_JOBS_HOME, savedInterval = process.env.AGENTS_JOBS_USAGE_INTERVAL_MIN;
   try {
-    process.env.AGENT_JOBS_HOME = f.home;
-    process.env.AGENT_JOBS_USAGE_INTERVAL_MIN = '2';
+    process.env.AGENTS_JOBS_HOME = f.home;
+    process.env.AGENTS_JOBS_USAGE_INTERVAL_MIN = '2';
     const opts = { now: () => time, onBattery: false };
     await getUsage('e', probe, opts);
     time += MIN; await getUsage('e', probe, opts); assert.equal(probes, 1);
     time += 2 * MIN; await getUsage('e', probe, opts); assert.equal(probes, 2);
   } finally {
-    if (saved === undefined) delete process.env.AGENT_JOBS_HOME; else process.env.AGENT_JOBS_HOME = saved;
-    if (savedInterval === undefined) delete process.env.AGENT_JOBS_USAGE_INTERVAL_MIN; else process.env.AGENT_JOBS_USAGE_INTERVAL_MIN = savedInterval;
+    if (saved === undefined) delete process.env.AGENTS_JOBS_HOME; else process.env.AGENTS_JOBS_HOME = saved;
+    if (savedInterval === undefined) delete process.env.AGENTS_JOBS_USAGE_INTERVAL_MIN; else process.env.AGENTS_JOBS_USAGE_INTERVAL_MIN = savedInterval;
     f.cleanup();
   }
 });

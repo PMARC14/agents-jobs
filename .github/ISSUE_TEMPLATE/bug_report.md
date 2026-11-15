@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a bug in agent-jobs
+about: Report a bug in agents-jobs
 title: '[BUG] '
 labels: bug
 assignees: ''
@@ -18,7 +18,7 @@ assignees: ''
   - [ ] Claude Code
   - [ ] Other (please specify):
 - **CLI versions (Codex and/or agy)**: <!-- Run: codex --version -->
-- **agent-jobs version**:
+- **agents-jobs version**:
 
 ## To Reproduce
 Steps to reproduce the behavior:

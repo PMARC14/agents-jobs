@@ -24,8 +24,8 @@ async function setup(t: any, verify = false, treeAlive?: typeof processTreeAlive
   const children = [fakeChild(424250), fakeChild(424251)];
   let spawned = 0;
   const alive = new Set(children.map(c => c.pid));
-  const previous = process.env.AGENT_JOBS_NO_JOBOBJECT;
-  process.env.AGENT_JOBS_NO_JOBOBJECT = '1';
+  const previous = process.env.AGENTS_JOBS_NO_JOBOBJECT;
+  process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
   const realKill = process.kill.bind(process);
   t.mock.method(process, 'kill', (pid: number, signal: any) => {
     if (!children.some(c => c.pid === pid)) return realKill(pid, signal);
@@ -55,7 +55,7 @@ async function setup(t: any, verify = false, treeAlive?: typeof processTreeAlive
     children.forEach(child => { alive.delete(child.pid); child.close(); });
     await active.finished;
     await manager.dispose();
-    if (previous === undefined) delete process.env.AGENT_JOBS_NO_JOBOBJECT; else process.env.AGENT_JOBS_NO_JOBOBJECT = previous;
+    if (previous === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT; else process.env.AGENTS_JOBS_NO_JOBOBJECT = previous;
     f.cleanup();
   } };
 }

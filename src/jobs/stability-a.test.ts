@@ -15,7 +15,7 @@ import { getUsage } from './usage-cache.js';
 import { currentOwner, processStartTime } from './proc.js';
 
 const bridgePath = fileURLToPath(new URL('../bridge/agent-bridge.js', import.meta.url));
-const scratch = () => mkdtempSync(join(tmpdir(), 'agent-jobs-lock-'));
+const scratch = () => mkdtempSync(join(tmpdir(), 'agents-jobs-lock-'));
 
 // ---- Astra #1: a foreign responder never writes job metadata ----
 test('a foreign responder publishes only the answer file and leaves meta.json untouched', async () => {
@@ -216,7 +216,7 @@ test('bridge deadline returns an answer that arrived after the last poll', async
   const jobId = 'bridge-deadline';
   const dir = join(f.home, 'jobs', jobId);
   mkdirSync(dir, { recursive: true });
-  const child = spawn(process.execPath, [bridgePath], { env: { ...process.env, AGENT_JOBS_HOME: f.home, AGENT_JOB_ID: jobId }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [bridgePath], { env: { ...process.env, AGENTS_JOBS_HOME: f.home, AGENT_JOB_ID: jobId }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   try {
     let out = '';
     child.stdout!.on('data', d => out += d);

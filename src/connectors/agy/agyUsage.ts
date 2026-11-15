@@ -229,7 +229,7 @@ export interface FetchUsageOptions {
 /** Every caller shares one probe, cache, and failure/battery backoff. */
 export async function getAgyUsage(options: FetchUsageOptions = {}) {
   const home = resolve(
-    options.usageCache?.home ?? process.env.AGENT_JOBS_HOME ?? join(homedir(), '.agent-jobs')
+    options.usageCache?.home ?? process.env.AGENTS_JOBS_HOME ?? join(homedir(), '.agents-jobs')
   );
   const cacheFile = join(home, 'cache', 'agy-usage.json');
   const now = options.now ?? (options.usageCache?.now ? options.usageCache.now() : Date.now());
@@ -323,7 +323,7 @@ export async function fetchAgyQuota(options: FetchUsageOptions = {}): Promise<Ag
         );
     }
   }
-  const dir = options.claudeUsageDir ?? process.env.AGENT_JOBS_CLAUDE_USAGE_DIR ?? join(homedir(), '.claude', 'usage');
+  const dir = options.claudeUsageDir ?? process.env.AGENTS_JOBS_CLAUDE_USAGE_DIR ?? join(homedir(), '.claude', 'usage');
   try {
     if (quota.available && existsSync(dir))
       atomicJson(join(dir, 'agy.json'), {
@@ -360,10 +360,10 @@ export interface AgyTallies {
 }
 
 const AGY_TALLY_NOTE =
-  'Token tallies are best-effort sums from agy jobs in the shared agent-jobs store; they do not count agy runs made outside these job tools.';
+  'Token tallies are best-effort sums from agy jobs in the shared agents-jobs store; they do not count agy runs made outside these job tools.';
 
 function jobsHome(env: NodeJS.ProcessEnv): string {
-  return resolve(env.AGENT_JOBS_HOME || join(homedir(), '.agent-jobs'));
+  return resolve(env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'));
 }
 
 function readJson(path: string): any {
