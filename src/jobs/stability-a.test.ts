@@ -206,7 +206,7 @@ test('concurrent answers: the first wins, an identical retry succeeds, a conflic
     publishAnswer(dir, 'q1', 'first'); // idempotent
     assert.throws(() => publishAnswer(dir, 'q1', 'second'), /different answer/);
     assert.equal(JSON.parse(readFileSync(join(dir, 'answer-q1.json'), 'utf8')).answer, 'first');
-    assert.deepEqual(readdirSync(dir), ['answer-q1.json']);
+    assert.deepEqual(readdirSync(dir).sort(), ['answer-q1.json', 'question-decision-q1.json']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -253,6 +253,7 @@ test('an abandoned expired mailbox retains the question for a pause', () => {
     assert.equal(job.reason, 'question_expired');
     assert.equal(job.awaitingInput?.qid, 'qa');
     unlinkSync(join(dir, 'question-expired.json'));
+    unlinkSync(join(dir, 'question-decision-qa.json'));
     job.reason = undefined;
     // A live claim is still advertised.
     writeFileSync(join(dir, 'question.json'), JSON.stringify({ id: 'qb', question: 'q?', askedAt: Date.now() }));

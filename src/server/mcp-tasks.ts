@@ -20,7 +20,7 @@ import type { JobManager } from '../jobs/manager.js';
 import type { JobMeta } from '../jobs/connector.js';
 import { atomicWrite } from '../jobs/store.js';
 import { toolRegistry, executeTool } from './registry.js';
-import { eventDelivered, nextJobEvent, progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
+import { progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
 import { clientAgentTaskMeta, clientWireId } from './client-schemas.js';
 import { trafficLog, type TrafficLog } from './traffic-log.js';
 
@@ -152,7 +152,7 @@ export function registerMcpTasks(
   const records = new Map<string, EventTask>();
   const watches = new Map<
     string,
-    { controller: AbortController; done: Promise<void>; cancelling: boolean; completing: boolean }
+    { controller: AbortController; done: Promise<void>; ready: Promise<void>; sample?: () => void; cancelling: boolean; completing: boolean }
   >();
   let closed = false;
   const path = (id: string) => {
@@ -224,7 +224,8 @@ export function registerMcpTasks(
     let active = watches.get(record.taskId);
     if (active || record.status !== 'working' || closed) return active;
     const controller = new AbortController();
-    const entry = { controller, done: Promise.resolve(), cancelling: false, completing: false };
+    let ready!: () => void;
+    const entry = { controller, done: Promise.resolve(), ready: new Promise<void>(resolve => { ready = resolve; }), sample: undefined as (() => void) | undefined, cancelling: false, completing: false };
     watches.set(record.taskId, entry);
     const poll = setInterval(() => {
       try {
@@ -237,6 +238,7 @@ export function registerMcpTasks(
     entry.done = watchJob(manager, record.jobId, undefined, {
       unlimited: true,
       onEvent() { entry.completing = true; },
+      onReady(sample) { entry.sample = sample; ready(); },
       untilNextEvent: record.answered,
       signal: controller.signal,
       markCollected: record.follow,
@@ -278,6 +280,7 @@ export function registerMcpTasks(
         notify(record);
       })
       .finally(() => {
+        ready();
         clearInterval(poll);
         watches.delete(record.taskId);
         records.delete(record.taskId);
@@ -286,10 +289,13 @@ export function registerMcpTasks(
   };
   const refresh = async (record: EventTask) => {
     const active = ensureWatch(record);
-    const manager = managerFor(record);
-    const job = manager.store.get(record.jobId);
-    if (active && (active.completing || (nextJobEvent(job, record.answered) && !eventDelivered(manager, job))))
-      await active.done;
+    if (active) {
+      await active.ready;
+      active.sample?.();
+      // A sibling watch may have claimed the current event. Return this task as working
+      // unless this particular watch is assembling a result.
+      if (active.completing) await active.done;
+    }
     return record;
   };
   const get = async (id: string) => {

@@ -1,5 +1,6 @@
 import { readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { readDecision } from './question-decision.js';
 import { type MutexHandle, tryAcquireMutexSync } from './lock.js';
 
 interface Claim { owner: string; id: string; ts: number; timeoutMs: number }
@@ -81,6 +82,9 @@ export function readAnswerFile(
   io: { stat: (p: string) => { isFile(): boolean }; read: (p: string) => string } = { stat: statSync, read: p => readFileSync(p, 'utf8') }
 ): string | undefined {
   try {
+    const qid = /^answer-([a-zA-Z0-9-]+)\.json$/.exec(basename(path))?.[1];
+    const decision = qid ? readDecision(dirname(path), qid) : undefined;
+    if (decision) return decision.kind === 'answer' ? decision.answer : undefined;
     if (!io.stat(path).isFile()) return undefined;
     const answer = JSON.parse(io.read(path));
     if (typeof answer.answer !== 'string') throw new Error('answer field must be a string');

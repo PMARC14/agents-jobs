@@ -1,17 +1,17 @@
-import { linkSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { linkSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { JobMeta } from './connector.js';
 import type { JobStore } from './store.js';
 import { expireQuestion, expiredQuestion } from './question-expiry.js';
+import { decideQuestion, decisionPath } from './question-decision.js';
+import { readAnswerFile } from './question-claim.js';
 
 /** Default wait of a question whose claim file is missing (matches the bridge's default timeout). */
 export const LEGACY_QUESTION_MS = 1_800_000;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
-const isFile = (path: string) => { try { return statSync(path).isFile(); } catch (error) { if (missing(error)) return false; throw error; } };
 
 /** One sampler per worker. Unchanged files cost only stat calls, never child processes. */
-export function bridgeSampler(store: JobStore, job: JobMeta) {
+export function bridgeSampler(store: JobStore, job: JobMeta, recoverExpired = false) {
   let questionStamp = '';
   let noteStamp = '';
   // When the observed question's claim runs out; an abandoned mailbox must not advertise forever.
@@ -19,7 +19,7 @@ export function bridgeSampler(store: JobStore, job: JobMeta) {
   return () => {
     let changed = false;
     const dir = store.dir(job.id);
-    const expired = expiredQuestion(dir);
+    const expired = expiredQuestion(dir, recoverExpired);
     if (expired) {
       const changed = job.reason !== 'question_expired' || job.awaitingInput?.qid !== expired.qid;
       job.reason = 'question_expired';
@@ -43,7 +43,7 @@ export function bridgeSampler(store: JobStore, job: JobMeta) {
           if (claim.id === question.id && Number.isFinite(claim.ts) && Number.isFinite(claim.timeoutMs)) deadline = claim.ts + claim.timeoutMs;
         } catch { /* A mailbox without a claim uses the default timeout. */ }
         if (question.timeoutAction === 'decline') deadline = Infinity;
-        if (!isFile(join(store.dir(job.id), `answer-${question.id}.json`))) {
+        if (readAnswerFile(join(store.dir(job.id), `answer-${question.id}.json`)) === undefined) {
           job.stalled = false; job.stalledSince = undefined;
           job.awaitingInput = { qid: question.id, question: question.question.slice(0, 500),
             options: Array.isArray(question.options) ? question.options.filter((option: unknown) => typeof option === 'string').slice(0, 50).map((option: string) => option.slice(0, 500)) : undefined,
@@ -52,7 +52,7 @@ export function bridgeSampler(store: JobStore, job: JobMeta) {
         }
       }
       if (job.awaitingInput) {
-        if (isFile(join(dir, `answer-${job.awaitingInput.qid}.json`))) {
+        if (readAnswerFile(join(dir, `answer-${job.awaitingInput.qid}.json`)) !== undefined) {
           job.awaitingInput = undefined; changed = true;
         } else if (Date.now() >= deadline && expireQuestion(dir, job.awaitingInput.qid)) {
           job.awaitingInput = expiredQuestion(dir);
@@ -113,17 +113,12 @@ export function answerBridge(store: JobStore, job: JobMeta, answer: string, expe
  * replaced after (or while) it was read.
  */
 export function publishAnswer(dir: string, qid: string, answer: string): void {
-  const final = join(dir, `answer-${qid}.json`);
-  const temp = join(dir, `answer-${qid}.${randomUUID()}.tmp`);
-  writeFileSync(temp, JSON.stringify({ answer, answeredAt: Date.now() }), { flag: 'wx' });
-  try {
-    linkSync(temp, final);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    let existing: unknown;
-    try { existing = JSON.parse(readFileSync(final, 'utf8')).answer; } catch { existing = undefined; }
-    if (existing !== answer) throw new Error('A different answer was already delivered for this question');
-  } finally {
-    try { unlinkSync(temp); } catch { /* A leftover temp file holds nothing. */ }
-  }
+  const existingAnswer = readAnswerFile(join(dir, `answer-${qid}.json`));
+  if (existingAnswer !== undefined && existingAnswer !== answer) throw new Error('A different answer was already delivered for this question');
+  const winner = decideQuestion(dir, qid, { kind: 'answer', answer, answeredAt: Date.now() });
+  if (winner.kind === 'expired') throw new Error('Question expired; no answer delivered');
+  if (winner.answer !== answer) throw new Error('A different answer was already delivered for this question');
+  // Compatibility readers can use the old mailbox; the committed decision is authoritative.
+  try { linkSync(decisionPath(dir, qid), join(dir, `answer-${qid}.json`)); }
+  catch { /* A committed answer remains readable even if the compatibility link cannot be made. */ }
 }

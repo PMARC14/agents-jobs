@@ -205,9 +205,7 @@ export function buildAppServer(
         // An answer that arrived since the last poll still wins over the fallback text.
         let late: unknown;
         try {
-          late = JSON.parse(
-            readFileSync(join(dirname(job.finalPath), `answer-${qid}.json`), 'utf8')
-          ).answer;
+          late = readAnswerFile(join(dirname(job.finalPath), `answer-${qid}.json`));
         } catch {
           late = undefined;
         }
@@ -217,10 +215,17 @@ export function buildAppServer(
           return;
         }
         if (typeof late === 'string') reply(late);
-        else if (expireQuestion(dirname(questionPath), qid)) {
-          // Interrupt with the native request outstanding; do not let a tool reply restart work.
-          context.apply(handler.onInterrupt?.() ?? { close: true });
-          clearQuestion(message.id);
+        else {
+          try {
+            if (expireQuestion(dirname(questionPath), qid)) {
+              // Interrupt with the native request outstanding; do not let a tool reply restart work.
+              context.apply(handler.onInterrupt?.() ?? { close: true });
+              clearQuestion(message.id);
+            }
+          } catch (error) {
+            // The manager sampler retries expiry; transient mailbox access must not crash the server.
+            context.emit(errorEvent(`native question expiry: ${String(error)}`));
+          }
         }
       }, timeoutMs);
       nativeQuestions.set(message.id, { qid, questions, timer, deadline });
