@@ -26,6 +26,7 @@ import {
 import { withLock } from './lock.js';
 import {
   currentOwner,
+  KILL_TIMEOUT_MS,
   ownerAlive,
   processTreeAlive,
   killTree,
@@ -40,6 +41,7 @@ import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
 import { advisory, finishUsage, stampUsage } from './scheduling.js';
 import { expiredQuestion } from './question-expiry.js';
+import { readAnswerFile } from './question-claim.js';
 import { changedFiles, claudeToWorkerHandoff, failoverHandoff, stripHandoff, workerToClaudeHandoff, type JobHandoffInput } from './handoff.js';
 
 export interface StartOptions {
@@ -190,7 +192,7 @@ export class JobManager {
     let recoveredFinal = false;
     if (job.state === 'running') {
       const sampled = { ...job };
-      bridgeSampler(this.store, sampled)();
+      bridgeSampler(this.store, sampled, true)();
       if (sampled.reason === 'question_expired') {
         job.reason = sampled.reason;
         job.awaitingInput = sampled.awaitingInput;
@@ -207,7 +209,7 @@ export class JobManager {
       if (!preserve && job.awaitingInput) {
         const { qid, askedAt } = job.awaitingInput;
         const answerFile = join(dir, `answer-${qid}.json`);
-        if (existsSync(answerFile)) {
+        if (readAnswerFile(answerFile) !== undefined) {
           preserve = true;
         } else {
           try {
@@ -226,7 +228,7 @@ export class JobManager {
       if (preserve && !timedOut && workerAlive) {
         let changed = !job.orphanPreserved;
         job.orphanPreserved = true;
-        if (job.awaitingInput && existsSync(join(dir, `answer-${job.awaitingInput.qid}.json`))) {
+        if (job.awaitingInput && readAnswerFile(join(dir, `answer-${job.awaitingInput.qid}.json`)) !== undefined) {
           job.awaitingInput = undefined; // answered: nobody else is left to clear it
           changed = true;
         }
@@ -959,7 +961,7 @@ export class JobManager {
       const finished = process.done
         .then(async outcome => {
           // Catch expiry even when the CLI exits between sampler ticks.
-          bridgeSampler(this.store, job)();
+          bridgeSampler(this.store, job, true)();
           workerDone = true;
           // A completed step unacknowledged at exit also proves the hook missing.
           for (const [key, timer] of pendingSteps) {
@@ -1386,8 +1388,8 @@ export class JobManager {
           new Promise<never>((_, reject) => {
             deadline = setTimeout(
               () =>
-                reject(new Error('kill-failed: termination did not complete within 10 seconds')),
-              10000
+                reject(new Error(`kill-failed: termination did not complete within ${KILL_TIMEOUT_MS / 1000} seconds`)),
+              KILL_TIMEOUT_MS
             );
           }),
         ]);

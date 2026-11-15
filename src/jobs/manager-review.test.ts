@@ -4,7 +4,7 @@ import cp from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { JobManager } from './manager.js';
-import { currentOwner, processTreeAlive } from './proc.js';
+import { currentOwner, processTreeAlive, KILL_TIMEOUT_MS } from './proc.js';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { fakeChild, flush } from './review-fakes.js';
 import type { JobEvent } from './connector.js';
@@ -169,7 +169,7 @@ test('onClosed retains a kill-failed reservation while its POSIX group lives', a
     t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => { timers.push({ fire, ms }); return { unref() {} } as any; });
     const stopping = f.active.process.stop();
     await flush();
-    timers.find(timer => timer.ms === 10000)!.fire();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
     await stopping;
     await f.active.finished;
     f.alive.delete(f.children[0].pid);
@@ -198,7 +198,7 @@ for (const timerFirst of [false, true]) test(`onClosed waits for settlement befo
     const page = f.manager.store.page.bind(f.manager.store);
     t.mock.method(f.manager.store, 'page', async (...args: Parameters<typeof page>) => { await gate; return page(...args); });
     f.emit({ final: 'fake final' });
-    if (timerFirst) { timers.find(timer => timer.ms === 10000)!.fire(); await stopping; }
+    if (timerFirst) { timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire(); await stopping; }
     f.alive.delete(f.children[0].pid);
     f.children[0].close();
     await flush();
@@ -229,7 +229,7 @@ test('verification close releases its kill-failed slot after settlement', { skip
     syncBuiltinESMExports();
     const stopping = (f.manager as any).active.get(f.job.id).process.stop('timeout');
     await flush();
-    timers.find(timer => timer.ms === 10000)!.fire();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
     await stopping;
     await f.active.finished;
     assert.equal(f.manager.store.get(f.job.id).reserved, true);
@@ -256,7 +256,7 @@ test('verification persistence failure retains the slot when cleanup failed', { 
       return (write as any)(path, ...args);
     });
     syncBuiltinESMExports();
-    timers.find(timer => timer.ms === 10000)!.fire();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
     await stopping;
     await f.active.finished;
     assert.equal(f.manager.store.get(f.job.id).reason, 'store_error');

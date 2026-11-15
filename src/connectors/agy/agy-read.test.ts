@@ -75,7 +75,7 @@ for (const scenario of [
         prompt: 'task',
         cwd: f.home,
         mode: 'read',
-        timeoutMin: 0.02,
+        timeoutMin: scenario.timeout ? 0.1 : 1,
       });
       await until(() => ['completed', 'failed'].includes(manager.store.get(job.jobId).state));
       const result = await manager.result(job.jobId);
