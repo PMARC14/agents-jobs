@@ -13,6 +13,7 @@
 - [Scheduling](#scheduling)
 - [Hand-offs](#hand-offs)
 - [Worktrees and bridge](#worktrees-and-bridge)
+- [Smoke suite](#smoke-suite)
 - [Glossary](#glossary)
 
 ## Tools
@@ -164,6 +165,13 @@ On-request agy jobs use accept-edits with session allow rules for file access, c
 A missing hook is detected, not prevented. On-request jobs hold broad session rules and the hook is the gate, so a hook that is not running must not go unnoticed. Before deciding, the hook appends `<conversationId>:<stepIdx>` to `hook-seen` in the job folder for every call it handles for an on-request job. Every `step_update` with `step_type: "tool"` carries the same conversation ID and step index, and agy runs the hook before the tool. A step reported `DONE` whose key `hook-seen` proves missing stops the job with `reason: approval_hook_inactive` (`failureReason` likewise) and an error naming `scripts/install-agy-hooks.sh`; that tool has already run. A step still unacknowledged after 30 seconds, or at a normal exit, fails the same way. An unreadable `hook-seen` (retried briefly) proves nothing, cancelled steps and cancelled or timed-out jobs are not counted, and there is no latch: each step needs its own line. Measured on agy 1.5.3: `read_file`, `run_command`, `write_file`, `edit_file` and `call_mcp_tool` all call the hook with matching keys.
 
 The hook retries an unreadable or partial `meta.json` for about a second. It denies only once the job is established as an on-request agy job (or, for an unreadable `meta.json`, when the marker proves it); an invalid job ID, a missing job or an early failure prints nothing. A sampler read error on `approval.json` counts as no change. Each approval's deadline starts once the hook holds the approval lock, not while it queued. While waiting, the hook re-reads `meta.json` (at most every 2 seconds) and denies if the job is no longer running. After the deadline it reads the answer once more, so an answer accepted at the last moment is honoured.
+
+## Smoke suite
+
+`npm run smoke` builds the server and drives real `codex` and `agy` CLIs through `node dist/index.js` over MCP stdio without task augmentation. It uses a temporary `AGENT_JOBS_HOME` (copying `<real home>/models.json` if present) and runs `light` models at `low` effort.
+
+- **Checks:** `health` (missing/signed-out CLIs skip unless named in `--require`), `<p>_usage`, `models` (registry models matched against `health` model IDs directly or with `-<effort>`), plain `read` job (`capabilities` and `seq`), `ask_orchestrator` + `agent_answer`, `agent_stop` with process-tree cleanup, and Codex mid-turn `agent_message` behind `--full`.
+- **Flags and output:** `--only codex|agy`, `--require codex,agy`, `--timeout <s>` (default 180), `--full`. Each check prints `PASS`, `FAIL` or `SKIP`; failures print `jobId` and its `meta.json` path and keep the temp home for inspection, while passing runs delete it.
 
 ## Glossary
 
