@@ -149,12 +149,12 @@ test('optional tallies sum tokens per model from a fake store', () => {
       resetAt: Date.parse('2026-10-31T23:00:00Z'),
       error: 'quota',
     });
-    const report = computeAgyUsage(now, { AGENT_JOBS_HOME: home });
+    const report = computeAgyUsage(now, { AGENTS_JOBS_HOME: home });
     assert.deepEqual(report.last5h, { m1: { jobs: 2, totalTokens: 150 } });
     assert.deepEqual(report.today.m1, { jobs: 2, totalTokens: 150 });
     assert.equal(report.lastUsageLimit?.jobId, 'e');
     assert.equal(report.lastUsageLimit?.resetAt, '2026-10-31T23:00:00.000Z');
-    assert.deepEqual(computeAgyUsage(now, { AGENT_JOBS_HOME: join(home, 'missing') }).today, {});
+    assert.deepEqual(computeAgyUsage(now, { AGENTS_JOBS_HOME: join(home, 'missing') }).today, {});
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

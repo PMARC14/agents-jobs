@@ -37,13 +37,13 @@ export class WakeHold {
       if (process.platform === 'win32') {
         const flags = (await this.modernStandby()) ? '2147483651' : '2147483649';
         exe = systemBinary('powershell.exe');
-        const script = `$ErrorActionPreference='Stop'; Add-Type -Namespace AgentJobs -Name Wake -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'; if ([AgentJobs.Wake]::SetThreadExecutionState([uint32]${flags}) -eq 0) { throw 'SetThreadExecutionState failed' }; while ([Console]::In.Read() -ne -1) { }; [void][AgentJobs.Wake]::SetThreadExecutionState([uint32]2147483648)`;
+        const script = `$ErrorActionPreference='Stop'; Add-Type -Namespace AgentsJobs -Name Wake -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'; if ([AgentsJobs.Wake]::SetThreadExecutionState([uint32]${flags}) -eq 0) { throw 'SetThreadExecutionState failed' }; while ([Console]::In.Read() -ne -1) { }; [void][AgentsJobs.Wake]::SetThreadExecutionState([uint32]2147483648)`;
         args = ['-NoProfile', '-NonInteractive', '-Command', script];
       } else {
         exe = 'systemd-inhibit';
         args = [
           '--what=sleep:idle',
-          '--who=agent-jobs',
+          '--who=agents-jobs',
           '--why=Agent jobs running',
           '--mode=block',
           process.execPath,

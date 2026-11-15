@@ -140,7 +140,7 @@ test('Codex transport defaults: app-server fallback, config, environment overrid
   const home = mkdtempSync(join(tmpdir(), 'task-config-'));
   try {
     assert.equal(
-      readConfig({ AGENT_JOBS_HOME: home }).connectors.codex?.defaultTransport,
+      readConfig({ AGENTS_JOBS_HOME: home }).connectors.codex?.defaultTransport,
       undefined
     );
     assert.equal(new CodexConnector().defaultTransport, 'app-server'); // the fallback when nothing is configured
@@ -149,16 +149,16 @@ test('Codex transport defaults: app-server fallback, config, environment overrid
       JSON.stringify({ connectors: { codex: { defaultTransport: 'app-server' } } })
     );
     assert.equal(
-      readConfig({ AGENT_JOBS_HOME: home }).connectors.codex.defaultTransport,
+      readConfig({ AGENTS_JOBS_HOME: home }).connectors.codex.defaultTransport,
       'app-server'
     );
     assert.equal(
-      readConfig({ AGENT_JOBS_HOME: home, AGENT_JOBS_CODEX_TRANSPORT: 'exec' }).connectors.codex
+      readConfig({ AGENTS_JOBS_HOME: home, AGENTS_JOBS_CODEX_TRANSPORT: 'exec' }).connectors.codex
         .defaultTransport,
       'exec'
     );
     assert.throws(
-      () => readConfig({ AGENT_JOBS_HOME: home, AGENT_JOBS_CODEX_TRANSPORT: 'bad' }),
+      () => readConfig({ AGENTS_JOBS_HOME: home, AGENTS_JOBS_CODEX_TRANSPORT: 'bad' }),
       /defaultTransport/
     );
   } finally {

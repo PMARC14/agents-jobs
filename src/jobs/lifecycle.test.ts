@@ -14,7 +14,7 @@ async function repo(home: string) {
   mkdirSync(root);
   const git = (...args: string[]) => runCommand('git', args, root);
   await git('init');
-  await git('config', 'user.email', 'agent-jobs-test@example.invalid');
+  await git('config', 'user.email', 'agents-jobs-test@example.invalid');
   await git('config', 'user.name', 'Agent jobs tests');
   await git('config', 'core.autocrlf', 'false');
   await git('config', 'core.hooksPath', join(home, 'no-hooks'));

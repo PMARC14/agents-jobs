@@ -18,8 +18,8 @@ function setup(t: any, starts: (string | undefined)[]) {
   let lookups = 0;
   let treeKills = 0;
   let snapshots = 0;
-  const noJob = process.env.AGENT_JOBS_NO_JOBOBJECT;
-  process.env.AGENT_JOBS_NO_JOBOBJECT = '1';
+  const noJob = process.env.AGENTS_JOBS_NO_JOBOBJECT;
+  process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
   const realKill = process.kill.bind(process);
   t.mock.method(process, 'kill', (pid: number, signal: any) => {
     if (pid !== child.pid) return realKill(pid, signal);
@@ -50,7 +50,7 @@ function setup(t: any, starts: (string | undefined)[]) {
   });
   const options = { exe: process.execPath, args: [], cwd: f.home, stdout: join(f.home, 'out'), stderr: join(f.home, 'err'), async onSpawn() {}, onSnapshot() {}, onLine() {} };
   return { ...f, child, options, get lookups() { return lookups; }, get treeKills() { return treeKills; }, get snapshots() { return snapshots; }, close() { alive = false; child.close(); }, cleanup() {
-    if (noJob === undefined) delete process.env.AGENT_JOBS_NO_JOBOBJECT; else process.env.AGENT_JOBS_NO_JOBOBJECT = noJob;
+    if (noJob === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT; else process.env.AGENTS_JOBS_NO_JOBOBJECT = noJob;
     f.cleanup();
   } };
 }
@@ -129,10 +129,10 @@ test('hard-kill deadline starts after the interrupt grace', { skip: process.plat
 
 test('cached wrapper is recompiled after its executable disappears', { skip: process.platform !== 'win32' }, t => {
   const f = fixture();
-  const previous = process.env.AGENT_JOBS_NO_JOBOBJECT;
-  const previousHome = process.env.AGENT_JOBS_HOME;
-  process.env.AGENT_JOBS_HOME = f.home;
-  delete process.env.AGENT_JOBS_NO_JOBOBJECT;
+  const previous = process.env.AGENTS_JOBS_NO_JOBOBJECT;
+  const previousHome = process.env.AGENTS_JOBS_HOME;
+  process.env.AGENTS_JOBS_HOME = f.home;
+  delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
   let compilations = 0;
   t.mock.method(os, 'homedir', () => f.home);
   syncBuiltinESMExports();
@@ -149,8 +149,8 @@ test('cached wrapper is recompiled after its executable disappears', { skip: pro
     assert.ok(second && fs.existsSync(second));
     assert.equal(compilations, 2);
   } finally {
-    if (previousHome === undefined) delete process.env.AGENT_JOBS_HOME; else process.env.AGENT_JOBS_HOME = previousHome;
-    if (previous === undefined) delete process.env.AGENT_JOBS_NO_JOBOBJECT; else process.env.AGENT_JOBS_NO_JOBOBJECT = previous;
+    if (previousHome === undefined) delete process.env.AGENTS_JOBS_HOME; else process.env.AGENTS_JOBS_HOME = previousHome;
+    if (previous === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT; else process.env.AGENTS_JOBS_NO_JOBOBJECT = previous;
     t.mock.restoreAll(); syncBuiltinESMExports(); f.cleanup();
   }
 });

@@ -28,7 +28,7 @@ test('health reports detection, model IDs and effective job configuration with f
     }));
     t.mock.method(connector, 'models', async () => ['fake-model-id']);
     const entry = { ...connectors.find(entry => entry.id === 'agy')!, connector };
-    const status = await buildHealthStatus([entry], readConfig({ AGENT_JOBS_HOME: f.home }));
+    const status = await buildHealthStatus([entry], readConfig({ AGENTS_JOBS_HOME: f.home }));
     assert.deepEqual(status.agyCli, {
       available: true,
       exe: 'fake-agy',

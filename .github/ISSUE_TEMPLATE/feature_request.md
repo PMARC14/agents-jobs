@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest a new feature for agent-jobs
+about: Suggest a new feature for agents-jobs
 title: '[FEATURE] '
 labels: enhancement
 assignees: ''

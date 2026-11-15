@@ -505,7 +505,7 @@ test('bridge preamble requires a global entry; worker identity is supplied only 
     const command = c.build(job);
     assert.match(command.stdin, /ask_orchestrator/);
     assert.equal(command.env.AGENT_JOB_ID, job.id);
-    assert.equal(command.env.AGENT_JOBS_HOME, cwd);
+    assert.equal(command.env.AGENTS_JOBS_HOME, cwd);
     assert.equal(readFileSync(configPath, 'utf8'), original);
     assert.equal(existsSync(join(cwd, '.agents')), false);
   } finally {

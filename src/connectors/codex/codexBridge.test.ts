@@ -20,7 +20,7 @@ test('bridge overrides are shell-free TOML argv for exec and nested per-thread s
       })
     );
     assert.equal(overrides['mcp_servers.agent_bridge.command'], process.execPath);
-    assert.equal(overrides['mcp_servers.agent_bridge.env.AGENT_JOBS_HOME'], f.home);
+    assert.equal(overrides['mcp_servers.agent_bridge.env.AGENTS_JOBS_HOME'], f.home);
     assert.equal(overrides['mcp_servers.agent_bridge.env.AGENT_JOB_ID'], job.id);
     assert.equal(overrides['mcp_servers.agent_bridge.tool_timeout_sec'], 86500);
     for (const tool of ['ask_orchestrator', 'report_progress'])

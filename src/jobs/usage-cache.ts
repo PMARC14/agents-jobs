@@ -23,7 +23,7 @@ export interface UsageProbe<T> {
 }
 export interface UsageSnapshot<T> extends UsageProbe<T> { takenAt: number }
 export interface UsageCacheOptions {
-  /** Defaults to AGENT_JOBS_HOME or ~/.agent-jobs. */
+  /** Defaults to AGENTS_JOBS_HOME or ~/.agents-jobs. */
   home?: string;
   now?: () => number;
   onBattery?: boolean | (() => boolean | Promise<boolean>);
@@ -80,7 +80,7 @@ export async function getUsage<T>(
   opts: UsageCacheOptions = {}
 ): Promise<UsageSnapshot<T> | undefined> {
   if (!/^[a-zA-Z0-9_-]+$/.test(connector)) throw new Error('Invalid usage cache connector');
-  const home = resolve(opts.home ?? process.env.AGENT_JOBS_HOME ?? join(homedir(), '.agent-jobs'));
+  const home = resolve(opts.home ?? process.env.AGENTS_JOBS_HOME ?? join(homedir(), '.agents-jobs'));
   const dir = join(home, 'cache');
   const path = join(dir, `${connector}-usage.json`), lock = join(dir, `${connector}-usage.lock`);
   const failurePath = join(dir, `${connector}-usage.failure.json`);
