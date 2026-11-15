@@ -1,3 +1,4 @@
+import { KILL_TIMEOUT_MS } from './proc.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import cp from 'node:child_process';
@@ -123,7 +124,7 @@ test('hard-kill deadline starts after the interrupt grace', { skip: process.plat
     assert.deepEqual(timers.map(timer => timer.ms), [3000]);
     timers[0].fire();
     await stopping;
-    assert.ok(timers.some(timer => timer.ms === 10000));
+    assert.ok(timers.some(timer => timer.ms === KILL_TIMEOUT_MS));
   } finally { f.close(); await proc.done; f.cleanup(); }
 });
 

@@ -262,3 +262,31 @@ test('a third connector adds only launch/usage; shared management routes and ret
     assert.equal(JSON.parse(await registry.find(tool => tool.name === 'agent_list')!.execute({})).some((job: any) => job.connector === 'third'), true);
   } finally { jobManagers.codex = originalCodex; delete jobManagers.third; connectors.pop(); await third.dispose(); await first.dispose(); f.cleanup(); }
 });
+
+
+test('simultaneous task follows return acknowledgements when only one claims the pending question', async () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  const manager = observer(store);
+  const job = meta(f.home, { id: 'parallel-follows', state: 'running', awaitingInput: { qid: 'question', question: 'Choose?', askedAt: Date.now() } });
+  store.create(job, 'p');
+  const handlers = new Map<string, any>();
+  const server = { setRequestHandler(schema: any, handler: any) { handlers.set(schema.shape.method.value, handler); }, async notification() {} };
+  const { z } = await import('zod');
+  const registry = [{ name: 'agent_follow', zodSchema: z.object({ jobId: z.string() }) }] as any;
+  const tasks = registerMcpTasks(server as any, 'codex', manager, { capabilities: {} }, async () => '{}', registry);
+  let deadline: NodeJS.Timeout | undefined;
+  try {
+    const results = await Promise.race([
+      Promise.all([tasks.call('agent_follow', { jobId: job.id }), tasks.call('agent_follow', { jobId: job.id })]),
+      new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error('task acknowledgement waited for a new event')), 1000); }),
+    ]);
+    assert.deepEqual(results.map(result => result.task.status).sort(), ['completed', 'working']);
+    const pending = results.find(result => result.task.status === 'working')!;
+    // A task read must immediately sample a job written through another store instance.
+    const foreign = new JobStore(f.home);
+    foreign.write({ ...foreign.get(job.id), awaitingInput: undefined, state: 'completed' });
+    const completed = await handlers.get('tasks/get')({ params: { taskId: pending.task.taskId } });
+    assert.equal(completed.status, 'completed');
+  } finally { clearTimeout(deadline); tasks.close(); await new Promise(resolve => setImmediate(resolve)); f.cleanup(); }
+});

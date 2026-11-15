@@ -239,7 +239,7 @@ export function registerJobTools(
   );
   add(
     'agent_stop',
-    'Cancel an owned job and kill its process tree. Waits up to 10 seconds for termination; reports kill-failed if termination cannot be confirmed. Another server cannot cancel your job.',
+    'Cancel an owned job and kill its process tree. Waits up to 33 seconds on Windows (13 elsewhere) for termination; reports kill-failed if termination cannot be confirmed. Another server cannot cancel your job.',
     z.object({ jobId }),
     (manager, args) => manager.cancel(args.jobId)
   );
