@@ -30,7 +30,9 @@ Astra independently reviewed the original server changes, the companion reposito
 
 - `npm run lint`: passed.
 - Focused decision, task-surface and bridge tests: 18 passed, zero failed.
-- Full suites, final-load reproduction, real-CLI smoke and a post-restart Claude task wake remain integration gates. The branch HANDOFF records the latest full-suite outcome.
+- Full suite: 503/503 passed once. The repeat passed 501/503, with two MCP timeouts and multi-hour timer delays. Kernel-Power events 506/507 show Modern Standby from 09:52:28 to 12:22:11 local on 2026-11-15, overlapping the failures. All three targeted MCP cases passed in 8.3 seconds afterward; the interrupted full run is not counted as a pass.
+- GitHub CI on the functional draft: all seven OS/Node matrix jobs and package validation passed.
+- An uninterrupted repeat, final-load reproduction, real-CLI smoke and a post-restart Claude task wake remain integration gates.
 
 ## Cleanup budget decision
 
