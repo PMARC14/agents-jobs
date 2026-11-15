@@ -126,9 +126,9 @@ export class TrafficLog {
   readonly path: string;
   constructor(
     connector: string,
-    home = process.env.AGENT_JOBS_HOME || join(homedir(), '.agent-jobs'),
+    home = process.env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'),
     private readonly maxBytes = 5 * 1024 * 1024,
-    private readonly full = process.env.AGENT_JOBS_DEBUG === 'full'
+    private readonly full = process.env.AGENTS_JOBS_DEBUG === 'full'
   ) {
     this.path = join(home, 'logs', `${connector}-${process.pid}.ndjson`);
   }

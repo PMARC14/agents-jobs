@@ -1,6 +1,6 @@
 # Background agents
 
-`agents` registers Codex and agy connectors in one process. Both expose the same arguments and persist jobs under `~/.agent-jobs`.
+`agents` registers Codex and agy connectors in one process. Both expose the same arguments and persist jobs under `~/.agents-jobs`.
 
 ## Contents
 
@@ -103,9 +103,9 @@ Without task augmentation, advancing calls remain pending without a two-hour dea
 
 ## Store and configuration
 
-`config.json`, `jobs/`, `tasks/`, cached quota and machine locks share one home. `AGENT_JOBS_HOME` overrides it; `AGENT_JOBS_MAX` overrides the default eight slots. Stale locks and dead owners recover at startup; lost work retains partial output.
+`config.json`, `jobs/`, `tasks/`, cached quota and machine locks share one home. `AGENTS_JOBS_HOME` overrides it; `AGENTS_JOBS_MAX` overrides the default eight slots. Stale locks and dead owners recover at startup; lost work retains partial output.
 
-A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `state`, `reason`, and when set `verify`, `error` and `worktreeEscape`) atomically after its final text and before its record update. It is never rewritten; retries and resumes are new jobs. A dead owner with a sentinel settles from it instead of becoming `lost`, restoring those fields so a crash cannot turn `verify_failed` into `completed`, and status and result take `finishedAt` from it. Paused jobs get no sentinel. Terminal jobs older than `retention.terminalDays` (default 7; `AGENT_JOBS_RETENTION_DAYS` overrides) and their task records are pruned at startup and hourly while the server runs. Reserved jobs are kept.
+A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `state`, `reason`, and when set `verify`, `error` and `worktreeEscape`) atomically after its final text and before its record update. It is never rewritten; retries and resumes are new jobs. A dead owner with a sentinel settles from it instead of becoming `lost`, restoring those fields so a crash cannot turn `verify_failed` into `completed`, and status and result take `finishedAt` from it. Paused jobs get no sentinel. Terminal jobs older than `retention.terminalDays` (default 7; `AGENTS_JOBS_RETENTION_DAYS` overrides) and their task records are pruned at startup and hourly while the server runs. Reserved jobs are kept.
 
 ```json
 {
@@ -118,11 +118,11 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 }
 ```
 
-Disabled or missing CLIs keep their tools listed and return clear launch errors. The other connector continues operating. Configuration loads at startup. `AGENT_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation; other servers can read output and answer persisted questions.
+Disabled or missing CLIs keep their tools listed and return clear launch errors. The other connector continues operating. Configuration loads at startup. `AGENTS_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation; other servers can read output and answer persisted questions.
 
 Quota pauses persist and retry after known reset times; unknown resets require explicit retry. Agy pauses share the model's quota group: Gemini (Hydrogen), Claude/GPT, or Argon. Model-less agy errors use the job's model group. Codex model-less errors pause the whole connector; named errors pause that model. Existing entries without a model or scope still pause the whole connector until reset or a successful explicit retry. A successful job started after a pause lifts only pauses covering its model. Recently passed clock-only resets retry after 60 seconds; older times roll to tomorrow.
 
-Usage probes share a machine cache and failure backoff; failed snapshots honour the battery interval too. The `usage-refresh` subcommand runs the agy probe with `automatic: true`, which skips the signed-out re-probe, so it neither deletes failure snapshots nor forces a probe; only the `agy_usage` tool re-probes a signed-out result immediately. `usage.intervalMin` and `usage.batteryIntervalMin` default to 15 and 30 minutes; corresponding `AGENT_JOBS_USAGE_INTERVAL_MIN` and `AGENT_JOBS_USAGE_BATTERY_INTERVAL_MIN` override them. Job edges refresh at most once per minute. Codex falls back to session logs. Agy `refresh` respects caching; `tallies` adds local job token totals. Codex ignores these compatibility options.
+Usage probes share a machine cache and failure backoff; failed snapshots honour the battery interval too. The `usage-refresh` subcommand runs the agy probe with `automatic: true`, which skips the signed-out re-probe, so it neither deletes failure snapshots nor forces a probe; only the `agy_usage` tool re-probes a signed-out result immediately. `usage.intervalMin` and `usage.batteryIntervalMin` default to 15 and 30 minutes; corresponding `AGENTS_JOBS_USAGE_INTERVAL_MIN` and `AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN` override them. Job edges refresh at most once per minute. Codex falls back to session logs. Agy `refresh` respects caching; `tallies` adds local job token totals. Codex ignores these compatibility options.
 
 ## Scheduling
 
@@ -148,15 +148,15 @@ A worktree job must not change the main checkout. Each job records `HEAD` and th
 
 Results of jobs with a session ID include `resume: { command, sessionId, cwd }`: `codex resume <id>` or `agy --conversation <id>`, run in `cwd`. A connector supplies it with `resumeCommand(sessionId)`.
 
-Workers call `ask_orchestrator` for decisions and `report_progress` for milestone notes. Codex configures the bridge per job. For agy, run `bash scripts/install-agy-bridge.sh`; `--uninstall` removes it. The installer backs up the global MCP config and preserves other servers. `AGY_MCP_CONFIG_PATH` redirects only the installer for tests. Worker identity comes from `AGENT_JOB_ID` and `AGENT_JOBS_HOME`. Without identity the bridge advertises no tools and exits quietly on stdin EOF.
+Workers call `ask_orchestrator` for decisions and `report_progress` for milestone notes. Codex configures the bridge per job. For agy, run `bash scripts/install-agy-bridge.sh`; `--uninstall` removes it. The installer backs up the global MCP config and preserves other servers. `AGY_MCP_CONFIG_PATH` redirects only the installer for tests. Worker identity comes from `AGENT_JOB_ID` and `AGENTS_JOBS_HOME`. Without identity the bridge advertises no tools and exits quietly on stdin EOF.
 
 ### Agy approval hook
 
-agy on-request approvals are experimental. Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final checkout. The installer adds the named `agent-jobs-approvals` entry to `~/.gemini/config/hooks.json`, with a `PreToolUse` matcher of `*`. It backs up changed configuration and preserves other named hooks. `--uninstall` removes only this entry and the shim. `AGY_HOOKS_CONFIG_PATH` and `AGY_HOOKS_SHIM_PATH` redirect the installer, and the launch check, for tests.
+agy on-request approvals are experimental. Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final checkout. The installer adds the named `agents-jobs-approvals` entry to `~/.gemini/config/hooks.json`, with a `PreToolUse` matcher of `*`. It backs up changed configuration and preserves other named hooks. `--uninstall` removes only this entry and the shim. `AGY_HOOKS_CONFIG_PATH` and `AGY_HOOKS_SHIM_PATH` redirect the installer, and the launch check, for tests.
 
-The registered command runs a stable shim, `~/.agent-jobs/hooks/agy-pretool.mjs`, that uses only Node built-ins. It reads stdin fully, then imports the checkout's `dist/hooks/agy-pretool.js` (path embedded at install). If the import fails, for example while `dist` is rebuilding, it prints nothing and exits 0 (agy reads `{}` as a deny), unless `AGENT_JOB_ID` and `AGENT_JOBS_HOME` identify a job whose `meta.json` has `approvals: "on-request"`; that job gets a deny with a reason. `npm run build` compiles into `dist.tmp`, then renames `dist` to `dist.old` and `dist.tmp` to `dist` (retrying briefly on EPERM, EACCES and EBUSY, restoring `dist.old` if the swap fails) only when `tsc` succeeds, so `dist` always exists.
+The registered command runs a stable shim, `~/.agents-jobs/hooks/agy-pretool.mjs`, that uses only Node built-ins. It reads stdin fully, then imports the checkout's `dist/hooks/agy-pretool.js` (path embedded at install). If the import fails, for example while `dist` is rebuilding, it prints nothing and exits 0 (agy reads `{}` as a deny), unless `AGENT_JOB_ID` and `AGENTS_JOBS_HOME` identify a job whose `meta.json` has `approvals: "on-request"`; that job gets a deny with a reason. `npm run build` compiles into `dist.tmp`, then renames `dist` to `dist.old` and `dist.tmp` to `dist` (retrying briefly on EPERM, EACCES and EBUSY, restoring `dist.old` if the swap fails) only when `tsc` succeeds, so `dist` always exists.
 
-The registered handler has a 24-hour outer timeout. Each job enforces its exact `approvalTimeoutMin` inside the hook. Set `AGENT_JOBS_AGY_HOOK_TIMEOUT_SEC` when installing to change the ceiling. Launches require an enabled registration of the shim command with sufficient timeout.
+The registered handler has a 24-hour outer timeout. Each job enforces its exact `approvalTimeoutMin` inside the hook. Set `AGENTS_JOBS_AGY_HOOK_TIMEOUT_SEC` when installing to change the ceiling. Launches require an enabled registration of the shim command with sufficient timeout.
 
 On-request agy jobs use accept-edits with session allow rules for file access, commands and MCP tools; write mode retains its sandbox. The hook allows file reads and the builder's read-only command allowlist in read mode. Write and trusted modes also allow commands and workspace edits. Edits through symlinks must remain inside the workspace or worktree Git directory. Other calls become `pendingApproval` with kind `commandExecution`, `fileChange` or `permissions`, and finish the waiting task with `event: "approval"`.
 
@@ -168,7 +168,7 @@ The hook retries an unreadable or partial `meta.json` for about a second. It den
 
 ## Smoke suite
 
-`npm run smoke` builds the server and drives real `codex` and `agy` CLIs through `node dist/index.js` over MCP stdio without task augmentation. It uses a temporary `AGENT_JOBS_HOME` (copying `<real home>/models.json` if present) and runs `light` models at `low` effort.
+`npm run smoke` builds the server and drives real `codex` and `agy` CLIs through `node dist/index.js` over MCP stdio without task augmentation. It uses a temporary `AGENTS_JOBS_HOME` (copying `<real home>/models.json` if present) and runs `light` models at `low` effort.
 
 - **Checks:** `health` (missing/signed-out CLIs skip unless named in `--require`), `<p>_usage`, `models` (registry models matched against `health` model IDs directly or with `-<effort>`), plain `read` job (`capabilities` and `seq`), `ask_orchestrator` + `agent_answer`, `agent_stop` with process-tree cleanup, and Codex mid-turn `agent_message` behind `--full`.
 - **Flags and output:** `--only codex|agy`, `--require codex,agy`, `--timeout <s>` (default 180), `--full`. Each check prints `PASS`, `FAIL` or `SKIP`; failures print `jobId` and its `meta.json` path and keep the temp home for inspection, while passing runs delete it.

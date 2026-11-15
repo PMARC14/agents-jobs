@@ -10,7 +10,7 @@ import { JobStore } from '../jobs/store.js';
 const entry = fileURLToPath(new URL('../index.js', import.meta.url));
 const installer = resolve('scripts/install-agy-hooks.sh').replace(/\\/g, '/');
 const bash =
-  process.env.AGENT_JOBS_BASH ??
+  process.env.AGENTS_JOBS_BASH ??
   process.env.CLAUDE_CODE_GIT_BASH_PATH ??
   (process.platform === 'win32'
     ? join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git/bin/bash.exe')
@@ -29,7 +29,7 @@ test('hook prints nothing for an invalid job ID or a missing job, and denies not
   const f = fixture();
   try {
     for (const id of ['../escape', 'has space', 'no-such-job']) {
-      const result = run(process.execPath, [entry, 'hook', 'agy-pretool'], { AGENT_JOB_ID: id, AGENT_JOBS_HOME: f.home }, call());
+      const result = run(process.execPath, [entry, 'hook', 'agy-pretool'], { AGENT_JOB_ID: id, AGENTS_JOBS_HOME: f.home }, call());
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout, '', id);
     }
@@ -44,7 +44,7 @@ test('hook acknowledges each on-request call by conversation ID and step index, 
   const job = meta(f.home, { connector: 'agy', approvals: 'on-request', state: 'running' });
   store.create(job, 'fake');
   try {
-    const env = { AGENT_JOB_ID: job.id, AGENT_JOBS_HOME: f.home };
+    const env = { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home };
     for (const step of [3, 5]) {
       const result = run(process.execPath, [entry, 'hook', 'agy-pretool'], env, call({ conversationId: 'conv-9', stepIdx: step }));
       assert.equal(result.status, 0, result.stderr);
@@ -72,16 +72,16 @@ test('installed shim denies only an identified on-request job when the hook cann
     // Break the import: point the shim at a module that does not exist.
     const source = readFileSync(shim, 'utf8');
     writeFileSync(shim, source.replace(/const target = ".*";/, 'const target = "file:///nonexistent/agy-pretool.js";'));
-    const shimRun = (env: Record<string, string | undefined>) => run(process.execPath, [shim], { AGENT_JOB_ID: undefined, AGENT_JOBS_HOME: undefined, ...env }, call());
-    const denied = shimRun({ AGENT_JOB_ID: onRequest.id, AGENT_JOBS_HOME: f.home });
+    const shimRun = (env: Record<string, string | undefined>) => run(process.execPath, [shim], { AGENT_JOB_ID: undefined, AGENTS_JOBS_HOME: undefined, ...env }, call());
+    const denied = shimRun({ AGENT_JOB_ID: onRequest.id, AGENTS_JOBS_HOME: f.home });
     assert.equal(denied.status, 0, denied.stderr);
     assert.equal(JSON.parse(denied.stdout).decision, 'deny');
     assert.match(JSON.parse(denied.stdout).reason, /hook/);
     for (const env of [
       {},
-      { AGENT_JOB_ID: never.id, AGENT_JOBS_HOME: f.home },
-      { AGENT_JOB_ID: 'missing-job', AGENT_JOBS_HOME: f.home },
-      { AGENT_JOB_ID: '../x', AGENT_JOBS_HOME: f.home },
+      { AGENT_JOB_ID: never.id, AGENTS_JOBS_HOME: f.home },
+      { AGENT_JOB_ID: 'missing-job', AGENTS_JOBS_HOME: f.home },
+      { AGENT_JOB_ID: '../x', AGENTS_JOBS_HOME: f.home },
     ]) {
       const result = shimRun(env);
       assert.equal(result.status, 0, result.stderr);

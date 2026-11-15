@@ -234,7 +234,7 @@ server.setRequestHandler(
 
 // Start the server
 async function main() {
-  Logger.debug('init agent-jobs');
+  Logger.debug('init agents-jobs');
   const transport = new TaskStdioTransport(connectors.map(entry => entry.prefix));
   server.onclose = () => {
     mcpTasks.close();
@@ -252,7 +252,7 @@ async function main() {
   process.stdin.once('close', disconnect);
   process.stdout.once('error', disconnect);
   await server.connect(transport);
-  Logger.debug('agent-jobs listening on stdio');
+  Logger.debug('agents-jobs listening on stdio');
   // Discovery must be served before recovery/lock/process inspection can delay startup.
   // Job tools and task handlers await the same idempotent initialization promise.
   // A locked job record must not take the server down; each manager's start can be retried.

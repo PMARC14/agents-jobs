@@ -653,8 +653,8 @@ function skipConnector(id, reason, full, report) {
 async function run() {
   const options = parseArgs(process.argv.slice(2));
   const stepTimeoutMs = options.timeoutSec * 1000;
-  const realModelsPath = join(homedir(), '.agent-jobs', 'models.json');
-  const tempHome = mkdtempSync(join(tmpdir(), 'agent-jobs-smoke-'));
+  const realModelsPath = join(homedir(), '.agents-jobs', 'models.json');
+  const tempHome = mkdtempSync(join(tmpdir(), 'agents-jobs-smoke-'));
   const workDir = join(tempHome, 'cwd');
   mkdirSync(workDir, { recursive: true });
 
@@ -678,8 +678,8 @@ async function run() {
     args: [fileURLToPath(new URL('../dist/index.js', import.meta.url))],
     env: {
       ...process.env,
-      AGENT_JOBS_HOME: tempHome,
-      AGENT_JOBS_CLAUDE_USAGE_DIR: join(tempHome, 'claude-usage'),
+      AGENTS_JOBS_HOME: tempHome,
+      AGENTS_JOBS_CLAUDE_USAGE_DIR: join(tempHome, 'claude-usage'),
     },
     stderr: 'pipe',
   });
@@ -688,7 +688,7 @@ async function run() {
     serverStderr = (serverStderr + String(chunk)).slice(-4000);
   });
 
-  const client = new Client({ name: 'agent-jobs-smoke', version: '1.0.0' });
+  const client = new Client({ name: 'agents-jobs-smoke', version: '1.0.0' });
   const ctx = { tempHome, workDir, stepTimeoutMs };
 
   try {
@@ -739,7 +739,7 @@ async function run() {
     const skipped = results.filter(r => r.status === 'SKIP').length;
     if (failed > 0) {
       console.log(`Summary: ${passed} passed, ${skipped} skipped, ${failed} failed`);
-      console.log(`Kept temp AGENT_JOBS_HOME for inspection: ${tempHome}`);
+      console.log(`Kept temp AGENTS_JOBS_HOME for inspection: ${tempHome}`);
       process.exitCode = 1;
     } else {
       rmSync(tempHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
