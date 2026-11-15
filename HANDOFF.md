@@ -5,6 +5,7 @@ The server has not been rebuilt or its installers rerun as part of this merge. F
 
 ## Current state
 
+- Node toolchain: [`.nvmrc`](.nvmrc) pins local development and GitHub Actions. CI cadence and manual runs: [README](README.md#ci).
 - Permanent repository: `<home>/Git/agents-jobs`, branch `main`. The server runs from its `dist` directory; pulling source does not rebuild or restart it.
 - State home and variables: `~/.agents-jobs`, `AGENTS_JOBS_*`. Launch/usage tools are per connector; management tools are shared `agent_*` tools.
 - Behavior contract: [background agents](docs/agents-jobs.md). Findings and load evidence: [review record](docs/reviews/2026-11-15-handoff-review.md).
