@@ -22,13 +22,10 @@ The server has not been rebuilt or its installers rerun as part of this merge. F
 | Diagnostics | A normal question-expiry pause has no `cli_error` failure reason. |
 | Windows cleanup | Cleanup gets 30 seconds, plus up to 3 seconds for native interruption. Other platforms retain 10 seconds plus interruption. Final load validation remains open. |
 
-The server race, lifecycle and diagnostic bugs were found in this session by Codex and Astra while reviewing the changes supplied by the Fable handoff. That handoff already identified the cleanup-timing investigation and documentation/design work.
-
 ## Validation
 
 - Node 26.13.1: lint, focused stdin checks (3/3) and the final full suite (503/503) passed in `node-ci-2026-11-15`. The first run passed 502/503; the existing stdin test now consumes the completed stream before asserting. Logs: `%TEMP%/node26-server-tests-20261115.log` and `%TEMP%/node26-server-tests-final-20261115.log`.
-- Original `92f7a3b`: 496/496 passed alone. Deliberate concurrent suites passed 491/496 and 493/496, reproducing actual `killFailed: true` outcomes and expired-worker continuation.
-- Merged runtime changes: lint passed, 18 focused regressions passed, and one full suite passed 503/503.
+- Runtime fixes passed 18 focused regressions and a separate 503/503 full run. Earlier load evidence is in the review record.
 - The repeat passed 501/503 with two MCP timeouts while Modern Standby overlapped the run (09:52–12:22 local, 2026-11-15). All three targeted MCP cases passed immediately afterward. This is not a passing repeat. Evidence: `.test-tmp/handoff-validation-ready.*` and `.test-tmp/handoff-validation-second.*` in the retained worktree.
 - CI passed all seven OS/Node jobs and package validation on the runtime changes. Consult GitHub for later merge/head checks.
 - Astra completed the original server/companion reviews and one server-fix review. Argon high completed an independent static review and citation audit at `a4e9839`: [Argon report](docs/reviews/2026-11-15-argon-review.md). Its retained findings require triage; this review does not close the runtime validation gates.
