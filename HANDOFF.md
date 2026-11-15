@@ -26,6 +26,7 @@ The server race, lifecycle and diagnostic bugs were found in this session by Cod
 
 ## Validation
 
+- Node 26.13.1: lint, focused stdin checks (3/3) and the final full suite (503/503) passed in `node-ci-2026-11-15`. The first run passed 502/503; the existing stdin test now consumes the completed stream before asserting. Logs: `%TEMP%/node26-server-tests-20261115.log` and `%TEMP%/node26-server-tests-final-20261115.log`.
 - Original `92f7a3b`: 496/496 passed alone. Deliberate concurrent suites passed 491/496 and 493/496, reproducing actual `killFailed: true` outcomes and expired-worker continuation.
 - Merged runtime changes: lint passed, 18 focused regressions passed, and one full suite passed 503/503.
 - The repeat passed 501/503 with two MCP timeouts while Modern Standby overlapped the run (09:52–12:22 local, 2026-11-15). All three targeted MCP cases passed immediately afterward. This is not a passing repeat. Evidence: `.test-tmp/handoff-validation-ready.*` and `.test-tmp/handoff-validation-second.*` in the retained worktree.
@@ -39,7 +40,8 @@ The server race, lifecycle and diagnostic bugs were found in this session by Cod
 3. Triage the retained findings in the Argon report. Reproduce code defects before implementation; land follow-up fixes through new PRs and rerun affected checks.
 4. Coordinate the permanent build and installers with other chats. Run `npm run smoke -- --full` against the matching build, then restart Claude Code and verify one real task wake. Smoke spends real CLI quota. The 2026-11-14 installed baseline passed agy 6/6 and Codex 7/7; those results do not validate these fixes.
 5. Review the companion supervisor proposal before implementation. No supervisor, Windows sandbox backend or multi-account implementation exists yet.
-6. After retaining needed evidence and completing integration, remove obsolete worktrees and branches.
+6. Triage the existing dependency advisories from `npm audit`: 12 total (1 critical, 7 high, 4 moderate). The Node/CI change does not update dependencies; the proposed Zod fix includes a major-version migration.
+7. After retaining needed evidence and completing integration, remove obsolete worktrees and branches. The PC defaults to Node 26.13.1; remove Node 24.21.0 only after existing processes using it exit.
 
 ## Worktree and installation rules
 
