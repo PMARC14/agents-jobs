@@ -10,10 +10,17 @@
 
 ## Remaining gates
 
-1. Manual client UI, notification and quota-display checks remain with the maintainer (live wake, question/answer, relay continuation and `smoke --full` 12/12 verified 2026-11-16).
-2. Resolve hosted CI billing (blocking GitHub Actions runner allocation), then verify a green Windows workflow; keep Linux/macOS CI disabled unless requested.
-3. Complete remaining rollout and local verification items (client config checks and live UI walkthroughs).
-4. Supervisor confinement and multi-account isolation are not implemented (`trusted` and `full` execution modes run unsandboxed); design and prototype before enabling untrusted isolation.
+1. After the next Claude restart, call `health` and confirm each connector's `state` and `summary` (the build with login and CLI state reporting is installed; see [docs](docs/agents-jobs.md)). Manual superseded-history and pending-input suppression UI checks remain with the maintainer.
+2. Hosted CI: resolve GitHub billing, then verify one green Windows workflow at month end; keep Linux and macOS CI disabled unless requested.
+3. Clean-machine install and rollback, and a signed-out profile test (`health` should report `needs_login`, and the quota probes must not disturb a working login). Standby is covered by the wake-hold skill.
+4. Isolation is not implemented: `trusted` and `full` run unsandboxed. The ordered spikes are in the companion setup's native-first boundary design; the first is whether Codex `trusted` can use Codex's own Windows sandbox.
+
+## Next work, in priority order
+
+1. Pass an allowlisted environment to workers (the agy connector currently spreads the full process environment).
+2. Suppress hooks, filters and sparse or lazy-fetch config when creating worktrees, and harden patch collection against a worker-owned `.git`.
+3. Add an hourly launch cap to stop runaway fan-out.
+4. Later: a read-only patch viewer, role presets and a PR-feedback loop.
 
 ## Working rules
 
