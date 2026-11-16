@@ -14,6 +14,7 @@
 - [Hand-offs](#hand-offs)
 - [Worktrees and bridge](#worktrees-and-bridge)
 - [Smoke suite](#smoke-suite)
+- [Review history and dispositions](#review-history-and-dispositions)
 - [Glossary](#glossary)
 
 ## Tools
@@ -186,6 +187,27 @@ Agy `on-request` approvals are experimental. Run `npm run build`, then `bash scr
 
 - **Checks:** `health` (missing/signed-out CLIs skip unless in `--require`), `<p>_usage`, `models` (registry models matched against `health` model IDs directly or with `-<effort>`), plain `read` job (`capabilities` and `seq`), `ask_orchestrator` + `agent_answer`, `agent_stop` with process-tree cleanup, and Codex mid-turn `agent_message` behind `--full`.
 - **Flags and output:** `--only codex|agy`, `--require codex,agy`, `--timeout <s>` (default 180), `--full`. Each check prints `PASS`, `FAIL` or `SKIP`; failures print `jobId` and its `meta.json` path and retain the temp home, while passing runs delete it.
+
+## Review history and dispositions
+
+Archived reports: [Handoff review](archive/2026-11-15-handoff-review.md), [Argon review](archive/2026-11-15-argon-review.md), [Argon follow-ups](archive/2026-11-16-argon-followups.md).
+
+| Source / ID | Severity | Finding | Disposition |
+| --- | --- | --- | --- |
+| Handoff `src/jobs/question-expiry.ts` | P1 | Concurrent answer and expiry across processes dropped continuation answer | Fixed via immutable `question-decision-<qid>.json` (`src/jobs/question-decision.ts`) |
+| Handoff `src/server/mcp-tasks.ts` | P2 | Concurrent task follows on one question could leave losing call blocked | Fixed via watcher readiness and claiming-watcher wait (`src/server/mcp-tasks.ts`) |
+| Handoff `src/jobs/store.ts` | P3 | Expected question expiry labelled `failureReason: cli_error` | Fixed: expiry pause classification returns no failure reason (`src/jobs/store.ts`) |
+| Handoff `src/bridge/agent-bridge.ts` | P1 | Cleanup settled metadata early, letting expired bridge call return | Fixed via abort-aware hold until worker termination (`src/bridge/agent-bridge.ts`) |
+| Handoff paired load | — | Paired runs reproduced `killFailed: true` under 10s Windows budget | Fixed: 30s Windows cleanup budget (`R1`) and retained slot reservations |
+| Argon `F1` (`src/jobs/tools.ts`) | P1 | `agent_message` bypassed `JobManager.message()` expiry wait | Fixed: synchronized `JobManager.message()` path and guards; regression passes |
+| Argon `F2` (`src/bridge/agent-bridge.ts`) | P1 | Deadline fallback conflated transient `readAnswer()` lock or sentinel text with expiry | Fixed: explicit expiry state and retryable reads; sentinel and lock tests pass |
+| Argon `F3` (`src/jobs/bridge.ts`) | P2 | Live `bridgeSampler` cleared `awaitingInput` when `question-expired.json` failed | Fixed: tracks observed `qid` and consumes stamp after successful read; recovery tests pass |
+| Argon `F4` (`src/jobs/manager.ts`) | P2 | `promote()` flipped extended scope pauses and stranded peers on early lift | Fixed: preserves pause provenance and releases cleared scope peers; group tests pass |
+| Argon `F5` (`src/jobs/proc.ts`) | P2 | `killTimer` and error termination skipped `complete()`, leaking descriptors and timers | Fixed: shared bounded finalizer and late-closure recheck; held-pipe tests pass |
+| Sol follow-up (`fdde4db..afe52ff`) | P2 | Recovery-stamp retry defect when reading unseen decisions | Fixed locally; failing-then-passing regression passes (not independently re-reviewed) |
+| Argon unverified risks | — | 5 open items (30s load timeouts, `readDecision` locks, `resumedJobId` filter, `agy` `sampleApproval` latency, unused `eventDelivered`) | Open; tracked in [Argon review](archive/2026-11-15-argon-review.md#unverified-risks-and-open-decisions) |
+
+Validation: `npm run lint`, 513/513 serial and paired concurrent suites, `npm audit` (0 advisories), `smoke --full` (12/12) and live wake/question/relay checks pass (2026-11-16); Astra's final pass hit a usage limit (no clean final verdict claimed) and hosted Windows CI awaits billing resolution.
 
 ## Glossary
 
