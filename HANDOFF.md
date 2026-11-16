@@ -11,7 +11,7 @@ Merged `main` (`60783be`; sister repo `multi-agent` `6b7e617`) was installed by 
 
 ## Remaining gates
 
-1. Verify live Claude UI restart, task wake, question/answer and relay continuation per [CLAUDE-HANDOFF.md](https://github.com/PMARC14/multi-agent/blob/main/docs/CLAUDE-HANDOFF.md).
+1. Live wake, question/answer, relay continuation and `smoke --full` (12/12) verified 2026-11-16; manual UI, notification and quota-display checks remain per [CLAUDE-HANDOFF.md](https://github.com/PMARC14/multi-agent/blob/main/HANDOFF.md#remaining-gates).
 2. Resolve GitHub account billing (blocking hosted CI until after November 2026), then obtain a green Windows workflow; do not increase spending automatically or enable Linux/macOS CI unless requested.
 3. Complete items in [hardening and rollout](https://github.com/PMARC14/multi-agent/blob/main/docs/proposals/2026-11-16-hardening-and-rollout.md).
 4. Review and prototype supervisor confinement and account contracts before implementation; `trusted` execution runs unsandboxed.
