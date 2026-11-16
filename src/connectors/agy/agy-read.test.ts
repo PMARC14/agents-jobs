@@ -50,6 +50,7 @@ for (const scenario of [
         while ((newline = buffer.indexOf('\\n')) >= 0) {
           const turn = JSON.parse(buffer.slice(0,newline)); buffer = buffer.slice(newline+1);
           turns++;
+          fs.writeFileSync(process.argv[2], JSON.stringify({turns, closed:false}));
           if (turns > 1 && !turn.message.content.includes('complete final answer')) process.exit(2);
           if (!scenario.timeout) result(turns === 1 ? scenario.first : scenario.second);
         }
@@ -85,7 +86,9 @@ for (const scenario of [
       const input = JSON.parse(
         readFileSync(join(dirname(manager.store.get(job.jobId).finalPath), 'input.json'), 'utf8')
       );
-      assert.deepEqual(input, { turns: scenario.turns, closed: true });
+      assert.equal(input.turns, scenario.turns);
+      // Forced timeout termination can preempt the child's EOF handler on POSIX.
+      if (!scenario.timeout) assert.equal(input.closed, true);
     } finally {
       await manager.dispose();
       f.cleanup();
