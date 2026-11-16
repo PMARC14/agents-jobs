@@ -1,24 +1,23 @@
 # Handoff: agents-jobs
 
-Merged `main` (`60783be`; sister repo `multi-agent` `6b7e617`) was installed by Claude on 2026-11-16; installers ran and the doctor is clean. Neither repository has open PRs or issues.
+`agents-jobs` on `main`: build, local test suites (513/513 serial and paired concurrent), `npm run lint`, `npm audit` (0 advisories) and live verification (2026-11-16: wake, question/answer, relay and `smoke --full` 12/12) pass.
 
 ## Current state
 
-- Checkouts: `<home>/Git/agents-jobs` (`main`, live `dist`) and sister repo `<home>/Git/multi-agent`; shared verification steps live in [CLAUDE-HANDOFF.md](https://github.com/PMARC14/multi-agent/blob/main/docs/CLAUDE-HANDOFF.md).
-- Runtime and CI: Node pinned in [`.nvmrc`](.nvmrc) with matching `engines` and typings; see [CI policy](README.md#ci).
-- Behavior and validation: [background agents](docs/agents-jobs.md), [Argon report](docs/reviews/2026-11-15-argon-review.md) and [fix dispositions](docs/reviews/2026-11-16-argon-followups.md) (local suite, paired load and `npm audit` pass).
-- Companion roadmap: [hardening and rollout](https://github.com/PMARC14/multi-agent/blob/main/docs/proposals/2026-11-16-hardening-and-rollout.md).
+- Checkout and build: `<repo>` on `main` with built `dist/`; Node.js version pinned in [`.nvmrc`](.nvmrc) with matching `engines` and `@types/node`.
+- Behavior and reviews: [background agents](docs/agents-jobs.md), [reasoning](docs/agents-jobs.reasoning.md) and [review history and dispositions](docs/agents-jobs.md#review-history-and-dispositions).
+- CI policy: Windows `quick-check` on code/tooling PRs; weekly and manual full test and package validation (see [CI policy](README.md#ci)).
 
 ## Remaining gates
 
-1. Live wake, question/answer, relay continuation and `smoke --full` (12/12) verified 2026-11-16; manual UI, notification and quota-display checks remain per [CLAUDE-HANDOFF.md](https://github.com/PMARC14/multi-agent/blob/main/HANDOFF.md#remaining-gates).
-2. Resolve GitHub account billing (blocking hosted CI until after November 2026), then obtain a green Windows workflow; do not increase spending automatically or enable Linux/macOS CI unless requested.
-3. Complete items in [hardening and rollout](https://github.com/PMARC14/multi-agent/blob/main/docs/proposals/2026-11-16-hardening-and-rollout.md).
-4. Review and prototype supervisor confinement and account contracts before implementation; `trusted` execution runs unsandboxed.
+1. Manual client UI, notification and quota-display checks remain with the maintainer (live wake, question/answer, relay continuation and `smoke --full` 12/12 verified 2026-11-16).
+2. Resolve hosted CI billing (blocking GitHub Actions runner allocation), then verify a green Windows workflow; keep Linux/macOS CI disabled unless requested.
+3. Complete remaining rollout and local verification items (client config checks and live UI walkthroughs).
+4. Supervisor confinement and multi-account isolation are not implemented (`trusted` and `full` execution modes run unsandboxed); design and prototype before enabling untrusted isolation.
 
 ## Working rules
 
-- Build and test in isolated worktrees from current `origin/main` (except during authorized live installation); commit and PR per [AGENTS.md](AGENTS.md).
-- Run full suites sequentially except for deliberate paired-load experiments; use a bounded hold for long local validation.
-- Keep active jobs idle before replacing permanent `dist`; use installers for home configuration and restart clients afterward.
-- Retained load evidence lives in `<home>/Git/agents-jobs.worktrees/handoff-review-2026-11-14/.test-tmp`; unlink its `node_modules` junction before removing that worktree.
+- Work in isolated worktrees from `origin/main` (except during authorized local installation); follow [AGENTS.md](AGENTS.md) and never commit directly to `main`.
+- Run `npm test` sequentially (parallel runs are reserved for deliberate load tests).
+- Keep active jobs idle before rebuilding live `dist/`, rerun installers (`scripts/install-agy-bridge.sh`, `scripts/install-agy-hooks.sh`) when paths or hooks change, and restart MCP clients afterward.
+- Unlink any `node_modules` junction inside temporary worktrees before removing them.

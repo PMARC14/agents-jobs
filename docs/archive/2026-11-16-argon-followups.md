@@ -21,7 +21,7 @@ The Zod migration follows its [official migration guide](https://zod.dev/v4/chan
 
 - Lint and the final serial suite passed: 513/513.
 - Both deliberate concurrent suites passed: 513/513 each against the same build without rebuilding between them.
-- Real CLI smoke passed 12/12 on the preceding build. Final installed-build results are recorded in the shared [Claude handoff](https://github.com/PMARC14/multi-agent/blob/main/docs/CLAUDE-HANDOFF.md).
+- Real CLI smoke passed 12/12 on the preceding build. Final installed-build results are recorded in the companion setup handoff.
 - Sol high independently reviewed server `fdde4db..afe52ff` and companion `12ebb9e..c5b9d4c`. It found one P2 recovery-stamp retry defect; its regression failed before the correction and passed afterward. No other concrete companion defect was reported. The final one-line correction was validated locally, not independently re-reviewed.
 - Smoke timeout races now clear losing deadline timers. No hosted green-workflow claim is made while GitHub account billing blocks runner allocation.
 
