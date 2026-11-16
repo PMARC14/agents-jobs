@@ -1,8 +1,7 @@
 import { z } from 'zod';
 
-// Vendored from Claude Code 2.1.319: _ / re / X_a / se / ne.
-// Binary schema extraction: ~/.agents-jobs/research/claude-code-2.1.319-tasks.txt.
-// WTe and xq in chunk-h29cx855: 128 and printable ASCII without spaces.
+// Wire-compatibility schemas for the MCP task protocol as sent by Claude Code 2.1.319+:
+// ids are at most 128 characters of printable ASCII without spaces.
 export const clientWireId = z
   .string()
   .max(128)
