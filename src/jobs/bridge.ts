@@ -24,8 +24,8 @@ export function bridgeSampler(store: JobStore, job: JobMeta, recoverExpired = fa
     // changes, including before the first observation, without rescanning idle jobs.
     const stamp = statSync(dir, { bigint: true, throwIfNoEntry: false })?.mtimeNs;
     const recover = recoverExpired || stamp !== recoveryStamp;
-    recoveryStamp = stamp;
     const expired = expiredQuestion(dir, recover, job.awaitingInput?.qid);
+    recoveryStamp = stamp;
     if (expired) {
       const changed = job.reason !== 'question_expired' || job.awaitingInput?.qid !== expired.qid;
       job.reason = 'question_expired';

@@ -1,28 +1,28 @@
 {
-    "$schema":  "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-    "name":  "agents",
-    "description":  "Persistent background agents for Codex and agy",
-    "repository":  {
-                       "url":  "https://github.com/PMARC14/agents-jobs",
-                       "source":  "github"
-                   },
-    "version":  "2.6.0",
-    "packages":  [
-                     {
-                         "registryType":  "npm",
-                         "identifier":  "agents-jobs",
-                         "version":  "2.6.0",
-                         "transport":  {
-                                           "type":  "stdio"
-                                       },
-                         "environmentVariables":  [
-                                                      {
-                                                          "name":  "AGENTS_JOBS_HOME",
-                                                          "description":  "Override the shared job store",
-                                                          "isRequired":  false,
-                                                          "isSecret":  false
-                                                      }
-                                                  ]
-                     }
-                 ]
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "agents",
+  "description": "Persistent background agents for Codex and agy",
+  "repository": {
+    "url": "https://github.com/PMARC14/agents-jobs",
+    "source": "github"
+  },
+  "version": "2.6.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "agents-jobs",
+      "version": "2.6.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "AGENTS_JOBS_HOME",
+          "description": "Override the shared job store",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
 }
