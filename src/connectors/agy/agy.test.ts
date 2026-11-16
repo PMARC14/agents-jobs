@@ -257,6 +257,7 @@ test('unauthenticated detect returns available false with interactive sign-in re
   const res1 = await c1.detect();
   assert.deepEqual(res1, {
     available: false,
+    state: 'needs_login',
     reason: 'agy is not signed in: run agy once interactively',
   });
 
@@ -269,6 +270,7 @@ test('unauthenticated detect returns available false with interactive sign-in re
   const res2 = await c2.detect();
   assert.deepEqual(res2, {
     available: false,
+    state: 'needs_login',
     reason: 'agy is not signed in: run agy once interactively',
   });
 });

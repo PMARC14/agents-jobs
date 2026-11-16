@@ -117,12 +117,14 @@ export class CodexConnector implements Connector {
     if (!resolution.resolved)
       return {
         available: false,
+        state: 'cli_missing' as const,
         reason: describeUnresolvedBinary('codex', resolution, CODEX_PATH_ENV),
       };
     const { version, minimum } = await this.versionCheck();
     if (!version.isValid || !minimum.ok)
       return {
         available: false,
+        state: 'cli_unusable' as const,
         exe: resolution.command,
         version: version.raw,
         reason:
@@ -133,6 +135,7 @@ export class CodexConnector implements Connector {
     if (!login.available)
       return {
         available: false,
+        state: 'needs_login' as const,
         exe: resolution.command,
         version: version.raw,
         reason: login.reason,

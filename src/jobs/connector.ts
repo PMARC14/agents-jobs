@@ -114,6 +114,8 @@ export interface JobEvent {
   toolStep?: { conversationId: string; stepIdx: number; state?: string };
 }
 
+export type ConnectorDetectState = 'cli_missing' | 'cli_unusable' | 'needs_login';
+
 export interface Connector {
   id: string;
   readonly capabilities: ConnectorCapabilities;
@@ -128,7 +130,14 @@ export interface Connector {
    * probe per connector per 60 s and reset the normal interval timer. Optional.
    */
   refreshUsage?(): Promise<void>;
-  detect(): Promise<{ available: boolean; reason?: string; version?: string; exe?: string }>;
+  /** `state` explains an unavailable connector: CLI missing, CLI present but unusable, or signed out. */
+  detect(): Promise<{
+    available: boolean;
+    reason?: string;
+    version?: string;
+    exe?: string;
+    state?: ConnectorDetectState;
+  }>;
   models(): Promise<string[]>;
   /** Usage for the resolved model's quota pool; omitted model means the connector default. */
   usagePercent?(model?: string): Promise<number | undefined>;
