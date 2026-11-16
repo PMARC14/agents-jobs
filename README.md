@@ -42,4 +42,6 @@ Derived from [Taras Trishchuk's codex-mcp-tool](https://github.com/x51xxx/codex-
 
 ## CI
 
-Pull requests that change code or tooling run TypeScript, build and package checks on Linux. Full tests run on Linux, macOS and Windows weekly (Monday 04:17 UTC) and through **Actions → CI → Run workflow**. Pushes and documentation-only pull requests do not run CI. Failed tests block full CI and releases.
+Pull requests that change code or tooling run TypeScript, build and package checks on Windows. Full tests and package validation share one Windows job, run weekly (Monday 04:17 UTC) and through **Actions → CI → Run workflow**. Pushes and documentation-only pull requests do not run CI. Failed tests block full CI and releases.
+
+Linux and macOS Actions checks are disabled until explicitly re-enabled.
