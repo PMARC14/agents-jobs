@@ -100,3 +100,24 @@ test('compatibility mailbox failures cannot undo an already committed answer or 
     assert.equal(expiredQuestion(f.home)?.qid, 'expired');
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); f.cleanup(); }
 });
+
+
+for (const observed of [false, true]) test(`live sampler recovers an unlinked expiry with observed=${observed}`, () => {
+  const f = fixture(); const store = new JobStore(f.home);
+  const job = meta(f.home, { state: 'running' });
+  store.create(job, 'p');
+  const dir = store.dir(job.id);
+  const sample = bridgeSampler(store, job);
+  try {
+    sample();
+    const question = { id: 'missed-marker', question: 'Choose?', askedAt: Date.now() };
+    fs.writeFileSync(join(dir, 'question.json'), JSON.stringify(question));
+    if (observed) sample();
+    decideQuestion(dir, question.id, { ...question, kind: 'expired', expiredAt: Date.now() });
+    fs.unlinkSync(join(dir, 'question.json'));
+    assert.equal(sample(), true);
+    assert.equal(job.reason, 'question_expired');
+    assert.equal(job.awaitingInput?.qid, question.id);
+    assert.equal(sample(), false);
+  } finally { f.cleanup(); }
+});

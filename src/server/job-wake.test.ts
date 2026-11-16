@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fixture, meta } from '../jobs/test-helpers.js';
 import { JobStore } from '../jobs/store.js';
 import { nextJobEvent, progressMessage, watchJob } from '../jobs/watch.js';
-import type { JobManager } from '../jobs/manager.js';
+import { JobManager } from '../jobs/manager.js';
 import { executeJobWatch, needsJobWatch } from './job-watch-progress.js';
 import { registerJobTools } from '../jobs/tools.js';
 import { registerMcpTasks } from './mcp-tasks.js';
@@ -108,6 +108,7 @@ test('message steering returns immediately through both task and non-task dispat
     connector: { id: 'codex' },
     store,
     async initialize() {},
+    message: JobManager.prototype.message,
     async steer() {
       steers++;
       return { delivered: 'mid-turn' };

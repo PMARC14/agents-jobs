@@ -120,57 +120,45 @@ export function createBridge(home?: string, jobId?: string) {
         questionPath,
         JSON.stringify({ id, question, options, askedAt: Date.now() }),
       );
-      const text = await new Promise<string>((resolveAnswer, reject) => {
+      const { text, expired } = await new Promise<{ text: string; expired: boolean }>((resolveAnswer, reject) => {
         let timer: NodeJS.Timeout;
         let deadline: NodeJS.Timeout;
+        const expiresAt = Date.now() + timeoutSec * 1000;
         const cleanup = () => {
           clearInterval(timer);
           clearTimeout(deadline);
-          extra.signal.removeEventListener("abort", abort);
+          extra.signal.removeEventListener('abort', abort);
         };
         const abort = () => {
           cleanup();
-          reject(
-            new McpError(ErrorCode.InvalidRequest, "Bridge question cancelled"),
-          );
+          reject(new McpError(ErrorCode.InvalidRequest, 'Bridge question cancelled'));
         };
-        const readAnswer = () => readAnswerFile(answerPath);
         const check = () => {
           try {
-            const answer = readAnswer();
-            if (answer === undefined) return;
-            cleanup();
-            resolveAnswer(answer);
+            const answer = readAnswerFile(answerPath);
+            if (answer !== undefined) {
+              cleanup();
+              resolveAnswer({ text: answer, expired: false });
+            } else if (Date.now() >= expiresAt && expireQuestion(dir, id)) {
+              cleanup();
+              resolveAnswer({ text: QUESTION_EXPIRED_INSTRUCTION, expired: true });
+            }
           } catch (error) {
+            // A temporarily unreadable decision is not proof of expiry. Keep polling.
+            if (['ENOENT', 'EBUSY', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return;
             cleanup();
             reject(error);
           }
         };
         timer = setInterval(check, 2000);
-        deadline = setTimeout(() => {
-          // An answer that arrived since the last poll still wins over the fallback text.
-          let late: string | undefined;
-          try {
-            late = readAnswer();
-          } catch {
-            late = undefined;
-          }
-          cleanup();
-          if (late !== undefined) resolveAnswer(late);
-          else {
-            try {
-              if (expireQuestion(dir, id)) resolveAnswer(QUESTION_EXPIRED_INSTRUCTION);
-              else resolveAnswer(readAnswer() ?? QUESTION_EXPIRED_INSTRUCTION);
-            } catch (error) { reject(error); }
-          }
-        }, timeoutSec * 1000);
-        extra.signal.addEventListener("abort", abort, { once: true });
+        deadline = setTimeout(check, timeoutSec * 1000);
+        extra.signal.addEventListener('abort', abort, { once: true });
         if (extra.signal.aborted) abort();
         else check();
       });
       // Keep the tool call outstanding while the owning manager interrupts/kills the worker.
       // Returning to a live worker would permit another tool call before the next sampler tick.
-      if (text === QUESTION_EXPIRED_INSTRUCTION) {
+      if (expired) {
         let managed = true;
         try { statSync(join(dir, 'meta.json')); }
         catch (error) { managed = (error as NodeJS.ErrnoException).code !== 'ENOENT'; }

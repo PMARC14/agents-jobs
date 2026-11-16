@@ -10,7 +10,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { fixture, fakeConnector, until, meta } from './test-helpers.js';
 import { JobManager } from './manager.js';
-import { registerJobTools } from './tools.js';
+import { registerJobTools, type JobTool } from './tools.js';
 import { autoRetries, progressMessage } from './watch.js';
 import { registerMcpTasks, TaskStdioTransport, MODERN_PROTOCOL, TASK_EXTENSION, taskCapabilities } from '../server/mcp-tasks.js';
 import { clientTaskGet, clientTaskList, clientTaskNotification, clientCreateTask } from '../server/client-schemas.js';
@@ -476,5 +476,26 @@ test('answering an expired mailbox clears stale pending metadata and reports no 
     assert.deepEqual(await s.manager.respond(jobId, { answer: 'late', qid }), { responded: false, expired: true });
     // Foreign: reported so the caller keeps tracking the job; answer not delivered, metadata left for the owner's sampler.
     assert.equal(existsSync(join(s.manager.store.dir(jobId), `answer-${qid}.json`)), false);
+  } finally { await s.cleanup(); }
+});
+
+
+test('the public message tool waits for expiry cleanup before resuming', async () => {
+  const s = setup();
+  try {
+    const tools: JobTool[] = [];
+    registerJobTools(tools, 'codex', s.manager);
+    const { jobId } = await s.manager.start({ cwd: s.home, prompt: JSON.stringify({ timeoutSec: 20 }) });
+    await until(() => !!s.manager.store.get(jobId).awaitingInput);
+    const qid = s.manager.store.get(jobId).awaitingInput!.qid;
+    assert.equal(expireQuestion(s.manager.store.dir(jobId), qid), true);
+    const resumed = JSON.parse(await tools.find(tool => tool.name === 'agent_message')!.execute({ jobId, message: 'Choose B' }));
+    assert.notEqual(resumed.jobId, jobId);
+    assert.equal(resumed.delivered, 'resumed');
+    assert.equal(resumed.followUpOf, jobId);
+    const result = await s.manager.result(resumed.jobId, 10);
+    assert.match(result.final, /Orchestrator answer:\nChoose B/);
+    assert.equal(s.manager.store.get(jobId).supersededBy, resumed.jobId);
+    assert.equal(existsSync(join(s.home, 'post-question-' + jobId)), false);
   } finally { await s.cleanup(); }
 });

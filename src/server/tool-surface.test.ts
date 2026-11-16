@@ -131,7 +131,7 @@ test('SDK accepts a task-augmented running steer as a completed task with its ac
   const job = meta(f.home, { state: 'running' });
   store.create(job, 'p');
   let steers = 0;
-  const manager = { ...observer(store), async steer() { steers++; return { delivered: 'mid-turn' }; } } as unknown as JobManager;
+  const manager = { ...observer(store), async message(jobId: string) { steers++; return { delivered: 'mid-turn', jobId }; } } as unknown as JobManager;
   const registry: JobTool[] = [];
   registerJobTools(registry, 'codex', manager);
   const server = new Server({ name: 'steer-test', version: '1' }, { capabilities: { tools: {}, tasks: taskCapabilities } });

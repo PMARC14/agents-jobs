@@ -538,12 +538,13 @@ export class JobManager {
       else if (this.store.get(jobId).state === 'running')
         await this.watch(jobId, 0, { unlimited: true, observeOnly: true, untilNextEvent: { qid: expiredInput.qid } });
     }
-    if (this.store.get(jobId).state === 'running') {
-      const { delivered } = await this.steer(jobId, message);
-      return { delivered, jobId };
-    }
-    const followUp = await this.send(jobId, message, overrides);
-    return { delivered: 'resumed' as const, jobId: followUp.jobId };
+    const job = this.store.get(jobId);
+    const expired = job.state === 'paused' && job.reason === 'question_expired';
+    if ((job.awaitingInput && !expired) || job.pendingApproval)
+      throw new Error(`Job needs input; use agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`);
+    if (job.state === 'queued') throw new Error('Queued agents must start or stop before they can be messaged');
+    if (job.state === 'running') return { ...await this.steer(jobId, message), jobId };
+    return { ...await this.send(jobId, message, overrides), delivered: 'resumed' as const };
   }
 
   watch(jobId: string, maxWaitSec = 1800, options: WatchOptions = {}) {
@@ -696,8 +697,11 @@ export class JobManager {
     if (!peek.some(job => !terminal(job) || job.reserved)) return;
     // detect() can spawn the CLI; ask only when a job is about to start or retry.
     const now0 = Date.now();
+    const activePauses = this.store.pauses().filter(pause => !pause.resetAt || pause.resetAt > now0);
     const aboutToStart = peek.some(job => job.connector === this.connector.id && !job.pauseCleared &&
-      (job.state === 'queued' || (job.state === 'paused' && job.reason !== 'question_expired' && !!job.resetAt && job.resetAt <= now0)));
+      (job.state === 'queued' || (job.state === 'paused' && job.reason !== 'question_expired' &&
+        (job.reason === 'usage_limit' || (!!job.resetAt && job.resetAt <= now0)) &&
+        !activePauses.some(pause => this.quotaMatches(pause, job, true)))));
     if (aboutToStart && !(await this.pumpAvailable())) return;
     const ready: JobMeta[] = [];
     try {
@@ -792,18 +796,21 @@ export class JobManager {
             continue;
           }
           if (job.state === 'paused' && job.pauseCleared) continue;
-          if (job.state === 'paused' && job.reason !== 'question_expired' && job.resetAt && job.resetAt <= now) {
-            job.state = 'queued';
-            job.reason = undefined;
-            job.resetAt = undefined;
+          const pause = !job.manualRequeue && pauses.find(p => this.quotaMatches(p, job, true));
+          if (job.state === 'paused' && job.reason !== 'question_expired') {
+            if (pause) {
+              const pauseModel = pause.model ?? job.pauseModel;
+              if (job.resetAt !== pause.resetAt || job.pauseModel !== pauseModel) {
+                Object.assign(job, { resetAt: pause.resetAt, pauseModel });
+                this.store.save(job, this.owner);
+              }
+              continue;
+            }
+            if (job.reason !== 'usage_limit' && (!job.resetAt || job.resetAt > now)) continue;
+            Object.assign(job, { state: 'queued', reason: undefined, resetAt: undefined, pauseModel: undefined });
             this.store.save(job, this.owner);
           }
           if (job.state !== 'queued') continue;
-          const pause =
-            !job.manualRequeue &&
-            pauses.find(
-              p => this.quotaMatches(p, job, true)
-            );
           if (pause) {
             Object.assign(job, {
               state: 'paused',
