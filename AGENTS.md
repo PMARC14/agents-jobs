@@ -6,7 +6,7 @@
 - Add a connector folder and an entry in `src/connectors/index.ts`; keep one shared tool schema.
 - Keep Windows process creation behind audited hidden-window paths in `src/jobs/proc.ts`.
 - Run `npm test` for the build and fake-worker suite; `npm run lint` type-checks.
-- Update `docs/agents-jobs.md` when behavior changes. Keep each rule in one place.
+- Update `docs/agents-jobs.md` when behavior changes; keep each rule in one place.
 - Do not commit or push unless explicitly instructed.
 
-See [HANDOFF.md](HANDOFF.md) for layout and validation limits.
+See [HANDOFF.md](HANDOFF.md) for current state, remaining gates and working rules.
