@@ -52,20 +52,6 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
-
-  package-validation:
-    if: github.event_name != 'pull_request'
-    needs: test
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
-      - run: npm ci
-      - run: npm run build
       - name: Validate published package
         shell: bash
         run: |
