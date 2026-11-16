@@ -1,6 +1,6 @@
 # Handoff: agents-jobs
 
-`agents-jobs` on `main`: build, local test suites (513/513 serial and paired concurrent), `npm run lint`, `npm audit` (0 advisories) and live verification (2026-11-16: wake, question/answer, relay and `smoke --full` 12/12) pass.
+`agents-jobs` on `main`: build, local test suites (513/513 serial and paired concurrent), `npm run lint`, `npm audit` (0 advisories) and live verification (2026-11-16: wake, question/answer, relay with no `resumedJobId` or `supersededBy`, and `smoke --full` 12/12; build installed from the then-current `main`, later commits are documentation) pass.
 
 ## Current state
 

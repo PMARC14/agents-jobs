@@ -204,7 +204,7 @@ Archived reports: [Handoff review](archive/2026-11-15-handoff-review.md), [Argon
 | Argon `F3` (`src/jobs/bridge.ts`) | P2 | Live `bridgeSampler` cleared `awaitingInput` when `question-expired.json` failed | Fixed: tracks observed `qid` and consumes stamp after successful read; recovery tests pass |
 | Argon `F4` (`src/jobs/manager.ts`) | P2 | `promote()` flipped extended scope pauses and stranded peers on early lift | Fixed: preserves pause provenance and releases cleared scope peers; group tests pass |
 | Argon `F5` (`src/jobs/proc.ts`) | P2 | `killTimer` and error termination skipped `complete()`, leaking descriptors and timers | Fixed: shared bounded finalizer and late-closure recheck; held-pipe tests pass |
-| Sol follow-up (`fdde4db..afe52ff`) | P2 | Recovery-stamp retry defect when reading unseen decisions | Fixed locally; failing-then-passing regression passes (not independently re-reviewed) |
+| Post-Sol follow-up (reviewed `fdde4db..afe52ff`) | P2 | Recovery-stamp retry defect when reading unseen decisions | Fixed locally; failing-then-passing regression passes (not independently re-reviewed) |
 | Argon unverified risks | — | 5 open items (30s load timeouts, `readDecision` locks, `resumedJobId` filter, `agy` `sampleApproval` latency, unused `eventDelivered`) | Open; tracked in [Argon review](archive/2026-11-15-argon-review.md#unverified-risks-and-open-decisions) |
 
 Validation: `npm run lint`, 513/513 serial and paired concurrent suites, `npm audit` (0 advisories), `smoke --full` (12/12) and live wake/question/relay checks pass (2026-11-16); Astra's final pass hit a usage limit (no clean final verdict claimed) and hosted Windows CI awaits billing resolution.

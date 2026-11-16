@@ -40,7 +40,8 @@
     "typescript",
     "nodejs"
   ],
-  "author": "Taras Trishchuk",
+  "author": "PMARC14",
+  "contributors": ["Taras Trishchuk"],
   "license": "MIT",
   "repository": {
     "type": "git",

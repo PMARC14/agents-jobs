@@ -40,12 +40,10 @@ Fixes #(issue number)
 
 ## Tool-Specific Testing
 <!-- If your changes affect specific tools, mark which ones you've tested -->
-- [ ] ask-codex
-- [ ] brainstorm
-- [ ] ping
-- [ ] help
-- [ ] fetch-chunk
-- [ ] timeout-test
+- [ ] `codex_agent` / `agy_agent`
+- [ ] `codex_usage` / `agy_usage`
+- [ ] Shared `agent_*` management tools
+- [ ] `health` / `selftest` / `debug_log`
 - [ ] N/A - Core functionality change
 
 ## Breaking Changes
@@ -61,7 +59,7 @@ If yes, describe:
 <!-- Mark what documentation needs to be updated -->
 - [ ] README.md updated
 - [ ] API documentation updated
-- [ ] VitePress docs updated
+- [ ] `docs/agents-jobs.md` updated
 - [ ] Code comments added/updated
 - [ ] CHANGELOG.md updated
 - [ ] No documentation needed

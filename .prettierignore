@@ -8,8 +8,6 @@ build/
 *.d.ts
 
 # Documentation build
-docs/.vitepress/cache/
-docs/.vitepress/dist/
 
 # Logs
 *.log

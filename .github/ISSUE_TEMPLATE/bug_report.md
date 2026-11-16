@@ -39,18 +39,16 @@ Steps to reproduce the behavior:
 ```
 
 ## MCP Tool Used
-- [ ] Codex background agents
-- [ ] agy background agents
-- [ ] ping
-- [ ] help
-- [ ] fetch-chunk
-- [ ] timeout-test
+- [ ] `codex_agent` / `codex_usage`
+- [ ] `agy_agent` / `agy_usage`
+- [ ] Shared `agent_*` management tools
+- [ ] `health` / `selftest` / `debug_log`
 
 ## Command/Prompt Used
 ```javascript
 // Example of the exact command or prompt that caused the issue
 {
-  "name": "ask-codex",
+  "name": "codex_agent",
   "arguments": {
     "prompt": "...",
     "model": "..."
@@ -66,6 +64,6 @@ Steps to reproduce the behavior:
 
 ## Checklist
 - [ ] I have checked existing issues for duplicates
-- [ ] I have verified Codex CLI is properly installed and authenticated
+- [ ] I have verified the Codex and/or agy CLI is properly installed and authenticated
 - [ ] I have tried with the latest version of the tool
 - [ ] I have included all relevant error messages
