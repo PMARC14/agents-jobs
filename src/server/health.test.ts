@@ -34,8 +34,11 @@ test('health reports detection, model IDs and effective job configuration with f
       exe: 'fake-agy',
       version: 'fake-version',
       capabilities: connector.capabilities,
+      state: 'ready',
+      message: 'agy is ready',
       installed: true,
       authenticated: true,
+      launchable: false,
       models: ['fake-model-id'],
       reviewModel: 'custom-review',
       defaultModel: 'custom-default',
@@ -61,6 +64,68 @@ test('health reports detection, model IDs and effective job configuration with f
       assert.ok(failed.structuredContent.codexCli);
       assert.equal((failed.structuredContent.issues as string[]).length, 2);
     }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('health separates ready, signed-out and missing-CLI connectors with next steps', async t => {
+  const f = fixture();
+  try {
+    const codex = connectors.find(entry => entry.id === 'codex')!;
+    const agy = connectors.find(entry => entry.id === 'agy')!;
+    t.mock.method(codex.connector, 'detect', async () => ({
+      available: false,
+      state: 'needs_login' as const,
+      reason: 'Codex is not signed in: run codex login',
+      exe: 'fake-codex',
+    }));
+    t.mock.method(agy.connector, 'detect', async () => ({
+      available: false,
+      state: 'cli_missing' as const,
+      reason: 'Antigravity CLI not found',
+    }));
+    t.mock.method(codex.connector, 'models', async () => []);
+    t.mock.method(agy.connector, 'models', async () => []);
+    const status = await buildHealthStatus([codex, agy], readConfig({ AGENTS_JOBS_HOME: f.home }));
+    const c = status.connectors.codex as Record<string, unknown>;
+    const a = status.connectors.agy as Record<string, unknown>;
+    assert.equal(c.state, 'needs_login');
+    assert.equal(c.installed, true);
+    assert.equal(c.authenticated, false);
+    assert.equal(c.launchable, false);
+    assert.match(String(c.nextStep), /codex login/);
+    assert.equal(a.state, 'cli_missing');
+    assert.equal(a.installed, false);
+    assert.equal(a.authenticated, null);
+    assert.match(String(a.nextStep), /Install the agy CLI/);
+    assert.equal(status.status, 'unhealthy');
+    assert.deepEqual(status.issues.length, 2);
+    assert.ok(status.summary.some(line => line.startsWith('codex: needs_login')));
+    assert.ok(status.summary.some(line => line.startsWith('agy: cli_missing')));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('health marks a ready connector launchable unless its jobs are disabled', async t => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      join(f.home, 'config.json'),
+      JSON.stringify({ connectors: { agy: { enabled: false } } })
+    );
+    const codex = connectors.find(entry => entry.id === 'codex')!;
+    const agy = connectors.find(entry => entry.id === 'agy')!;
+    for (const entry of [codex, agy]) {
+      t.mock.method(entry.connector, 'detect', async () => ({ available: true, exe: 'fake' }));
+      t.mock.method(entry.connector, 'models', async () => []);
+    }
+    const status = await buildHealthStatus([codex, agy], readConfig({ AGENTS_JOBS_HOME: f.home }));
+    assert.equal((status.connectors.codex as { launchable: boolean }).launchable, true);
+    assert.equal((status.connectors.agy as { launchable: boolean }).launchable, false);
+    assert.equal(status.status, 'healthy');
+    assert.deepEqual(status.summary, ['codex: ready', 'agy: ready']);
   } finally {
     f.cleanup();
   }

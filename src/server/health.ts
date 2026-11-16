@@ -1,8 +1,32 @@
 import { z } from 'zod';
 import { connectors, type ConnectorEntry } from '../connectors/index.js';
 import { readConfig } from '../jobs/config.js';
-import type { Connector } from '../jobs/connector.js';
+import type { Connector, ConnectorDetectState } from '../jobs/connector.js';
 import type { UnifiedTool } from './registry.js';
+
+export type ConnectorState = 'ready' | 'needs_login' | 'cli_missing' | 'cli_unusable' | 'error';
+
+const LOGIN_STEP: Record<string, string> = {
+  codex: 'Run `codex login`, then call health again.',
+  agy: 'Run `agy` once interactively to sign in, then call health again.',
+};
+
+/** Turns a detection result into one explicit state with the next step for the user. */
+export function describeState(id: string, available: boolean, detected: ConnectorDetectState | undefined, reason?: string) {
+  const state: ConnectorState = available ? 'ready' : (detected ?? 'error');
+  const nextStep =
+    state === 'ready'
+      ? undefined
+      : state === 'needs_login'
+        ? (LOGIN_STEP[id] ?? 'Sign in to the CLI, then call health again.')
+        : state === 'cli_missing'
+          ? `Install the ${id} CLI and restart this MCP server; ${id} jobs are off until then.`
+          : state === 'cli_unusable'
+            ? `Update or reinstall the ${id} CLI so it starts, then restart this MCP server.`
+            : 'Check the reason and the server log (debug_log), then call health again.';
+  const message = state === 'ready' ? `${id} is ready` : (reason ?? `${id} is unavailable`);
+  return { state, message, ...(nextStep ? { nextStep } : {}) };
+}
 
 export async function buildHealthStatus(
   entries: readonly ConnectorEntry[] = connectors,
@@ -21,13 +45,18 @@ export async function buildHealthStatus(
         const detected = await connector.detect();
         if (!detected.available)
           issues.push(`${entry.id}: ${detected.reason ?? 'CLI unavailable'}`);
+        const described = describeState(entry.id, detected.available, detected.state, detected.reason);
+        const jobsEnabled = settings?.enabled !== false;
         return [
           entry.id,
           {
             ...detected,
+            ...described,
             capabilities,
-            installed: detected.available,
-            authenticated: detected.available,
+            installed: described.state !== 'cli_missing',
+            authenticated:
+              described.state === 'ready' ? true : described.state === 'needs_login' ? false : null,
+            launchable: detected.available && jobsEnabled,
             models: await connector.models(),
             reviewModel: settings?.reviewModel ?? connector.reviewModel,
             defaultModel: settings?.defaultModel ?? connector.defaultModel ?? null,
@@ -42,8 +71,10 @@ export async function buildHealthStatus(
           {
             capabilities,
             available: false,
+            ...describeState(entry.id, false, undefined, reason),
             installed: false,
-            authenticated: false,
+            authenticated: null,
+            launchable: false,
             reason,
             jobsEnabled: settings?.enabled !== false,
           },
@@ -54,6 +85,10 @@ export async function buildHealthStatus(
   const reports = Object.fromEntries(checks);
   return {
     status: issues.length ? 'unhealthy' : 'healthy',
+    summary: Object.entries(reports).map(([id, report]) => {
+      const r = report as { state: string; message: string; nextStep?: string };
+      return r.state === 'ready' ? `${id}: ready` : `${id}: ${r.state}: ${r.message}${r.nextStep ? ` ${r.nextStep}` : ''}`;
+    }),
     connectors: reports,
     codexCli: reports.codex,
     agyCli: reports.agy,
@@ -63,7 +98,8 @@ export async function buildHealthStatus(
 
 export const healthTool: UnifiedTool = {
   name: 'health',
-  description: 'Check CLI detection, model IDs and effective job configuration for all connectors.',
+  description:
+    'Check each connector: ready, needs_login, cli_missing (connector off) or cli_unusable, with the next step, plus model IDs and job configuration.',
   zodSchema: z.object({ verbose: z.boolean().default(false) }),
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   execute: async () => {

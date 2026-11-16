@@ -39,7 +39,7 @@ Replace `<p>` with `codex` or `agy`.
 
 Management tools resolve `jobId` through the shared store and dispatch to its connector; unknown IDs error. Connector prefixes apply only to launch and usage. Recent/live list entries contain `id`, `connector`, `label`, `state`, `model` and elapsed or finished time. Single-job status adds `reason`, `effort`, elapsed seconds, latest `seq`, `capabilities`, pending input, worktree path and one activity line of at most 200 characters.
 
-Results and file pages cap text at 20,000 characters. Stopped jobs without final text include bounded diagnostics. `health` reports all connectors, `selftest` checks both prefixes with fake jobs, and `debug_log` reads the bounded, redacted server traffic log.
+Results and file pages cap text at 20,000 characters. Stopped jobs without final text include bounded diagnostics. `health` reports each connector's `state` with a `message` and `nextStep`: `ready`, `needs_login` (CLI present, signed out; run the CLI's login), `cli_missing` (no CLI, so that connector is off until it is installed and the server restarted) or `cli_unusable` (CLI present but too old or failing). It also reports `installed`, `authenticated` (`null` when unknown), `launchable` (ready and enabled) and a one-line `summary` per connector. Launching a job on an unavailable connector fails with the same reason. `health` also lists models, so it reports all connectors, `selftest` checks both prefixes with fake jobs, and `debug_log` reads the bounded, redacted server traffic log.
 
 ## Launch settings
 

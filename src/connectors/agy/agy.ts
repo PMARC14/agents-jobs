@@ -130,6 +130,7 @@ export class AgyConnector implements Connector {
     if (!version) {
       return {
         available: false,
+        state: 'cli_missing',
         reason:
           'Antigravity CLI not found or not runnable - install `agy` and run it once interactively to sign in',
       };
@@ -143,6 +144,7 @@ export class AgyConnector implements Connector {
     if (usage && !usage.ok && isUnauthenticated(typeof usage.raw === 'string' ? usage.raw : '')) {
       return {
         available: false,
+        state: 'needs_login',
         reason: 'agy is not signed in: run agy once interactively',
       };
     }
