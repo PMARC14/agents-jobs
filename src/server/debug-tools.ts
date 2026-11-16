@@ -61,7 +61,7 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
     async result(id: string) {
       return { jobId: id, state: store.get(id).state, final: 'fake selftest result' };
     },
-    async steer() { return { delivered: 'mid-turn' as const }; },
+    async message(jobId: string) { return { delivered: 'mid-turn' as const, jobId }; },
     async cancel(id: string) {
       store.write({ ...store.get(id), state: 'killed' });
     },

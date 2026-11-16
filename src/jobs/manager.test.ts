@@ -591,3 +591,28 @@ test('a final answer after an intermediate error completes the job (agy read mod
     f.cleanup();
   }
 });
+
+
+test('extending a quota pause preserves event identity and lifting it releases peers', async () => {
+  const f = fixture(); f.config.maxJobs = 0;
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    const job = meta(f.home, { state: 'paused', reason: 'usage_limit', resetAt: Date.now() - 1,
+      owner: (manager as any).owner, managerId: (manager as any).id });
+    manager.store.create(job, 'p');
+    const seq = manager.store.get(job.id).seq;
+    writeFileSync(join(manager.store.dir(job.id), 'collected'), '1');
+    const resetAt = Date.now() + 60000;
+    manager.store.writePauses([{ connector: 'codex', since: Date.now(), resetAt }]);
+    await (manager as any).promote();
+    assert.equal(manager.store.get(job.id).state, 'paused');
+    assert.equal(manager.store.get(job.id).resetAt, resetAt);
+    assert.equal(manager.store.get(job.id).seq, seq);
+    assert.equal(existsSync(join(manager.store.dir(job.id), 'collected')), true);
+    manager.store.writePauses([]);
+    await (manager as any).promote();
+    assert.equal(manager.store.get(job.id).state, 'queued');
+    assert.equal(manager.store.get(job.id).resetAt, undefined);
+  } finally { await manager.dispose(); f.cleanup(); }
+});

@@ -14,12 +14,18 @@ const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'E
 export function bridgeSampler(store: JobStore, job: JobMeta, recoverExpired = false) {
   let questionStamp = '';
   let noteStamp = '';
+  let recoveryStamp: bigint | undefined;
   // When the observed question's claim runs out; an abandoned mailbox must not advertise forever.
   let deadline = Infinity;
   return () => {
     let changed = false;
     const dir = store.dir(job.id);
-    const expired = expiredQuestion(dir, recoverExpired);
+    // A question can appear, expire and disappear between samples. Recover on directory
+    // changes, including before the first observation, without rescanning idle jobs.
+    const stamp = statSync(dir, { bigint: true, throwIfNoEntry: false })?.mtimeNs;
+    const recover = recoverExpired || stamp !== recoveryStamp;
+    const expired = expiredQuestion(dir, recover, job.awaitingInput?.qid);
+    recoveryStamp = stamp;
     if (expired) {
       const changed = job.reason !== 'question_expired' || job.awaitingInput?.qid !== expired.qid;
       job.reason = 'question_expired';

@@ -1,8 +1,7 @@
 import { Tool, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js'; // Each tool definition includes its metadata, schema, prompt, and execution logic in one place.
 
 import { ToolArguments } from './types.js';
-import { ZodTypeAny, ZodError } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { type ZodType, ZodError, toJSONSchema } from 'zod';
 
 export interface StructuredToolResult {
   text: string;
@@ -15,7 +14,7 @@ export interface UnifiedTool {
   name: string;
   title?: string;
   description: string;
-  zodSchema: ZodTypeAny;
+  zodSchema: ZodType<ToolArguments>;
   annotations?: ToolAnnotations;
   execution?: { taskSupport: 'optional' | 'required' | 'forbidden' };
   outputSchema?: {
@@ -41,11 +40,10 @@ export function toolExists(toolName: string): boolean {
 export function getToolDefinitions(): Tool[] {
   // get Tool definitions from registry
   return toolRegistry.map(tool => {
-    const raw = zodToJsonSchema(tool.zodSchema, tool.name) as any;
-    const def = raw.definitions?.[tool.name] ?? raw;
+    const def = toJSONSchema(tool.zodSchema, { target: 'draft-7', io: 'input' });
     const inputSchema: Tool['inputSchema'] = {
       type: 'object',
-      properties: def.properties || {},
+      properties: (def.properties || {}) as Tool['inputSchema']['properties'],
       required: def.required || [],
     };
 

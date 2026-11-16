@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { toJSONSchema } from 'zod';
 import { registerJobTools, type JobTool } from './tools.js';
 import { JobManager } from './manager.js';
 import { fixture, fakeConnector } from './test-helpers.js';
@@ -31,7 +31,7 @@ test('portable registration exposes prefixed tools with bounded schemas and expl
     assert.equal(tools[0].title, 'Codex agent');
     assert.match(tools[0].description, /^Launch a background Codex agent/);
     for (const tool of tools)
-      assert.ok(JSON.stringify(zodToJsonSchema(tool.zodSchema)).includes('object'));
+      assert.ok(JSON.stringify(toJSONSchema(tool.zodSchema, { io: 'input' })).includes('object'));
     for (const tool of tools.slice(1)) assert.equal(tool.title, `Agent: ${tool.name.slice('agent_'.length)}`);
     const agy: JobTool[] = [];
     registerJobTools(agy, 'agy', manager);

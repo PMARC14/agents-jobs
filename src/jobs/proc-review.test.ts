@@ -12,7 +12,7 @@ import { fakeChild, flush } from './review-fakes.js';
 import { ownerAlive, startProcess } from './proc.js';
 import { jobWrapper } from './jobobject.js';
 
-function setup(t: any, starts: (string | undefined)[]) {
+function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false) {
   const f = fixture();
   const child = fakeChild();
   let alive = true;
@@ -35,7 +35,7 @@ function setup(t: any, starts: (string | undefined)[]) {
         treeKills++;
         assert.deepEqual(args, ['/PID', String(child.pid), '/T', '/F']);
         alive = false;
-        child.close();
+        if (!keepPipesOpen) child.close();
       } else if (args.join(' ').includes('Get-Process -Id')) {
         const value = starts[Math.min(lookups++, starts.length - 1)];
         if (value) command.stdout.emit('data', Buffer.from(value));
@@ -154,4 +154,50 @@ test('cached wrapper is recompiled after its executable disappears', { skip: pro
     if (previous === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT; else process.env.AGENTS_JOBS_NO_JOBOBJECT = previous;
     t.mock.restoreAll(); syncBuiltinESMExports(); f.cleanup();
   }
+});
+
+
+for (const trigger of ['stop', 'stream-error']) test(`termination finalizes held output pipes after ${trigger}`, { skip: process.platform !== 'win32' }, async t => {
+  const f = setup(t, ['1234'], true);
+  let disposed = 0, closed = 0;
+  const proc = startProcess({ ...f.options, stdin: '',
+    stdinPlan: () => Object.assign(() => undefined, { dispose() { disposed++; } }),
+    onClosed() { closed++; }, onLine() { if (trigger === 'stream-error') throw new Error('broken parser'); } });
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    await flush();
+    if (trigger === 'stop') void proc.stop();
+    else f.child.stdout.emit('data', 'bad\n');
+    const result = await Promise.race([proc.done, new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('cleanup did not finalize')), 1500);
+    })]);
+    assert.equal(result.kind, trigger === 'stop' ? 'cancel' : 'error');
+    assert.equal(disposed, 1);
+    assert.equal(closed, 1);
+    assert.equal(f.child.stdout.destroyed, true);
+    assert.equal(f.child.stderr.destroyed, true);
+  } finally { clearTimeout(timeout); f.close(); await proc.done; f.cleanup(); }
+});
+
+test('cleanup budget finalizes resources even while spawn registration is blocked', { skip: process.platform !== 'win32' }, async t => {
+  const f = setup(t, ['1234'], true);
+  let releaseSpawn!: () => void;
+  let closed = 0, disposed = 0;
+  const proc = startProcess({ ...f.options, stdin: '',
+    onSpawn: () => new Promise<void>(resolve => { releaseSpawn = resolve; }),
+    stdinPlan: () => Object.assign(() => undefined, { dispose() { disposed++; } }),
+    onClosed() { closed++; } });
+  const timers: { ms: number; fire(): void }[] = [];
+  try {
+    await flush();
+    t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => {
+      timers.push({ ms, fire }); return { unref() {} } as any;
+    });
+    const stopping = proc.stop();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
+    assert.equal((await stopping).killFailed, true);
+    assert.equal(disposed, 1);
+    assert.equal(closed, 1);
+    assert.equal(f.child.stdout.destroyed, true);
+  } finally { releaseSpawn(); await flush(); f.close(); await proc.done; f.cleanup(); }
 });
