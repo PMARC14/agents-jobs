@@ -448,8 +448,11 @@ export function startProcess(options: {
   let spawnReady: Promise<void> = Promise.resolve();
   let setupError: string | undefined;
   let termination: Promise<void> | undefined;
+  let releaseTermination!: () => void;
+  const terminationSettled = new Promise<void>(resolve => { releaseTermination = resolve; });
   let graceTimer: NodeJS.Timeout | undefined;
   let completing = false;
+  let finalized = false;
   let spawned!: () => void;
   const spawnEvent = new Promise<void>(resolveSpawn => {
     spawned = resolveSpawn;
@@ -480,20 +483,28 @@ export function startProcess(options: {
       // The work is done; only stragglers remain. Finish as a clean exit, then clean up the tree.
       claim({ kind: 'exit', code: child?.exitCode ?? 0 });
       beginTermination();
-      void termination?.finally(() => {
-        if (closed) return;
-        for (const stream of ['stdout', 'stderr'] as const) child?.[stream]?.destroy();
-        void complete();
-      });
     }, closeGrace.ms);
     graceTimer.unref?.();
   }
   const claim = (value: ProcessOutcome) => {
     outcome ??= value;
   };
+  const destroyOutput = () => {
+    for (const stream of ['stdout', 'stderr'] as const) child?.[stream]?.destroy();
+  };
   const beginTermination = () => {
+    if (termination) return;
     try { updateStdin(child?.stdin, { close: true }); } catch { /* Continue cleanup. */ }
-    termination ??= spawnEvent
+    // Every termination path, including stream/setup errors, gets the same cleanup budget.
+    killTimer ??= setTimeout(() => {
+      if (finalized) return;
+      claim({ kind: 'error', code: null, error: 'Process cleanup timed out' });
+      outcome!.killFailed = true;
+      releaseTermination();
+      destroyOutput();
+      void complete();
+    }, KILL_TIMEOUT_MS);
+    termination = spawnEvent
       .then(() => spawnReady)
       .then(async () => {
         let rows: ProcessRow[] | null | undefined;
@@ -510,6 +521,11 @@ export function startProcess(options: {
       })
       .catch(() => {
         if (outcome) outcome.killFailed = true;
+      })
+      .finally(() => {
+        releaseTermination();
+        destroyOutput();
+        void complete();
       });
   };
   const complete = async () => {
@@ -518,10 +534,11 @@ export function startProcess(options: {
     clearTimeout(graceTimer);
     try { updateStdin(child?.stdin, { close: true }); } catch { /* Child has exited. */ }
     closed = true;
-    inputHandler?.dispose?.();
+    try { inputHandler?.dispose?.(); }
+    catch (error) { setupError = String(error); }
     clearInterval(snapshot);
-    await spawnReady;
-    await termination;
+    await Promise.race([spawnReady, terminationSettled]);
+    if (termination) await terminationSettled;
     clearTimeout(killTimer);
     try {
       for (const stream of ['stdout', 'stderr'] as const) {
@@ -534,6 +551,7 @@ export function startProcess(options: {
     for (const fd of fds.splice(0)) closeSync(fd);
     if (setupError && outcome?.kind === 'exit')
       outcome = { ...outcome, kind: 'error', error: setupError };
+    finalized = true;
     finish(outcome ?? { kind: 'error', code: null, error: 'Process closed without exit status' });
     options.onClosed?.();
   };
@@ -546,7 +564,9 @@ export function startProcess(options: {
       stdio: [options.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     }, true);
     child.once('close', () => {
-      void complete();
+      // A bounded finalizer may precede real process closure. Recheck its reservation.
+      if (finalized) options.onClosed?.();
+      else void complete();
     });
     child.on('error', error => {
       spawned();
@@ -592,9 +612,7 @@ export function startProcess(options: {
       })().catch(async error => {
         setupError = String(error);
         claim({ kind: 'error', code: null, error: String(error) });
-        await killTree(root, children, child).catch(() => {
-          if (outcome) outcome.killFailed = true;
-        });
+        beginTermination();
       });
       spawned();
     });
@@ -664,13 +682,7 @@ export function startProcess(options: {
         await Promise.race([done, new Promise<void>(resolve => { interruptTimer = setTimeout(resolve, 3000); })]);
         clearTimeout(interruptTimer);
       }
-      if (!closed) {
-        // Give tree cleanup its full budget after the cooperative interrupt grace.
-        killTimer ??= setTimeout(() => {
-          finish({ ...outcome!, killFailed: true });
-        }, KILL_TIMEOUT_MS);
-        beginTermination();
-      }
+      if (!closed) beginTermination();
       return done;
     },
   };

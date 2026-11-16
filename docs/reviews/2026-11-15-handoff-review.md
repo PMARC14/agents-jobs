@@ -1,6 +1,6 @@
 # Handoff review and load investigation
 
-The server review covers `git diff e8c2d8c..92f7a3b -- src`. Confirmed findings and regressions are merged through [PR #4](https://github.com/PMARC14/agents-jobs/pull/4); post-merge verification remains incomplete.
+The server review covers `git diff e8c2d8c..92f7a3b -- src`. Confirmed findings and regressions are merged through [PR #4](https://github.com/PMARC14/agents-jobs/pull/4); subsequent validation and follow-up fixes are recorded in [HANDOFF](../../HANDOFF.md).
 
 ## Confirmed findings
 
@@ -26,16 +26,16 @@ Astra independently reviewed the original server changes, the companion reposito
 - Run B: the manager's 10-second result poll still saw `running`, the quota-pause observation timed out, and cancel-before-spawn reported `killFailed: true` at approximately 10 seconds.
 - Raw local evidence is retained in `.test-tmp/load-a.tap` and `.test-tmp/load-b.tap` in the worktree. It is excluded from git.
 
-## Current checks
+## Recorded baseline checks
 
 - `npm run lint`: passed.
 - Focused decision, task-surface and bridge tests: 18 passed, zero failed.
 - Full suite: 503/503 passed once. The repeat passed 501/503, with two MCP timeouts and multi-hour timer delays. Kernel-Power events 506/507 show Modern Standby from 09:52:28 to 12:22:11 local on 2026-11-15, overlapping the failures. All three targeted MCP cases passed in 8.3 seconds afterward; the interrupted full run is not counted as a pass.
 - GitHub CI on the functional draft: all seven OS/Node matrix jobs and package validation passed.
-- An uninterrupted repeat, final-load reproduction, real-CLI smoke and a post-restart Claude task wake remain integration gates.
+- Current validation and remaining integration gates are maintained in [HANDOFF](../../HANDOFF.md).
 
 ## Cleanup budget decision
 
-The merged code increases Windows cleanup from 10 to 30 seconds, retaining up to 3 seconds for native interruption. It keeps process identities and reserved slots until cleanup is confirmed. This is a provisional product change supported by the reproduced `killFailed` outcomes; it has not yet passed the final load experiment.
+The merged code increases Windows cleanup from 10 to 30 seconds, retaining up to 3 seconds for native interruption. It keeps process identities and reserved slots until cleanup is confirmed. This is a provisional product change supported by the reproduced `killFailed` outcomes; the final load result is maintained in [HANDOFF](../../HANDOFF.md).
 
 Keep normal test runs sequential. The paired-suite run is a deliberate stress experiment, not the default acceptance command. Tests now separate worker startup, observing a pause, advancing its persisted reset, and confirming cleanup.

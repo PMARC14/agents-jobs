@@ -41,7 +41,8 @@ async function setup(t: any, verify = false, treeAlive?: typeof processTreeAlive
     }
     const child = fakeChild();
     queueMicrotask(() => {
-      child.stdout.emit('data', Buffer.from(args.join(' ').includes('Get-Process -Id') ? '1234' : '[]'));
+      const rows = children.filter(item => alive.has(item.pid)).map(item => ({ ProcessId: item.pid, ParentProcessId: 0, Start: '1234' }));
+      child.stdout.emit('data', Buffer.from(args.join(' ').includes('Get-Process -Id') ? '1234' : JSON.stringify(rows)));
       child.close();
     });
     return child;
@@ -248,14 +249,14 @@ test('verification persistence failure retains the slot when cleanup failed', { 
     await flush();
     const timers: { fire(): void; ms: number }[] = [];
     t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => { timers.push({ fire, ms }); return { unref() {} } as any; });
-    const stopping = (f.manager as any).active.get(f.job.id).process.stop();
-    await flush();
     const write = fs.writeFileSync;
     t.mock.method(fs, 'writeFileSync', (path: any, ...args: any[]) => {
       if (String(path).startsWith(f.manager.store.path(f.job.id, 'verify') + '.') && String(path).endsWith('.tmp')) throw new Error('fake verify persistence failure');
       return (write as any)(path, ...args);
     });
     syncBuiltinESMExports();
+    const stopping = (f.manager as any).active.get(f.job.id).process.stop();
+    await flush();
     timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
     await stopping;
     await f.active.finished;

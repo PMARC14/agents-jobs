@@ -18,14 +18,15 @@ export function expireQuestion(dir: string, qid: string): boolean {
   return true;
 }
 
-export function expiredQuestion(dir: string, recover = true) {
+export function expiredQuestion(dir: string, recover = true, expectedQid?: string) {
   try {
     let question;
     try { question = JSON.parse(readFileSync(join(dir, 'question-expired.json'), 'utf8')); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      // Normal sampling reads only the current question. Historical decisions are immutable
-      // and need scanning only for recovery after a crash or mailbox cleanup.
+      // Remembered questions survive compatibility-marker failure and mailbox cleanup.
+      const remembered = expectedQid ? readDecision(dir, expectedQid) : undefined;
+      if (remembered?.kind === 'expired') question = remembered;
       try {
         const current = JSON.parse(readFileSync(join(dir, 'question.json'), 'utf8'));
         const decision = typeof current.id === 'string' ? readDecision(dir, current.id) : undefined;

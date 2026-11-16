@@ -1,4 +1,6 @@
-import { z, type ZodTypeAny } from 'zod';
+import { z } from 'zod';
+
+type ToolSchema = z.ZodType<Record<string, any>>;
 import { JobManager, type StartOptions } from './manager.js';
 
 // Structural registry contract keeps this directory independent of either fork.
@@ -6,11 +8,11 @@ export interface JobTool {
   name: string;
   title?: string;
   description: string;
-  zodSchema: ZodTypeAny;
+  zodSchema: ToolSchema;
   execute(args: any, onProgress?: (message: string) => void, signal?: AbortSignal): Promise<string>;
 }
 
-const sharedSchemas = new Map<string, ZodTypeAny>();
+const sharedSchemas = new Map<string, ToolSchema>();
 
 export function registerJobTools(
   registry: { push(...tools: JobTool[]): unknown; some(predicate: (tool: { name: string }) => boolean): boolean },
@@ -32,7 +34,7 @@ export function registerJobTools(
   const add = (
     name: string,
     description: string,
-    schema: ZodTypeAny,
+    schema: ToolSchema,
     execute: (
       manager: JobManager,
       args: any,
@@ -202,15 +204,7 @@ export function registerJobTools(
       effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']).optional(),
       timeoutMin: z.number().positive().optional(),
     }),
-    async (manager, { jobId, message, ...overrides }) => {
-      const job = manager.store.get(jobId);
-      const expiredQuestion = job.state === 'paused' && job.reason === 'question_expired';
-      if ((job.awaitingInput && !expiredQuestion) || job.pendingApproval)
-        throw new Error(`Job needs input; use agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`);
-      if (job.state === 'queued') throw new Error('Queued agents must start or stop before they can be messaged');
-      if (job.state !== 'running') return { ...await manager.send(jobId, message, overrides), delivered: 'resumed' };
-      return { ...await manager.steer(jobId, message), jobId };
-    }
+    (manager, { jobId, message, ...overrides }) => manager.message(jobId, message, overrides)
   );
   add(
     'agent_resume',

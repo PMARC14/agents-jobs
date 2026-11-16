@@ -119,3 +119,47 @@ test('a managed expired call cannot return when metadata settles before its work
     assert.equal(returned, false, 'settled metadata is not proof that the worker is dead');
   } finally { await p.close(); await ask.catch(() => {}); f.cleanup(); }
 });
+
+
+test('an answer equal to the expiry instruction remains an answer for a managed worker', async () => {
+  const { publishAnswer } = await import('../jobs/bridge.js');
+  const { QUESTION_EXPIRED_INSTRUCTION } = await import('../jobs/question-expiry.js');
+  const f = fixture(); const dir = join(f.home, 'jobs', 'sentinel-answer');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'meta.json'), JSON.stringify({ state: 'running' }));
+  const p = await peer(f.home, 'sentinel-answer');
+  try {
+    const ask = p.client.callTool({ name: 'ask_orchestrator', arguments: { question: 'Choose?', timeoutSec: 0.1 } }, undefined, { timeout: 1500 });
+    await until(() => existsSync(join(dir, 'question.json')));
+    const qid = JSON.parse(readFileSync(join(dir, 'question.json'), 'utf8')).id;
+    publishAnswer(dir, qid, QUESTION_EXPIRED_INSTRUCTION);
+    const reply: any = await ask;
+    assert.equal(reply.content[0].text, QUESTION_EXPIRED_INSTRUCTION);
+    assert.equal(existsSync(join(dir, 'question-expired.json')), false);
+  } finally { await p.close(); f.cleanup(); }
+});
+
+test('a temporarily locked winning answer remains deliverable after the deadline', async t => {
+  const { publishAnswer } = await import('../jobs/bridge.js');
+  const f = fixture(); const dir = join(f.home, 'jobs', 'locked-answer');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'meta.json'), JSON.stringify({ state: 'running' }));
+  const p = await peer(f.home, 'locked-answer');
+  try {
+    const ask = p.client.callTool({ name: 'ask_orchestrator', arguments: { question: 'Choose?', timeoutSec: 0.1 } }, undefined, { timeout: 5000 });
+    await until(() => existsSync(join(dir, 'question.json')));
+    const qid = JSON.parse(readFileSync(join(dir, 'question.json'), 'utf8')).id;
+    publishAnswer(dir, qid, 'B');
+    const read = fs.readFileSync;
+    const busyUntil = Date.now() + 300;
+    t.mock.method(fs, 'readFileSync', (path: any, ...args: any[]) => {
+      if (String(path) === join(dir, `question-decision-${qid}.json`) && Date.now() < busyUntil)
+        throw Object.assign(new Error('scanner lock'), { code: 'EBUSY' });
+      return (read as any)(path, ...args);
+    });
+    syncBuiltinESMExports();
+    const reply: any = await ask;
+    assert.equal(reply.content[0].text, 'B');
+    assert.equal(existsSync(join(dir, 'question-expired.json')), false);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await p.close(); f.cleanup(); }
+});

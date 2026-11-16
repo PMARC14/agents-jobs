@@ -3,7 +3,7 @@
   "name": "agents",
   "description": "Persistent background agents for Codex and agy",
   "repository": {
-    "url": "https://github.com/x51xxx/codex-mcp-tool",
+    "url": "https://github.com/PMARC14/agents-jobs",
     "source": "github"
   },
   "version": "2.6.0",

@@ -101,6 +101,14 @@ function parseArgs(argv) {
 
 const singleLine = text => String(text ?? '').replace(/\s+/g, ' ').trim();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const settleWithin = async (promise, ms) => {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise(resolve => {
+      timer = setTimeout(() => resolve({ timeout: true }), ms);
+    })]);
+  } finally { clearTimeout(timer); }
+};
 const recordPath = (home, jobId) => join(home, 'jobs', jobId, 'meta.json');
 
 function readJsonSafe(path) {
@@ -535,10 +543,7 @@ async function checkStop(client, ctx, id, lightModel, report) {
     if (stopRes.state !== 'killed') {
       throw new Error(`agent_stop returned state=${stopRes.state}, expected killed`);
     }
-    const outcome = await Promise.race([
-      launch.promise,
-      sleep(Math.min(15000, remainingMs())).then(() => ({ timeout: true })),
-    ]);
+    const outcome = await settleWithin(launch.promise, Math.min(15000, remainingMs()));
     if (outcome?.timeout) throw new Error('blocked launch call did not settle after agent_stop');
     if (outcome.ok && outcome.value?.state !== 'killed') {
       throw new Error(`launch settled with state=${outcome.value?.state}, expected killed`);
@@ -553,7 +558,7 @@ async function checkStop(client, ctx, id, lightModel, report) {
   } catch (error) {
     const jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
     await safeStopJob(client, jobId);
-    await Promise.race([launch.promise, sleep(2000)]);
+    await settleWithin(launch.promise, 2000);
     report(`${id}/stop`, 'FAIL', error.message, jobId);
   }
 }
@@ -619,10 +624,7 @@ async function checkCodexSteer(client, ctx, lightModel, report) {
     if (steerRes.jobId !== jobId || steerRes.delivered !== 'mid-turn') {
       throw new Error(`unexpected steer ack: ${JSON.stringify(steerRes)} (expected delivered=mid-turn)`);
     }
-    const finalOutcome = await Promise.race([
-      launch.promise,
-      sleep(remainingMs()).then(() => ({ timeout: true })),
-    ]);
+    const finalOutcome = await settleWithin(launch.promise, remainingMs());
     if (finalOutcome?.timeout) throw new Error('steered job did not finish before step timeout');
     if (!finalOutcome.ok) throw new Error(`steered job failed: ${finalOutcome.error.message}`);
     if (finalOutcome.value?.state !== 'completed') {
@@ -636,7 +638,7 @@ async function checkCodexSteer(client, ctx, lightModel, report) {
   } catch (error) {
     const jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
     await safeStopJob(client, jobId);
-    await Promise.race([launch.promise, sleep(2000)]);
+    await settleWithin(launch.promise, 2000);
     report('codex/steer', 'FAIL', error.message, jobId);
   }
 }
