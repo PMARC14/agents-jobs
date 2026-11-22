@@ -1,18 +1,22 @@
-# Background agents: reasoning
+# Background agents reasoning
 
 Design rationale for rules cited as `(R#)` in [agents-jobs.md](agents-jobs.md), ordered newest first.
+
+## R10 (2026-11-22): Agy mode and stall timing
+
+Agy's CLI default, `auto`, can read outside the workspace without asking. An explicit mode preserves the requested boundary. The 15-minute stall default leaves time for agy's 10-minute silent-thinking wait.
 
 ## R9 (2026-11-16): `exit.json` sentinel before record update
 
 A crash between post-run verification or cleanup and store record persistence otherwise marks the job `lost` or `completed`, masking `verify_failed` or stop reasons and losing `finishedAt`. Keeping the sentinel immutable and separate from `meta.json` avoids partial-write ambiguity.
 
-## R8 (2026-11-16): Stable agy hook shim and atomic `dist` swap
+## R8 (2026-11-16): Stable agy hook shim and staged `dist` swap
 
-Deleting or emptying `dist` mid-build breaks active `PreToolUse` hooks. A Node-builtin shim plus an atomic `dist.tmp` -> `dist` -> `dist.old` swap keeps the handler resolvable across builds and fails closed on transient import errors.
+Deleting or emptying `dist` mid-build breaks active `PreToolUse` hooks. Staging the build limits the import gap to the directory swap. The shim can deny a managed approval request if the import fails during that gap.
 
 ## R7 (2026-11-16): `hook-seen` post-call detection for agy approvals
 
-`on-request` agy jobs run with broad session allow rules where the external hook is the sole approval gate. Because the server cannot prevent a disabled or missing hook prior to spawn, checking `hook-seen` per tool step bounds unapproved execution to at most one tool call.
+`on-request` agy jobs run with broad session allow rules where the external hook is the sole approval gate. The server can check registration before spawn. Per-step acknowledgements detect hook failures after a tool call. Recorded checks matched the hook and tool-step keys for `read_file`, `run_command`, `write_file`, `edit_file` and `call_mcp_tool`.
 
 ## R6 (2026-11-16): Drain hook stdin to EOF on every path
 
@@ -36,4 +40,4 @@ Windows Git Bash and MSYS2 commands fail inside CLI sandboxes. Providing an unsa
 
 ## R1 (2026-11-15): 30-second Windows process-tree cleanup budget
 
-Paired-load testing (`handoff-review`) reproduced `killFailed: true` timeouts under the earlier 10-second Windows budget. Holding slot reservations until confirmed tree exit prevents `maxJobs` oversubscription while descendants terminate.
+Paired-load testing reproduced `killFailed: true` timeouts under the earlier 10-second Windows budget. Holding slot reservations until confirmed tree exit prevents `maxJobs` oversubscription while descendants terminate.

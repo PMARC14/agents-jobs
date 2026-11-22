@@ -1,18 +1,15 @@
 # Contributing
 
-Development setup, validation commands and documentation rules for `agents-jobs`.
+Develop and validate changes to `agents-jobs` before opening a pull request.
 
-## Setup
+## Pull requests
 
-1. Install the Node.js version pinned in [`.nvmrc`](.nvmrc).
-2. Install dependencies: `npm ci`.
-3. Run type checking and tests: `npm run lint` and `npm test`.
-4. Check formatting: `npm run format:check`.
+1. Follow the worktree and coding rules in [AGENTS.md](AGENTS.md).
+2. Install the Node.js version in [`.nvmrc`](.nvmrc) and run `npm ci`.
+3. Run the checks in [AGENTS.md](AGENTS.md) and run `npm run format:check`.
+4. For behavior changes, record design rationale in [agents-jobs.reasoning.md](docs/agents-jobs.reasoning.md) when needed.
+5. Open a pull request against `main` using the [PR template](.github/pull_request_template.md).
 
-## Pull request flow
+## CI
 
-1. Branch from `origin/main` in a clean checkout or worktree; never commit directly to `main`.
-2. Follow [AGENTS.md](AGENTS.md) (two-space indentation, single quotes, `.js` import extensions, Windows process creation behind `src/jobs/proc.ts`).
-3. Run `npm run lint` and `npm test` sequentially on your branch.
-4. Update [docs/agents-jobs.md](docs/agents-jobs.md) when behavior changes; keep each rule once, in one place, and record deep rationale in [docs/agents-jobs.reasoning.md](docs/agents-jobs.reasoning.md).
-5. Open a pull request against `main` using [the PR template](.github/pull_request_template.md).
+Pull requests changing code or tooling run `npm run lint`, `npm run build` and `npm pack --dry-run` on `windows-latest`. Full `npm test` and package validation run weekly (Monday 04:17 UTC) and manually via **Actions -> CI -> Run workflow**. Pushes and docs-only pull requests skip CI. Enable Linux or macOS CI only on request.
