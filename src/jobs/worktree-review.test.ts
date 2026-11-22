@@ -32,7 +32,10 @@ function setup(t: any, respond: (args: string[], cwd: string) => { out?: string;
 
 test('all worktree Git calls disable fsmonitor and both diffs disable external drivers', async t => {
   const f = setup(t, args => {
-    if (args.includes('worktree') && args.includes('add')) mkdirSync(args[args.indexOf('add') + 1], { recursive: true });
+    if (args.includes('worktree') && args.includes('add')) {
+      const target = args.slice(args.indexOf('add') + 1).find(arg => !arg.startsWith('-'));
+      if (target) mkdirSync(target, { recursive: true });
+    }
     return { out: args.includes('--get-regexp') ? '' : args.includes('--show-toplevel') ? join(f.home, 'repo') : args.includes('diff') ? 'safe patch\n' : 'base' };
   });
   try {
