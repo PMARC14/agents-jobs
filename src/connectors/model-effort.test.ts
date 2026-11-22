@@ -135,3 +135,25 @@ for (const id of ['agy', 'codex'] as const) {
     }
   });
 }
+
+test('offline model fallbacks list the current catalog (agy 1.5.14, Codex 0.171)', async () => {
+  const { MODELS: AGY } = await import('./agy/constants.js');
+  const { MODELS: CODEX } = await import('./codex/constants.js');
+  const agy = Object.values(AGY) as string[];
+  const codex = Object.values(CODEX) as string[];
+  for (const id of ['gemini-4-neon-high', 'gemini-4-hydrogen-medium', 'gemini-4-argon-high']) assert.ok(agy.includes(id), id);
+  assert.ok(!agy.some(id => id.startsWith('gemini-3.8-flash')), 'Flash is superseded by Hydrogen');
+  for (const id of ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna']) assert.ok(codex.includes(id), id);
+});
+
+test('Neon and the Neon orchestrator pause the Gemini group, not Argon or 3p', () => {
+  const agy = new AgyConnector();
+  assert.equal(agy.quotaPauseScope('gemini-4-neon-high'), 'gem');
+  assert.equal(agy.quotaPauseScope('gemini-pro-orchestrator-neon'), 'gem');
+  assert.equal(agy.quotaPauseScope('gemini-4-argon-high'), 'argon');
+});
+
+test('the default stall window exceeds agy 1.5.10+ silent-thinking wait (10 min)', async () => {
+  const { DEFAULT_STALL_TIMEOUT_MIN } = await import('../jobs/manager.js');
+  assert.ok(DEFAULT_STALL_TIMEOUT_MIN > 10);
+});

@@ -125,7 +125,7 @@ export function registerJobTools(
           transcriptPath: z.string().min(1).optional().describe('Existing local file the worker may read for detail; read-only, never copied.'),
         }).optional().describe('Hand-off from Claude Code: the summary is prepended to the prompt and the job records handoffFrom: claude.'),
         handoffFrom: z.string().min(1).optional().describe('Stopped, paused or failed job to continue. Another connector gets a compact hand-off summary; the same connector resumes its native session.'),
-        stallTimeoutMin: z.number().min(0).default(10),
+        stallTimeoutMin: z.number().min(0).default(15),
         onStall: z.enum(['report', 'kill']).default('report'),
         verify: z.string().min(1).optional().describe('Shell command to run after successful completion.'),
         verifyTimeoutMin: z.number().positive().default(10),

@@ -44,6 +44,9 @@ import { expiredQuestion } from './question-expiry.js';
 import { readAnswerFile } from './question-claim.js';
 import { changedFiles, claudeToWorkerHandoff, failoverHandoff, stripHandoff, workerToClaudeHandoff, type JobHandoffInput } from './handoff.js';
 
+/** Above agy's own 10-minute silent-thinking window (agy 1.5.10+), so a long think is not reported or killed as a stall first. */
+export const DEFAULT_STALL_TIMEOUT_MIN = 15;
+
 export interface StartOptions {
   prompt?: string;
   promptFile?: string;
@@ -373,7 +376,7 @@ export class JobManager {
       throw new Error('verify requires a non-empty command and a non-read mode');
     if (options.verifyTimeoutMin !== undefined && (!Number.isFinite(options.verifyTimeoutMin) || options.verifyTimeoutMin <= 0))
       throw new Error('verifyTimeoutMin must be positive');
-    if (!Number.isFinite(options.stallTimeoutMin ?? 10) || (options.stallTimeoutMin ?? 10) < 0) throw new Error('stallTimeoutMin must be non-negative');
+    if (!Number.isFinite(options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) || (options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) < 0) throw new Error('stallTimeoutMin must be non-negative');
     for (const [option, values] of Object.entries(this.connector.unsupportedOptions ?? {})) {
       if (values.includes((options as any)[option])) throw new Error(`${this.connector.id} does not support ${option}: ${String((options as any)[option])}`);
     }
@@ -413,7 +416,7 @@ export class JobManager {
         approvals: options.approvals ?? 'never',
         steers: 0,
         timeoutMin,
-        stallTimeoutMin: options.stallTimeoutMin ?? 10,
+        stallTimeoutMin: options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN,
         onStall: options.onStall ?? 'report',
         idempotencyKey: options.idempotencyKey,
         verifyCommand: options.verify,
@@ -456,7 +459,7 @@ export class JobManager {
             effort,
             label: options.label ?? original.label,
             timeoutMin: options.timeoutMin ?? original.timeoutMin,
-            stallTimeoutMin: options.stallTimeoutMin ?? original.stallTimeoutMin ?? 10,
+            stallTimeoutMin: options.stallTimeoutMin ?? original.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN,
             onStall: options.onStall ?? original.onStall ?? 'report',
             verifyCommand: original.verifyCommand,
             verifyTimeoutMin: original.verifyTimeoutMin,
@@ -1051,7 +1054,7 @@ export class JobManager {
           catch (error) { this.logger.warn(`Job ${job.id} bridge sample failed`, error); }
         }
         if (job.pendingApproval || job.awaitingInput) { lastGrowth = Date.now(); return; }
-        if (workerDone || job.state !== 'running' || !(job.stallTimeoutMin ?? 10) || stalledKill) return;
+        if (workerDone || job.state !== 'running' || !(job.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) || stalledKill) return;
         const current = [statSync(this.store.path(job.id, 'stdout')).size, statSync(this.store.path(job.id, 'stderr')).size];
         const now = Date.now();
         // Connectors that classify notifications track progress on complete, non-noise lines.
@@ -1060,7 +1063,7 @@ export class JobManager {
           if (job.stalled) { job.stalled = false; job.stalledSince = undefined; this.store.save(job, this.owner); }
         }
         sizes = current;
-        if (!job.stalled && now - lastGrowth >= (job.stallTimeoutMin ?? 10) * 60000) {
+        if (!job.stalled && now - lastGrowth >= (job.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) * 60000) {
           job.stalled = true; job.stalledSince = lastGrowth; this.store.save(job, this.owner);
           if (job.onStall === 'kill') { stalledKill = true; void process.stop(); }
         }
