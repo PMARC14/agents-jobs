@@ -1,0 +1,144 @@
+import { readConfig } from './config.js';
+
+const DEFAULT_ALLOW = [
+  'PATH',
+  'PATHEXT',
+  'SystemRoot',
+  'SystemDrive',
+  'WINDIR',
+  'COMSPEC',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'HOME',
+  'USERPROFILE',
+  'USERNAME',
+  'USER',
+  'LOGNAME',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'PROGRAMDATA',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'ProgramW6432',
+  'CommonProgramFiles',
+  'CommonProgramFiles(x86)',
+  'CommonProgramW6432',
+  'NUMBER_OF_PROCESSORS',
+  'PROCESSOR_ARCHITECTURE',
+  'OS',
+  'LANG',
+  'LANGUAGE',
+  'TZ',
+  'TERM',
+  'COLORTERM',
+  'SHELL',
+  'NVM_HOME',
+  'NVM_SYMLINK',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'CODEX_HOME',
+  'OPENAI_API_KEY',
+  'GEMINI_API_KEY',
+  'AGY_ADC_AUTH',
+  'GOOGLE_APPLICATION_CREDENTIALS',
+  'GOOGLE_CLOUD_PROJECT',
+  'AGENTS_JOBS_HOME',
+] as const;
+
+const DEFAULT_ALLOW_PREFIXES = ['LC_', 'XDG_'] as const;
+
+const DENIED_PREFIXES = [
+  'CLAUDE',
+  'CLAUDECODE',
+  'ANTHROPIC_',
+  'GIT_',
+  'npm_config_',
+  'npm_lifecycle_',
+  'npm_package_',
+] as const;
+
+function findEnv(env: NodeJS.ProcessEnv, name: string, caseInsensitive: boolean): string | undefined {
+  if (!caseInsensitive) return env[name];
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === target && value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function configAllow(home: string): string[] {
+  try {
+    return readConfig({ AGENTS_JOBS_HOME: home }).workerEnv?.allow ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export function workerEnv(
+  base: NodeJS.ProcessEnv,
+  extra: Record<string, string>,
+  allow?: string[]
+): NodeJS.ProcessEnv {
+  const caseInsensitive = process.platform === 'win32';
+  const normalize = (name: string) => (caseInsensitive ? name.toLowerCase() : name);
+
+  const allowedNames = new Set<string>(DEFAULT_ALLOW.map(normalize));
+  const allowedPrefixes = DEFAULT_ALLOW_PREFIXES.map(normalize);
+  const deniedPrefixes = DENIED_PREFIXES.map(normalize);
+
+  const addNames = (names: readonly string[]) => {
+    for (const raw of names) {
+      if (typeof raw !== 'string') continue;
+      const trimmed = raw.trim();
+      if (trimmed) allowedNames.add(normalize(trimmed));
+    }
+  };
+
+  if (allow !== undefined) {
+    if (Array.isArray(allow)) addNames(allow);
+  } else {
+    const home =
+      findEnv(extra, 'AGENTS_JOBS_HOME', caseInsensitive) ??
+      findEnv(base, 'AGENTS_JOBS_HOME', caseInsensitive);
+    if (home) addNames(configAllow(home));
+  }
+
+  const envAllow = findEnv(base, 'AGENTS_JOBS_WORKER_ENV_ALLOW', caseInsensitive);
+  if (envAllow) addNames(envAllow.split(','));
+
+  const result: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (value === undefined) continue;
+    const normalized = normalize(key);
+    if (deniedPrefixes.some(prefix => normalized.startsWith(prefix))) continue;
+    if (
+      allowedNames.has(normalized) ||
+      allowedPrefixes.some(prefix => normalized.startsWith(prefix))
+    ) {
+      result[key] = value;
+    }
+  }
+
+  for (const [key, value] of Object.entries(extra)) {
+    if (value === undefined) continue;
+    if (caseInsensitive) {
+      const target = key.toLowerCase();
+      for (const existing of Object.keys(result)) {
+        if (existing.toLowerCase() === target && existing !== key) delete result[existing];
+      }
+    }
+    result[key] = value;
+  }
+
+  return result;
+}

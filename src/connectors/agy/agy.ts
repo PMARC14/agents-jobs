@@ -8,6 +8,7 @@ import { fetchModels } from './modelList.js';
 import type { UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { CLI, DEFAULT_MODEL, MODELS, REVIEW_MODEL } from './constants.js';
 import { usageIntervals } from '../../jobs/config.js';
+import { workerEnv } from '../../jobs/worker-env.js';
 import { agyHooksPath, requireAgyHook } from '../../hooks/agy-registration.js';
 import {
   fetchAgyQuota,
@@ -197,11 +198,10 @@ export class AgyConnector implements Connector {
       args: built.args,
       stdin: built.stdin,
       stdinPlan: built.stdinPlan,
-      env: {
-        ...process.env,
+      env: workerEnv(process.env, {
         AGENT_JOB_ID: job.id,
         AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))),
-      },
+      }),
     };
   }
 
