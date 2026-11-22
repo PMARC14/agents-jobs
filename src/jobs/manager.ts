@@ -15,6 +15,7 @@ import type {
   Owner,
 } from './connector.js';
 import { readConfig, type JobsConfig } from './config.js';
+import { workerEnv } from './worker-env.js';
 import {
   JobStore,
   atomicWrite,
@@ -936,8 +937,12 @@ export class JobManager {
           if (!this.active.size) this.hold.stop();
         })().catch(error => this.logger.warn('Failed checking process cleanup', error));
       };
+      // Connectors build their own allowlisted env; anything else gets the same filter.
+      const commandEnv = 'env' in command ? (command as { env?: NodeJS.ProcessEnv }).env : undefined;
+      const env = commandEnv ?? workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []);
       const process = startProcess({
         ...command,
+        env,
         cwd: job.cwd,
         stdout: this.store.path(job.id, 'stdout'),
         stderr: this.store.path(job.id, 'stderr'),
@@ -997,6 +1002,7 @@ export class JobManager {
             let output = '';
             const verifyProcess = startProcess({
               exe: shell, args: ['-c', job.verifyCommand], cwd: job.cwd,
+              env: workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []),
               stdout: this.store.path(job.id, 'verify'), stderr: this.store.path(job.id, 'verify'),
               onSpawn: async identity => { job.process = identity; job.descendants = []; this.store.save(job, this.owner); },
               onSnapshot: identities => { job.descendants = identities; this.store.save(job, this.owner); },

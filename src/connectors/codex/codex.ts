@@ -1,3 +1,4 @@
+import { dirname } from 'node:path';
 import { codexBridge } from './codexBridge.js';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
 import { resolveBinary, describeUnresolvedBinary, CODEX_PATH_ENV } from './binaryResolver.js';
@@ -8,6 +9,7 @@ import { readCodexUsage, readLiveCodexUsage, type CodexUsage } from './codexUsag
 import { usageLimit } from '../../jobs/usage-reset.js';
 import { buildAppServer, parseAppServer } from './codexAppServer.js';
 import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
+import { workerEnv } from '../../jobs/worker-env.js';
 
 export { usageReset } from '../../jobs/usage-reset.js';
 
@@ -186,8 +188,10 @@ export class CodexConnector implements Connector {
   }
 
   build(job: JobSpec) {
+    // AGENTS_JOBS_HOME lets workerEnv read the configured extra names.
+    const env = workerEnv(process.env, { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))) });
     if (job.transport === 'app-server')
-      return buildAppServer(job, this.resolve().command, this.bridgeConfig(job));
+      return { ...buildAppServer(job, this.resolve().command, this.bridgeConfig(job)), env };
     const bridge = this.bridgeConfig(job);
     const args: string[] = [...bridge.args];
     // Sandbox flags are global; exec resume accepts only a subset of exec flags.
@@ -204,7 +208,7 @@ export class CodexConnector implements Connector {
     if (job.resumeSession) args.push('resume', job.resumeSession);
     // Advice and debate jobs run outside any repo; Codex refuses those without this.
     args.push('--skip-git-repo-check', '--json', '-o', job.finalPath, '-');
-    return { exe: this.resolve().command, args, stdin: bridge.prompt };
+    return { exe: this.resolve().command, args, stdin: bridge.prompt, env };
   }
 
   parse(line: string, _stream: 'stdout' | 'stderr'): JobEvent | null {

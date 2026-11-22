@@ -11,6 +11,8 @@ export interface JobsConfig {
   /** Terminal jobs older than this many days are pruned (startup and hourly). */
   retention?: { terminalDays?: number };
   retentionDays: number;
+  /** Extra environment variable names allowed through to worker and verify processes. */
+  workerEnv?: { allow: string[] };
   connectors: Record<
     string,
     {
@@ -45,7 +47,22 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   // (Connector.defaultTransport: app-server for Codex). exec stays selectable.
   if (env.AGENTS_JOBS_CODEX_TRANSPORT !== undefined || connectors.codex?.defaultTransport !== undefined)
     connectors.codex = { ...connectors.codex, defaultTransport: transport };
-  return { home, maxJobs, retentionDays, wakeHold: config.wakeHold ?? true, connectors, usage: config.usage };
+  const rawAllow =
+    config.workerEnv && typeof config.workerEnv === 'object' && !Array.isArray(config.workerEnv)
+      ? (config.workerEnv as { allow?: unknown }).allow
+      : undefined;
+  const allow = [
+    ...(Array.isArray(rawAllow)
+      ? rawAllow.filter((name): name is string => typeof name === 'string')
+      : []),
+    ...(typeof env.AGENTS_JOBS_WORKER_ENV_ALLOW === 'string'
+      ? env.AGENTS_JOBS_WORKER_ENV_ALLOW.split(',')
+      : []),
+  ]
+    .map(name => name.trim())
+    .filter(Boolean);
+  const workerEnv = allow.length ? { allow } : undefined;
+  return { home, maxJobs, retentionDays, wakeHold: config.wakeHold ?? true, connectors, usage: config.usage, workerEnv };
 }
 
 export const DEFAULT_USAGE_INTERVAL_MIN = 15;
