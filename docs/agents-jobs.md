@@ -51,7 +51,7 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | `approvals` | `never` by default; `on-request` uses native Codex approvals or [Agy approval hook](#agy-approval-hook) (experimental; use Codex for approval-dependent work). |
 | `approvalTimeoutMin` | Decline unanswered approvals and Codex MCP elicitations after 30 minutes by default. Agy rejects values above the registered hook ceiling. |
 | `timeoutMin` | Positive wall-clock limit, default 120 minutes; cleanup covers descendants. |
-| `stallTimeoutMin`, `onStall` | Default 10 minutes and `report`; zero disables stall detection, `kill` stops stalled jobs. |
+| `stallTimeoutMin`, `onStall` | Default 15 minutes (above agy's own 10-minute silent-thinking wait) and `report`; zero disables stall detection, `kill` stops stalled jobs. |
 | `worktree`, `label` | Optional isolated Git worktree based on `HEAD`; `label` is sanitized. |
 | `resumeSession` | Native session to resume in `cwd`. |
 | `category` | Recorded label for the job. |
@@ -61,6 +61,8 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | `verify`, `verifyTimeoutMin` | Run a shell check after success; requires a non-read mode; default 10 minutes. |
 
 Codex modes use `read-only`, `workspace-write`, or `danger-full-access` sandboxes; `full` forces approval policy `never`, and `exec` retains headless approval behavior. With `approvals: never`, agy uses `plan` mode for reads, `accept-edits` plus `--sandbox` for writes, and `accept-edits` without sandbox for `trusted` (R2); `full` bypasses permission checks.
+
+Every non-`full` agy launch passes `--mode` explicitly, since the CLI default (`auto`, agy 1.5.14+) reads outside the workspace without asking. The agy terminal sandbox (`write`) blocks `~/.config` and `AppData\Roaming` except common developer-tool settings (agy 1.5.10+).
 
 Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim resolution and process-tree cleanup. Agy read mode requests a recovery turn only after an empty first response or denied actions; an empty recovery response preserves earlier text.
 
