@@ -1,6 +1,9 @@
 export const MODELS = {
-  GPT6_1_SOL: 'gpt-6.1-sol', // Latest workhorse for coding and everyday work (Codex CLI 0.159+)
-  GPT6_ASTRA: 'gpt-6-astra', // Frontier intelligence for the most demanding work
+  GPT6_2_SOL: 'gpt-6.2-sol', // Go-to workhorse for coding and everyday work (Codex CLI 0.171+)
+  GPT6_2_ASTRA: 'gpt-6.2-astra', // Most capable model for complex work (Codex CLI 0.171+)
+  GPT6_1_TERRA: 'gpt-6.1-terra', // Efficient; visual understanding and computer use
+  GPT6_1_SOL: 'gpt-6.1-sol', // Previous-generation workhorse
+  GPT6_ASTRA: 'gpt-6-astra', // Previous-generation frontier model
   GPT6_SOL: 'gpt-6-sol', // Previous-generation workhorse
   GPT6_LUNA: 'gpt-6-luna', // Fast, affordable model for easier tasks
   GPT5_6_SOL: 'gpt-5.6-sol', // Older-generation workhorse

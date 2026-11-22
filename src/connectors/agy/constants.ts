@@ -1,4 +1,8 @@
 export const MODELS = {
+  GEMINI_4_NEON_LOW: 'gemini-4-neon-low',
+  GEMINI_4_NEON_MEDIUM: 'gemini-4-neon-medium',
+  GEMINI_4_NEON_HIGH: 'gemini-4-neon-high',
+  GEMINI_4_NEON_XHIGH: 'gemini-4-neon-xhigh',
   GEMINI_4_ARGON_LOW: 'gemini-4-argon-low',
   GEMINI_4_ARGON_MEDIUM: 'gemini-4-argon-medium',
   GEMINI_4_ARGON_HIGH: 'gemini-4-argon-high',
@@ -13,6 +17,7 @@ export const MODELS = {
   CLAUDE_SONNET_5_5_MEDIUM: 'claude-sonnet-5-5-medium',
   CLAUDE_SONNET_5_5_HIGH: 'claude-sonnet-5-5-high',
   GPT_OSS_120B_MEDIUM: 'gpt-oss-120b-medium',
+  ORCHESTRATOR_NEON: 'gemini-pro-orchestrator-neon',
 } as const;
 
 export const DEFAULT_MODEL: string = MODELS.GEMINI_4_HYDROGEN_MEDIUM;
@@ -25,7 +30,7 @@ export const CLI = {
   FLAGS: {
     // Print mode (non-interactive, required for MCP)
     PRINT: '-p', // also: --print / --prompt
-    PRINT_TIMEOUT: '--print-timeout', // Go duration string, e.g. "5m0s" (default 5m)
+    PRINT_TIMEOUT: '--print-timeout', // Go duration string, e.g. "5m0s" (default 0s: wait for the turn)
 
     // Model — accepts either column of `agy models` (id or display label)
     MODEL: '--model',
@@ -52,7 +57,7 @@ export const CLI = {
     INPUT_FORMAT: '--input-format', // text | stream-json
     JSON_SCHEMA: '--json-schema', // enforce structured output
     AGENT: '--agent', // agent for the session (see `agy agents`)
-    MODE: '--mode', // accept-edits | plan
+    MODE: '--mode', // accept-edits | auto | plan (omitted = auto, the CLI default; always pass it)
     PROJECT: '--project', // project ID for the session
     NEW_PROJECT: '--new-project',
     DISABLE_SLASH_COMMANDS: '--disable-slash-commands',
