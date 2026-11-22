@@ -1531,6 +1531,7 @@ export class JobManager {
       const start = Date.now();
       const before = await mainCheckoutState(root, this.config.home).catch(() => undefined);
       const result = await collectWorktree(job.worktree, this.store.path(jobId, 'patch'), remove, this.config.home);
+      if (result.gitDirTampered && result.warning) this.logger.warn(`Job ${jobId}: ${result.warning}`);
       const after = before && await mainCheckoutState(root, this.config.home).catch(() => undefined);
       if (before && after) {
         const diff = diffMainCheckout(before, after);

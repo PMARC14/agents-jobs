@@ -1,19 +1,79 @@
-import { existsSync, lstatSync, statSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, statSync, mkdirSync, readFileSync, readlinkSync, realpathSync, readdirSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { safeSpawn } from './proc.js';
 import { readConfig } from './config.js';
 import { atomicWrite } from './store.js';
 import type { Worktree } from './connector.js';
 
-// One configuration snapshot per operation; even discovery runs with hooks and LFS disabled.
-async function gitGroup(cwd: string, home: string) {
+const STRIP_GIT_ENV = /^(?:GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_EXTERNAL_DIFF|GIT_CONFIG.*)$/i;
+
+/** Sanitized environment for every server-side Git call (no inherited overrides, prompts, lazy fetches, LFS smudge or system config). */
+export function safeGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined || STRIP_GIT_ENV.test(key)) continue;
+    env[key] = value;
+  }
+  env.GIT_LFS_SKIP_SMUDGE = '1';
+  env.GIT_NO_LAZY_FETCH = '1';
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  return env;
+}
+
+export interface SafeGitArgsOptions {
+  filters?: Iterable<string>;
+  gitDir?: string;
+  workTree?: string;
+  extra?: string[];
+}
+
+/** Leading Git options disabling hooks, fsmonitor, untrackedCache, external diff and configured filters. */
+export function safeGitArgs(home: string, options: SafeGitArgsOptions = {}): string[] {
   const hooks = join(home, 'empty-hooks');
   mkdirSync(hooks, { recursive: true });
-  const base = ['-c', `core.hooksPath=${hooks}`, '-c', 'core.fsmonitor=false'];
+  const args: string[] = [];
+  if (options.gitDir) args.push(`--git-dir=${options.gitDir}`);
+  if (options.workTree) args.push(`--work-tree=${options.workTree}`);
+  args.push(
+    '-c', `core.hooksPath=${hooks}`,
+    '-c', 'core.fsmonitor=false',
+    '-c', 'core.untrackedCache=false',
+    '-c', 'diff.external='
+  );
+  for (const name of options.filters ?? []) {
+    for (const [key, value] of [['smudge', ''], ['clean', ''], ['process', ''], ['required', 'false']])
+      args.push('-c', `filter.${name}.${key}=${value}`);
+  }
+  if (options.extra) args.push(...options.extra);
+  return args;
+}
+
+function hardenSubcommand(args: string[]): string[] {
+  let i = 0;
+  while (i < args.length) {
+    if (args[i] === '-c' || args[i] === '-C' || args[i] === '--git-dir' || args[i] === '--work-tree') { i += 2; continue; }
+    if (args[i].startsWith('-')) { i++; continue; }
+    break;
+  }
+  const cmd = args[i];
+  if (cmd === 'diff' || cmd === 'log') {
+    const extra: string[] = [];
+    if (!args.includes('--no-ext-diff')) extra.push('--no-ext-diff');
+    if (!args.includes('--no-textconv')) extra.push('--no-textconv');
+    if (extra.length) return [...args.slice(0, i + 1), ...extra, ...args.slice(i + 1)];
+  }
+  return args;
+}
+
+// One configuration snapshot per operation; even discovery runs with hooks, fsmonitor and LFS disabled.
+async function gitGroup(cwd: string, home: string, options: Omit<SafeGitArgsOptions, 'filters'> = {}) {
+  const base = safeGitArgs(home, options);
+  const env = safeGitEnv();
   const run = (dir: string, args: string[], allowMissing = false): Promise<Buffer> =>
     new Promise((resolveResult, reject) => {
-      const child = safeSpawn('git', args, { cwd: dir, env: { ...process.env, GIT_LFS_SKIP_SMUDGE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = safeSpawn('git', args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
       const out: Buffer[] = [], err: Buffer[] = [];
       const timer = setTimeout(() => { child.kill(); reject(new Error('git timed out')); }, 600000);
       child.stdout?.on('data', (data: Buffer) => out.push(data));
@@ -35,13 +95,71 @@ async function gitGroup(cwd: string, home: string) {
       names.add(match[1]);
     }
   }
-  const overrides = [...base];
-  for (const name of names) for (const [key, value] of [['smudge', ''], ['clean', ''], ['process', ''], ['required', 'false']])
-    overrides.push('-c', `filter.${name}.${key}=${value}`);
+  const overrides = safeGitArgs(home, { ...options, filters: names });
   return {
-    buffer: (dir: string, ...args: string[]) => run(dir, [...overrides, ...args]),
-    text: async (dir: string, ...args: string[]) => (await run(dir, [...overrides, ...args])).toString('utf8').trimEnd(),
+    buffer: (dir: string, ...args: string[]) => run(dir, [...overrides, ...hardenSubcommand(args)]),
+    text: async (dir: string, ...args: string[]) => (await run(dir, [...overrides, ...hardenSubcommand(args)])).toString('utf8').trimEnd(),
   };
+}
+
+function canonicalPath(path: string): string {
+  const abs = resolve(path);
+  let resolved = abs;
+  try {
+    resolved = realpathSync.native ? realpathSync.native(abs) : realpathSync(abs);
+  } catch {
+    /* Path may not exist on disk (e.g., deleted target or mocked test); fall back to resolve(). */
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** True only when `<worktree>/.git` is a regular file pointing to the server-recorded Git directory. */
+export function verifyWorktreeGitFile(worktreePath: string, recordedGitDir: string): boolean {
+  const dotGit = join(worktreePath, '.git');
+  let stat;
+  try {
+    stat = lstatSync(dotGit);
+  } catch {
+    return false;
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) return false;
+  let content: string;
+  try {
+    content = readFileSync(dotGit, 'utf8');
+  } catch {
+    return false;
+  }
+  const match = /^gitdir:[ \t]*(.+?)[ \t]*\r?\n?$/.exec(content);
+  if (!match) return false;
+  return canonicalPath(resolve(worktreePath, match[1])) === canonicalPath(recordedGitDir);
+}
+
+/** Resolve the worktree's Git dir from the server's own record (never from `<worktree>/.git`). */
+async function resolveWorktreeGitDir(worktree: Worktree, home: string): Promise<string> {
+  if (worktree.gitDir) return worktree.gitDir;
+  const rootGroup = await gitGroup(worktree.root, home);
+  const commonDir = resolve(worktree.root, await rootGroup.text(worktree.root, 'rev-parse', '--git-common-dir'));
+  const worktreesDir = join(commonDir, 'worktrees');
+  const expectedPath = canonicalPath(worktree.path);
+  let found: string | undefined;
+  try {
+    for (const entry of readdirSync(worktreesDir)) {
+      const candidate = join(worktreesDir, entry);
+      try {
+        const pointer = readFileSync(join(candidate, 'gitdir'), 'utf8').trim();
+        if (pointer && canonicalPath(dirname(resolve(candidate, pointer))) === expectedPath) {
+          found = candidate;
+          break;
+        }
+      } catch {
+        /* Ignore unreadable or non-worktree entries. */
+      }
+    }
+  } catch {
+    /* Fall back to the conventional name if worktrees/ cannot be listed. */
+  }
+  worktree.gitDir = found ?? join(worktreesDir, basename(worktree.path));
+  return worktree.gitDir;
 }
 
 // Walk only ordinary directories. A junction/symlink is unlinked as a single entry;
@@ -107,8 +225,28 @@ export async function createWorktree(
     if (!branchExisted) await group.text(root, 'branch', '-D', branch).catch(() => undefined);
     await group.text(root, 'worktree', 'prune').catch(() => undefined);
   };
+  const addAndCheckout = async (target: string, addArgs: string[]): Promise<string> => {
+    await group.text(
+      root,
+      '-c', 'core.sparseCheckout=false',
+      '-c', 'submodule.recurse=false',
+      'worktree', 'add', '--no-checkout',
+      ...addArgs
+    );
+    const gitDir = resolve(target, await group.text(target, 'rev-parse', '--absolute-git-dir'));
+    await group.text(
+      target,
+      `--git-dir=${gitDir}`,
+      `--work-tree=${target}`,
+      '-c', 'core.sparseCheckout=false',
+      '-c', 'submodule.recurse=false',
+      'checkout', '-f', branch
+    );
+    return gitDir;
+  };
+  let gitDir: string;
   try {
-    await group.text(root, 'worktree', 'add', path, '-b', branch, baseSha);
+    gitDir = await addAndCheckout(path, [path, '-b', branch, baseSha]);
   } catch (error) {
     await cleanup(path);
     // Only filesystem/access failures should use the alternate location.
@@ -123,12 +261,12 @@ export async function createWorktree(
     const existing = await group.text(root, 'rev-parse', '--verify', `refs/heads/${branch}`).catch(() => undefined);
     if (existing && existing !== baseSha) throw error;
     try {
-      await group.text(root, ...(existing
-          ? ['worktree', 'add', path, branch]
-          : ['worktree', 'add', path, '-b', branch, baseSha]));
+      gitDir = await addAndCheckout(
+        path,
+        existing ? [path, branch] : [path, '-b', branch, baseSha]
+      );
     } catch (fallbackError) { await cleanup(path); throw fallbackError; }
   }
-  const gitDir = await group.text(path, 'rev-parse', '--absolute-git-dir');
   return {
     root,
     path,
@@ -148,12 +286,14 @@ export async function collectWorktree(
   home = readConfig().home
 ) {
   if (worktree.removed) throw new Error(`Worktree already removed; saved patch: ${patchPath}`);
+  const gitDir = await resolveWorktreeGitDir(worktree, home);
   const removalMarker = `${patchPath}.removal-attempted`;
   const previousRemoval = existsSync(removalMarker);
   let snapshot: Record<string, string> | undefined;
-  let group: Awaited<ReturnType<typeof gitGroup>> | undefined;
+  let worktreeGroup: Awaited<ReturnType<typeof gitGroup>> | undefined;
   let raw: Buffer;
   let stat: string;
+  let gitDirTampered = false;
   if (previousRemoval) {
     // A failed Git removal may already have deleted tracked files, or even .git.
     // The durable marker also protects retries after a server restart.
@@ -161,12 +301,18 @@ export async function collectWorktree(
     const marker = JSON.parse(readFileSync(removalMarker, 'utf8'));
     stat = marker.stat;
     snapshot = marker.snapshot;
+    gitDirTampered = Boolean(marker.gitDirTampered);
   } else {
-    group = await gitGroup(worktree.path, home);
-    await group.text(worktree.path, 'add', '-A');
-    raw = await group.buffer(worktree.path, 'diff', '--no-ext-diff', '--no-textconv', '--binary', '--cached', worktree.baseSha);
+    gitDirTampered = !verifyWorktreeGitFile(worktree.path, gitDir);
+    worktreeGroup = await gitGroup(worktree.path, home, {
+      gitDir,
+      workTree: worktree.path,
+      extra: ['-c', 'core.sparseCheckout=false'],
+    });
+    await worktreeGroup.text(worktree.path, 'add', '-A');
+    raw = await worktreeGroup.buffer(worktree.path, 'diff', '--no-ext-diff', '--no-textconv', '--binary', '--cached', worktree.baseSha);
     atomicWrite(patchPath, raw);
-    stat = await group.text(worktree.path, 'diff', '--no-ext-diff', '--no-textconv', '--stat', '--cached', worktree.baseSha);
+    stat = await worktreeGroup.text(worktree.path, 'diff', '--no-ext-diff', '--no-textconv', '--stat', '--cached', worktree.baseSha);
   }
   const patch = raw.toString('utf8').trimEnd();
   let removalError: string | undefined;
@@ -174,22 +320,26 @@ export async function collectWorktree(
     try {
       if (previousRemoval && existsSync(worktree.path)) {
         if (!snapshot) throw new Error('Cannot safely retry removal without a snapshot; preserve newer edits and remove the worktree manually');
-        group = await gitGroup(worktree.path, home);
-        const current = await collectionSnapshot(group, worktree.path);
+        worktreeGroup = await gitGroup(worktree.path, home, {
+          gitDir,
+          workTree: worktree.path,
+          extra: ['-c', 'core.sparseCheckout=false'],
+        });
+        const current = await collectionSnapshot(worktreeGroup, worktree.path);
         // Partial deletion and later worker edits are indistinguishable; either needs manual inspection.
         if (Object.keys(current).length !== Object.keys(snapshot).length ||
           Object.entries(current).some(([path, hash]) => snapshot![path] !== hash))
           throw new Error('Worktree changed after the saved patch; preserve newer edits before removing it manually');
       }
       if (!previousRemoval) {
-        snapshot = await collectionSnapshot(group!, worktree.path);
-        atomicWrite(removalMarker, JSON.stringify({ stat, snapshot }));
+        snapshot = await collectionSnapshot(worktreeGroup!, worktree.path);
+        atomicWrite(removalMarker, JSON.stringify({ stat, snapshot, ...(gitDirTampered ? { gitDirTampered: true } : {}) }));
       }
-      group ??= await gitGroup(worktree.root, home);
-      await removeWorktree(group, worktree.root, worktree.path);
+      const rootGroup = await gitGroup(worktree.root, home);
+      await removeWorktree(rootGroup, worktree.root, worktree.path);
       worktree.removed = true;
       if (remove === 'worktree+branch')
-        await group.text(worktree.root, 'branch', '-D', worktree.branch);
+        await rootGroup.text(worktree.root, 'branch', '-D', worktree.branch);
     } catch (error) {
       removalError = String(error);
     }
@@ -201,6 +351,10 @@ export async function collectWorktree(
     patchPath,
     removed: worktree.removed ?? false,
     removalError,
+    ...(gitDirTampered ? {
+      gitDirTampered: true,
+      warning: 'Worktree .git file was modified or does not match the recorded Git directory; collected using the recorded Git directory.',
+    } : {}),
   };
 }
 
