@@ -1,12 +1,12 @@
 # agents-jobs
 
-One stdio MCP server, named `agents`, that runs persistent Codex and agy background jobs across a shared queue, job store and Git worktree manager.
+`agents` is a stdio MCP server for persistent Codex and agy background jobs.
 
 ## Requirements
 
 - Node.js `>=26.13.1` (pinned in [`.nvmrc`](.nvmrc))
 - Git (for isolated worktrees and patch collection)
-- One or both supported CLIs installed and authenticated (`codex` and/or `agy`); a missing CLI returns launch errors for its connector while the other connector operates
+- `codex`, `agy`, or both, installed and signed in
 - Bash (Git Bash on Windows) to run the optional agy bridge and hook installers
 
 ## Install
@@ -18,11 +18,11 @@ npm ci
 npm run build
 ```
 
-Verify locally with `npm run lint` and `npm test`.
+See [local checks](AGENTS.md) to verify the build.
 
 ## Register
 
-Add the built server to your MCP client configuration using an absolute path to `dist/index.js` (see [`.mcp.json.example`](.mcp.json.example)):
+Add the built server to your MCP client configuration using the absolute path to `dist/index.js`. See [`.mcp.json.example`](.mcp.json.example).
 
 ```json
 {
@@ -35,31 +35,13 @@ Add the built server to your MCP client configuration using an absolute path to 
 }
 ```
 
-- **Agy worker questions:** run `bash scripts/install-agy-bridge.sh` once after building (`--uninstall` removes it; Codex configures the bridge per job).
-- **Agy approvals (experimental):** run `bash scripts/install-agy-hooks.sh` after building if you use `approvals: "on-request"` with agy; see [Agy approval hook](docs/agents-jobs.md#agy-approval-hook). Use Codex for approval-dependent work.
-- **Standalone or companion setup:** works standalone with any MCP client, or alongside an optional companion setup for shared worker instructions and orchestration conventions.
+Call `health` to check which connectors are ready. For agy worker questions, [install the bridge](docs/agents-jobs.md#worker-bridge).
 
-## Tools
+## Documentation
 
-| Tool | Purpose |
-| --- | --- |
-| `codex_agent`, `agy_agent` | Launch a background job (`prompt` or `promptFile`, absolute `cwd`, optional `worktree`, `mode`, `model`, `effort`) |
-| `codex_usage`, `agy_usage` | Read cached quota snapshots, reset times and advisory pool scheduling |
-| `agent_status`, `agent_list` | Inspect single-job status or list recent/live jobs across connectors |
-| `agent_follow`, `agent_result` | Wait for the next event or collect final output and diagnostics |
-| `agent_message`, `agent_resume`, `agent_answer` | Steer a running job, resume a stopped session, or answer questions and approvals |
-| `agent_read`, `agent_retry`, `agent_collect`, `agent_stop` | Page artifacts, retry failed/paused work, export patches/clean worktrees, or stop a job |
-| `health`, `selftest`, `debug_log` | Check connector health, run isolated stdio self-tests, or read redacted traffic logs |
-
-See [docs/agents-jobs.md](docs/agents-jobs.md) for full tool contracts, launch settings, MCP tasks, quota pauses, hand-offs and smoke tests, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution rules.
-
-## Security
-
-Default `mode` is `read` (sandboxed/plan) and `write` keeps CLI workspace sandboxing. `trusted` (agy `accept-edits` without CLI sandboxing for Windows MSYS2/Git Bash compatibility) and `full` (permission and sandbox bypass) both run unsandboxed. See [SECURITY.md](SECURITY.md) for supported versions and vulnerability reporting.
-
-## CI
-
-Pull requests changing code or tooling run `lint`, `build` and `npm pack --dry-run` on `windows-latest`. Full `npm test` and package validation run weekly (Monday 04:17 UTC) and manually via **Actions -> CI -> Run workflow**. Pushes and docs-only PRs skip CI; Linux and macOS jobs are disabled until requested.
+- [Tools, routing and configuration](docs/agents-jobs.md)
+- [Contribution and CI rules](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
 
 ## License and attribution
 
