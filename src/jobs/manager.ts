@@ -937,18 +937,9 @@ export class JobManager {
           if (!this.active.size) this.hold.stop();
         })().catch(error => this.logger.warn('Failed checking process cleanup', error));
       };
+      // Connectors build their own allowlisted env; anything else gets the same filter.
       const commandEnv = 'env' in command ? (command as { env?: NodeJS.ProcessEnv }).env : undefined;
-      const env = commandEnv
-        ? this.config.workerEnv?.allow.length
-          ? workerEnv(
-              globalThis.process.env,
-              Object.fromEntries(
-                Object.entries(commandEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)
-              ),
-              this.config.workerEnv.allow
-            )
-          : commandEnv
-        : workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []);
+      const env = commandEnv ?? workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []);
       const process = startProcess({
         ...command,
         env,

@@ -9,7 +9,6 @@ import { readCodexUsage, readLiveCodexUsage, type CodexUsage } from './codexUsag
 import { usageLimit } from '../../jobs/usage-reset.js';
 import { buildAppServer, parseAppServer } from './codexAppServer.js';
 import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
-import { readConfig } from '../../jobs/config.js';
 import { workerEnv } from '../../jobs/worker-env.js';
 
 export { usageReset } from '../../jobs/usage-reset.js';
@@ -189,13 +188,8 @@ export class CodexConnector implements Connector {
   }
 
   build(job: JobSpec) {
-    let allow: string[] | undefined;
-    try {
-      allow = readConfig({ AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))) }).workerEnv?.allow;
-    } catch {
-      /* Invalid config is ignored, never fatal. */
-    }
-    const env = workerEnv(process.env, {}, allow ?? []);
+    // AGENTS_JOBS_HOME lets workerEnv read the configured extra names.
+    const env = workerEnv(process.env, { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))) });
     if (job.transport === 'app-server')
       return { ...buildAppServer(job, this.resolve().command, this.bridgeConfig(job)), env };
     const bridge = this.bridgeConfig(job);
