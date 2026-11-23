@@ -47,7 +47,12 @@ export async function executeJobWatch(
     const result = await executeTool(name, args, onProgress, options.signal);
     if (!implicit) return result;
     const advanced = JSON.parse(result as string);
-    if (name.endsWith('agent_message') && advanced.delivered !== 'resumed') return result;
+    if (
+      name.endsWith('agent_message') &&
+      advanced.delivered !== 'resumed' &&
+      advanced.delivered !== 'resume-after-stop'
+    )
+      return result;
     const jobId = advanced.resumedJobId ?? advanced.jobId ?? (args as any).jobId;
     const watched = await (options.managerForJob?.(jobId) ?? manager).watch(jobId, undefined, {
       unlimited: true,

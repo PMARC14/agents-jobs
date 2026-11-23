@@ -70,7 +70,10 @@ function setup() {
     const { spawn } = require('node:child_process');
     let started = false;
     require('node:readline').createInterface({ input: process.stdin }).on('line', () => {
-      if (started) return;
+      if (started) {
+        console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: '' } }));
+        return;
+      }
       started = true;
       const hook = spawn(process.execPath, [process.argv[2], 'hook', 'agy-pretool'], { windowsHide: true });
       let output = '';
@@ -493,7 +496,10 @@ function toolFake(script: string, steps: FakeStep[], endMs = 3500) {
     const steps = ${JSON.stringify(steps)};
     let started = false;
     require('node:readline').createInterface({ input: process.stdin }).on('line', () => {
-      if (started) return;
+      if (started) {
+        console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: '' } }));
+        return;
+      }
       started = true;
       for (const step of steps) {
         console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'conv-1', step_index: step.idx, state: 'ACTIVE', step_type: 'tool', tool_name: 'view_file', tool_info: { name: 'view_file', parameters: {} } } }));

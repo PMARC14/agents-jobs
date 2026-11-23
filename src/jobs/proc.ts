@@ -4,8 +4,16 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { closeSync, openSync, readFileSync, readSync, writeSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { JobEvent, Owner } from './connector.js';
-import { updateStdin, type ApprovalDecision, type SteerResult, type StdinAction, type StdinPlan } from './stdin.js';
+import { closedPipe, updateStdin, type ApprovalDecision, type SteerResult, type StdinAction, type StdinPlan } from './stdin.js';
 import { jobWrapper } from './jobobject.js';
+
+export class JobInputClosedError extends Error {
+  readonly code = 'JOB_INPUT_CLOSED' as const;
+  constructor(message = 'Job input has closed; use agent_message after it stops') {
+    super(message);
+    this.name = 'JobInputClosedError';
+  }
+}
 
 /** stdin write errors that only mean the child stopped reading (EOF is the Windows form of EPIPE). */
 const CLOSED_PIPE_CODES = new Set(['EPIPE', 'EOF', 'ECONNRESET']);
@@ -197,11 +205,20 @@ export async function processStartTime(pid: number): Promise<string | undefined>
 }
 
 let ownerPromise: Promise<Owner> | undefined;
-export function currentOwner(): Promise<Owner> {
-  return (ownerPromise ??= processStartTime(process.pid).then(startTime => {
-    if (!startTime) throw new Error('Cannot determine server process start time');
-    return { pid: process.pid, startTime };
-  }));
+/** Test hook: clears the cached process owner lookup. */
+export const resetOwnerCacheForTest = () => { ownerPromise = undefined; };
+export function currentOwner(
+  startTimeFn: (pid: number) => Promise<string | undefined> = processStartTime
+): Promise<Owner> {
+  return (ownerPromise ??= startTimeFn(process.pid)
+    .then(startTime => {
+      if (!startTime) throw new Error('Cannot determine server process start time');
+      return { pid: process.pid, startTime };
+    })
+    .catch(error => {
+      ownerPromise = undefined;
+      throw error;
+    }));
 }
 
 export async function isAlive(owner: Owner): Promise<boolean> {
@@ -661,15 +678,27 @@ export function startProcess(options: {
   return {
     done,
     ...(inputHandler?.onSteer ? { steer: async (message: string) => {
-      if (closed || outcome || !child?.stdin?.writable || child.stdin.writableEnded)
-        throw new Error('Job input has closed; use agent_message after it stops');
+      const stdinClosed = () =>
+        closed || outcome || !child?.stdin?.writable || child.stdin.destroyed || child.stdin.writableEnded;
+      if (stdinClosed()) throw new JobInputClosedError();
       const action = await inputHandler.onSteer!(message);
-      applyInput(action);
+      if (stdinClosed()) throw new JobInputClosedError();
+      if (action.write !== undefined) {
+        try {
+          child.stdin!.write(action.write, 'utf8');
+        } catch (error) {
+          if (closedPipe(error)) throw new JobInputClosedError();
+          throw error;
+        }
+        applyInput({ close: action.close, done: action.done });
+      } else {
+        applyInput(action);
+      }
       return action;
     } } : {}),
     ...(inputHandler?.onRespond ? { respond: (decision: ApprovalDecision) => {
-      if (closed || outcome || !child?.stdin?.writable || child.stdin.writableEnded)
-        throw new Error('Job input has closed');
+      if (closed || outcome || !child?.stdin?.writable || child.stdin.destroyed || child.stdin.writableEnded)
+        throw new JobInputClosedError('Job input has closed');
       applyInput(inputHandler.onRespond!(decision));
     } } : {}),
     async stop(reason = 'cancel') {

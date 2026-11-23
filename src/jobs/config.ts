@@ -5,6 +5,8 @@ import { join, resolve } from 'node:path';
 export interface JobsConfig {
   home: string;
   maxJobs: number;
+  /** Maximum machine-wide job creations per 60-minute rolling window (0 disables). */
+  maxLaunchesPerHour: number;
   wakeHold: boolean;
   /** Minutes between CLI version/sign-in checks and usage probes (AC / battery). */
   usage?: { intervalMin?: number; batteryIntervalMin?: number };
@@ -36,6 +38,14 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   const maxJobs = Number(env.AGENTS_JOBS_MAX ?? config.maxJobs ?? 8);
   if (!Number.isInteger(maxJobs) || maxJobs < 1)
     throw new Error('AGENTS_JOBS_MAX / maxJobs must be a positive integer');
+  const rawMaxLaunches =
+    env.AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR ?? config.maxLaunchesPerHour ?? 40;
+  const maxLaunchesPerHour =
+    typeof rawMaxLaunches === 'string' && !rawMaxLaunches.trim() ? NaN : Number(rawMaxLaunches);
+  if (!Number.isInteger(maxLaunchesPerHour) || maxLaunchesPerHour < 0)
+    throw new Error(
+      'AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR / maxLaunchesPerHour must be a non-negative integer'
+    );
   const retentionDays = Number(env.AGENTS_JOBS_RETENTION_DAYS ?? config.retention?.terminalDays ?? 7);
   if (!Number.isFinite(retentionDays) || retentionDays <= 0)
     throw new Error('AGENTS_JOBS_RETENTION_DAYS / retention.terminalDays must be a positive number');
@@ -62,7 +72,16 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
     .map(name => name.trim())
     .filter(Boolean);
   const workerEnv = allow.length ? { allow } : undefined;
-  return { home, maxJobs, retentionDays, wakeHold: config.wakeHold ?? true, connectors, usage: config.usage, workerEnv };
+  return {
+    home,
+    maxJobs,
+    maxLaunchesPerHour,
+    retentionDays,
+    wakeHold: config.wakeHold ?? true,
+    connectors,
+    usage: config.usage,
+    workerEnv,
+  };
 }
 
 export const DEFAULT_USAGE_INTERVAL_MIN = 15;

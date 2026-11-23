@@ -78,7 +78,11 @@ async function checkSocketLiveness(sockPath: string): Promise<boolean> {
  * Attempts to acquire an OS-managed mutex immediately.
  * Returns a MutexHandle if acquired, or null if already held.
  */
-export async function tryAcquireMutex(key: string, home?: string): Promise<MutexHandle | null> {
+export async function tryAcquireMutex(
+  key: string,
+  home?: string,
+  retried = false
+): Promise<MutexHandle | null> {
   const address = mutexAddress(key, home);
   const isFileSocket = process.platform !== 'win32' && !address.startsWith('\0');
 
@@ -108,13 +112,15 @@ export async function tryAcquireMutex(key: string, home?: string): Promise<Mutex
         server.close();
       } catch {}
 
-      if (error.code === 'EADDRINUSE' && isFileSocket) {
-        // macOS: connection refused means stale holder, unlink and retry
+      if (error.code === 'EADDRINUSE' && isFileSocket && !retried) {
+        // macOS: connection refused means stale holder, unlink and retry once.
         const alive = await checkSocketLiveness(address);
         if (!alive) {
           try {
             unlinkSync(address);
           } catch {}
+          resolve(await tryAcquireMutex(key, home, true));
+          return;
         }
       }
       resolve(null);
@@ -138,6 +144,11 @@ export async function tryAcquireMutex(key: string, home?: string): Promise<Mutex
             }
             r();
           });
+          if (isFileSocket) {
+            try {
+              unlinkSync(address);
+            } catch {}
+          }
         });
       };
 
@@ -183,6 +194,11 @@ export function tryAcquireMutexSync(key: string, home?: string): MutexHandle | n
             }
             r();
           });
+          if (isFileSocket) {
+            try {
+              unlinkSync(address);
+            } catch {}
+          }
         });
       },
     };

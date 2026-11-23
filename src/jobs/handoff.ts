@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs';
 import type { JobMeta } from './connector.js';
-import { runCommand } from './proc.js';
+import { readConfig } from './config.js';
+import { gitGroup } from './worktree.js';
 
 /** Hand-off summaries between connectors and between Claude Code and a worker. */
 
@@ -14,13 +15,25 @@ const clip = (text: string, max: number, fromEnd = false) => {
 };
 
 /** Changed files in the job's directory from `git status` and, for worktrees, commits since the base. Never throws. */
-export async function changedFiles(job: Pick<JobMeta, 'cwd' | 'worktree'>): Promise<string[]> {
+export async function changedFiles(
+  job: Pick<JobMeta, 'cwd' | 'worktree'>,
+  home = readConfig().home
+): Promise<string[]> {
   const files = new Set<string>();
   try {
-    const status = await runCommand('git', ['status', '--porcelain', '-uall'], job.cwd, 15000);
+    const group = await gitGroup(job.cwd, home, { timeoutMs: 15000 });
+    const status = await group.text(job.cwd, 'status', '--porcelain', '-uall');
     for (const line of status.split(/\r?\n/)) if (line.trim()) files.add(line.trim());
     if (job.worktree?.baseSha) {
-      const committed = await runCommand('git', ['diff', '--name-status', job.worktree.baseSha, 'HEAD'], job.cwd, 15000);
+      const committed = await group.text(
+        job.cwd,
+        'diff',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--name-status',
+        job.worktree.baseSha,
+        'HEAD'
+      );
       for (const line of committed.split(/\r?\n/)) if (line.trim()) files.add(line.trim().replace(/\s+/g, ' '));
     }
   } catch { /* Not a repository, or git unavailable: no file list. */ }

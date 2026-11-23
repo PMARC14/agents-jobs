@@ -184,6 +184,50 @@ test('onClosed retains a kill-failed reservation while its POSIX group lives', a
   } finally { await f.cleanup(); }
 });
 
+test('#8: late onClosed after cancel() retry never reverts meta.json back to kill-failed', async t => {
+  let treeAlive = true;
+  const f = await setup(t, false, async () => treeAlive);
+  try {
+    const timers: { fire(): void; ms: number }[] = [];
+    const origSetTimeout = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => {
+      if (ms === KILL_TIMEOUT_MS) {
+        timers.push({ fire, ms });
+        return { unref() {} } as any;
+      }
+      return origSetTimeout(fire, ms);
+    });
+    const stopping = f.active.process.stop();
+    await flush();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
+    await stopping;
+    await f.active.finished;
+    const failed = f.manager.store.get(f.job.id);
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.reason, 'kill-failed');
+    assert.equal(failed.reserved, true);
+
+    // Retry cancel succeeds and persists state: 'killed', reason: 'cancelled', reserved: false.
+    (f.manager as any).kill = async () => { treeAlive = false; };
+    await f.manager.cancel(f.job.id);
+    const cancelled = f.manager.store.get(f.job.id);
+    assert.equal(cancelled.state, 'killed');
+    assert.equal(cancelled.reason, 'cancelled');
+    assert.equal(cancelled.reserved, false);
+
+    // Late stdio close fires onClosed() with the stale closure job (which had reserved: true, state: 'failed').
+    f.alive.delete(f.children[0].pid);
+    f.children[0].close();
+    await flush();
+    await new Promise(r => origSetTimeout(r, 50));
+
+    const afterClose = f.manager.store.get(f.job.id);
+    assert.equal(afterClose.state, 'killed', 'late onClosed must not revert state to failed');
+    assert.equal(afterClose.reason, 'cancelled', 'late onClosed must not revert reason to kill-failed');
+    assert.equal(afterClose.reserved, false);
+  } finally { await f.cleanup(); }
+});
+
 for (const timerFirst of [false, true]) test(`onClosed waits for settlement before releasing a kill-failed worker slot (deadline=${timerFirst})`, { skip: process.platform !== 'win32' }, async t => {
   const f = await setup(t);
   try {

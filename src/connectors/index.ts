@@ -15,7 +15,7 @@ export interface ConnectorEntry {
 const codex = new CodexConnector();
 const agy = new AgyConnector();
 export const connectors: ConnectorEntry[] = [
-  { id: 'codex', prefix: 'codex', connector: codex, unsupported: {}, usage: () => codex.usage() },
+  { id: 'codex', prefix: 'codex', connector: codex, unsupported: {}, usage: args => codex.usage({ explicit: !args.automatic }) },
   {
     id: 'agy',
     prefix: 'agy',
