@@ -123,8 +123,10 @@ export type UsageRunner = (timeoutMs: number) => Promise<string>;
 /** Spawns agy directly (no shell). Starts no model turn; takes about a second. */
 const runAgyUsage: UsageRunner = timeoutMs =>
   new Promise((resolveRun, reject) => {
+    // AGENTS_JOBS_PROBE makes the `agents` server agy loads from its global MCP config a zero-tool stub.
     const child = spawnCommand('agy', ['-p', '/usage', '--output-format', 'json'], {
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, AGENTS_JOBS_PROBE: '1' },
     });
     let out = '';
     let err = '';

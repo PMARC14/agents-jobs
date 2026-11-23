@@ -225,10 +225,15 @@ test('selftest runs both connector prefixes without a CLI', async () => {
   }
 });
 
-test('dist/index.js advertises zero tools, creates no store files, and exits quietly on EOF when AGENT_JOB_ID is set', async () => {
+for (const marker of ['AGENT_JOB_ID', 'AGENTS_JOBS_PROBE'] as const)
+test(`dist/index.js advertises zero tools, creates no store files, and exits quietly on EOF when ${marker} is set`, async () => {
   const tempHome = mkdtempSync(join(tmpdir(), 'agents-stub-home-'));
-  const env: NodeJS.ProcessEnv = { ...process.env, AGENT_JOB_ID: 'worker-job-1', AGENTS_JOBS_HOME: tempHome };
+  const env: NodeJS.ProcessEnv = { ...process.env, AGENTS_JOBS_HOME: tempHome };
   delete env.AGENTS_JOBS_ALLOW_NESTED;
+  delete env.AGENT_JOB_ID;
+  delete env.AGENTS_JOBS_PROBE;
+  if (marker === 'AGENT_JOB_ID') env.AGENT_JOB_ID = 'worker-job-1';
+  else env.AGENTS_JOBS_PROBE = '1';
   const child = spawn(
     process.execPath,
     [fileURLToPath(new URL('../index.js', import.meta.url))],
@@ -278,7 +283,7 @@ test('dist/index.js advertises zero tools, creates no store files, and exits qui
     child.stdin!.end();
     await until(() => child.exitCode !== null, 'stub server exit', 5000);
     assert.equal(child.exitCode, 0);
-    assert.match(err, /^agents: AGENT_JOB_ID is set, so this server exposes no tools/);
+    assert.match(err, /^agents: AGENT_JOB_ID or AGENTS_JOBS_PROBE is set, so this server exposes no tools/);
     assert.equal(err.trim().split(/\r?\n/).length, 1);
     assert.deepEqual(readdirSync(tempHome), []);
   } finally {
