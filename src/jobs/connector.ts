@@ -131,7 +131,7 @@ export interface Connector {
    */
   refreshUsage?(): Promise<void>;
   /** `state` explains an unavailable connector: CLI missing, CLI present but unusable, or signed out. */
-  detect(): Promise<{
+  detect(options?: { explicit?: boolean }): Promise<{
     available: boolean;
     reason?: string;
     version?: string;

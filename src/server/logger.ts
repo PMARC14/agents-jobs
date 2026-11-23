@@ -12,17 +12,6 @@ const LEVEL_ORDER: Record<LoggingLevel, number> = {
   emergency: 7,
 };
 
-const LEVEL_CONSOLE_METHOD: Record<LoggingLevel, 'log' | 'warn' | 'error'> = {
-  debug: 'log',
-  info: 'log',
-  notice: 'log',
-  warning: 'warn',
-  error: 'error',
-  critical: 'error',
-  alert: 'error',
-  emergency: 'error',
-};
-
 export class Logger {
   private static currentLevel: LoggingLevel = 'warning';
 
@@ -45,8 +34,8 @@ export class Logger {
   private static emit(level: LoggingLevel, message: string, ...args: any[]): void {
     if (!this.shouldLog(level)) return;
 
-    const consoleMethod = LEVEL_CONSOLE_METHOD[level];
-    console[consoleMethod](this.formatMessage(level, message), ...args);
+    // Always write to stderr so log output never corrupts MCP JSON-RPC stdout framing.
+    console.error(this.formatMessage(level, message), ...args);
   }
 
   static log(message: string, ...args: any[]): void {
@@ -66,7 +55,8 @@ export class Logger {
   }
 
   static toolInvocation(toolName: string, args: any): void {
-    this.debug(`Raw args for tool '${toolName}':`, JSON.stringify(args, null, 2));
+    const keys = args && typeof args === 'object' ? Object.keys(args) : [];
+    this.debug(`Invoking tool '${toolName}'${keys.length ? ` (keys: ${keys.join(', ')})` : ''}`);
   }
 
   static toolParsedArgs(

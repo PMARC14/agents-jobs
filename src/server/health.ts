@@ -42,7 +42,7 @@ export async function buildHealthStatus(
       };
       const capabilities = connector.capabilitiesFor?.({ transport: settings?.defaultTransport ?? connector.defaultTransport }) ?? connector.capabilities;
       try {
-        const detected = await connector.detect();
+        const detected = await connector.detect({ explicit: true });
         if (!detected.available)
           issues.push(`${entry.id}: ${detected.reason ?? 'CLI unavailable'}`);
         const described = describeState(entry.id, detected.available, detected.state, detected.reason);

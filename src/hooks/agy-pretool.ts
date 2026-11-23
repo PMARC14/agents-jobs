@@ -96,7 +96,7 @@ export async function main(input?: string) {
     }
     const { randomUUID } = await import('node:crypto');
     const { atomicWrite } = await import('../jobs/store.js');
-    const { tryAcquireMutexSync } = await import('../jobs/lock.js');
+    const { tryAcquireMutex } = await import('../jobs/lock.js');
     const { readAnswerFile } = await import('../jobs/question-claim.js');
     const { approvalAnswerPath } = await import('../jobs/approvals.js');
     const timeoutMs = (job.approvalTimeoutMin ?? 30) * 60000;
@@ -116,7 +116,7 @@ export async function main(input?: string) {
     const sleep = () =>
       sleepMs(Math.min(100, Math.max(1, deadline - Date.now())));
     let mutex;
-    while (!(mutex = tryAcquireMutexSync(join(dir, 'approval.lock'), dir))) {
+    while (!(mutex = await tryAcquireMutex(join(dir, 'approval.lock'), dir))) {
       if (Date.now() >= deadline) {
         print({ decision: 'deny', reason: 'Approval timed out waiting for another approval' });
         return;

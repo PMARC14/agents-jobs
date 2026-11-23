@@ -1,11 +1,18 @@
-import { dirname } from 'node:path';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { codexBridge } from './codexBridge.js';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
 import { resolveBinary, describeUnresolvedBinary, CODEX_PATH_ENV } from './binaryResolver.js';
 import { MODELS } from './constants.js';
 import { getCodexVersion, checkMinimumCodexVersion } from './versionDetection.js';
 import { runCommand } from '../../jobs/proc.js';
-import { readCodexUsage, readLiveCodexUsage, type CodexUsage } from './codexUsage.js';
+import {
+  isCodexUnauthenticated,
+  readCodexUsage,
+  readLiveCodexUsage,
+  type CodexUsage,
+} from './codexUsage.js';
 import { usageLimit } from '../../jobs/usage-reset.js';
 import { buildAppServer, parseAppServer } from './codexAppServer.js';
 import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
@@ -59,7 +66,47 @@ export class CodexConnector implements Connector {
     private usageOptions: CodexUsageOptions = {}
   ) {}
 
-  private usageSnapshot(command = this.resolve().command, force = false) {
+  private snapshotReason(snapshot: { raw?: unknown } | undefined): string {
+    const raw = snapshot?.raw;
+    return typeof raw === 'string'
+      ? raw
+      : raw && typeof raw === 'object' && 'reason' in raw
+        ? String((raw as { reason?: unknown }).reason ?? '')
+        : '';
+  }
+
+  private usageSnapshot(
+    command = this.resolve().command,
+    options: { force?: boolean; explicit?: boolean } = {}
+  ) {
+    const home = resolve(
+      this.usageOptions.home ?? process.env.AGENTS_JOBS_HOME ?? join(homedir(), '.agents-jobs')
+    );
+    const now = this.now();
+    let force = options.force;
+    for (const cacheFile of [
+      join(home, 'cache', 'codex-usage.failure.json'),
+      join(home, 'cache', 'codex-usage.json'),
+    ]) {
+      if (!existsSync(cacheFile)) continue;
+      try {
+        const cached = JSON.parse(readFileSync(cacheFile, 'utf8'));
+        if (cached?.ok === false && isCodexUnauthenticated(this.snapshotReason(cached))) {
+          if (options.explicit) {
+            try {
+              unlinkSync(cacheFile);
+            } catch {
+              /* ignore */
+            }
+            force = true;
+          } else if (now - cached.takenAt >= 60000) {
+            force = true;
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     return getUsage<CodexUsage>(
       this.id,
       async () => {
@@ -74,12 +121,12 @@ export class CodexConnector implements Connector {
   async refreshUsage(): Promise<void> {
     const resolution = this.resolve();
     if (!resolution.resolved) return;
-    await this.usageSnapshot(resolution.command, true);
+    await this.usageSnapshot(resolution.command, { force: true });
   }
 
   /** All live usage consumers, including auth detection, share the disk snapshot. */
-  async usage(): Promise<CodexUsage> {
-    const snapshot = await this.usageSnapshot();
+  async usage(options: { explicit?: boolean } = {}): Promise<CodexUsage> {
+    const snapshot = await this.usageSnapshot(undefined, { explicit: options.explicit });
     if (snapshot?.ok && snapshot.parsed) return snapshot.parsed;
     const local = (this.usageOptions.local ?? readCodexUsage)();
     return local.available ? local : (snapshot?.parsed ?? local);
@@ -93,20 +140,15 @@ export class CodexConnector implements Connector {
     return values.length ? Math.max(...values) : undefined;
   }
 
-  private async checkLogin(command: string): Promise<{ available: boolean; reason?: string }> {
-    const snapshot = await this.usageSnapshot(command);
-    const raw = snapshot?.raw;
-    const reason =
-      typeof raw === 'string'
-        ? raw
-        : raw && typeof raw === 'object' && 'reason' in raw
-          ? String(raw.reason)
-          : '';
+  private async checkLogin(
+    command: string,
+    explicit = false
+  ): Promise<{ available: boolean; reason?: string }> {
+    const snapshot = await this.usageSnapshot(command, { explicit });
+    const reason = this.snapshotReason(snapshot);
     // Usage success implies auth. An unavailable/unknown probe fails open; never
     // launch a separate login-status CLI just to disambiguate it.
-    const denied = /\bnot (?:logged|signed) in\b|unauthenticated|authentication required/i.test(
-      reason
-    );
+    const denied = snapshot?.ok !== true && isCodexUnauthenticated(reason);
     return { available: !denied, ...(denied ? { reason: NOT_SIGNED_IN_REASON } : {}) };
   }
 
@@ -114,7 +156,7 @@ export class CodexConnector implements Connector {
     return { version: await getCodexVersion(), minimum: await checkMinimumCodexVersion() };
   }
 
-  async detect() {
+  async detect(options?: { explicit?: boolean }) {
     const resolution = this.resolve();
     if (!resolution.resolved)
       return {
@@ -133,7 +175,7 @@ export class CodexConnector implements Connector {
           minimum.message ||
           'Codex CLI could not start. Install a supported CLI, run codex login, and reconnect this MCP server.',
       };
-    const login = await this.checkLogin(resolution.command);
+    const login = await this.checkLogin(resolution.command, options?.explicit);
     if (!login.available)
       return {
         available: false,
@@ -167,7 +209,7 @@ export class CodexConnector implements Connector {
   }
 
   async health() {
-    const detection = await this.detect();
+    const detection = await this.detect({ explicit: true });
     return {
       ...detection,
       models: await this.models(),

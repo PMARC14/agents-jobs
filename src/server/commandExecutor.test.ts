@@ -150,6 +150,8 @@ test('read recovery safely ignores a synchronous EPIPE', async t => {
       throw Object.assign(new Error('closed'), { code: 'EPIPE' });
     };
     child.stdout!.emit('data', Buffer.from('{"event":"result","result":{"response":""}}\n'));
+    assert.equal(input.writableEnded, false);
+    child.stdout!.emit('data', Buffer.from('{"event":"result","result":{"response":"final"}}\n'));
     assert.equal(input.writableEnded, true);
     child.emit('close', 0, null);
   });
@@ -169,6 +171,8 @@ test('a retried read process gets a fresh first-result decision', async t => {
     assert.equal(input.writableEnded, false);
     child.stdout!.emit('data', Buffer.from('{"event":"result","result":{"response":""}}\n'));
     assert.equal(JSON.parse(input.read().toString()).message.content, READ_FINAL_TURN);
+    assert.equal(input.writableEnded, false);
+    child.stdout!.emit('data', Buffer.from('{"event":"result","result":{"response":"recovered"}}\n'));
     assert.equal(input.writableEnded, true);
     child.emit('close', attempts === 1 ? 75 : 0, null);
   });

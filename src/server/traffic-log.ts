@@ -95,7 +95,7 @@ function safeSummary(message: any, full: boolean) {
     const redact = (key: string, value: unknown) =>
       typeof value === 'string'
         ? safeKeys.has(key)
-          ? value.slice(0, 200)
+          ? redactPaths(value).slice(0, 200)
           : `[redacted ${value.length} chars]`
         : value;
     summary.arguments = JSON.stringify(params.arguments, redact).slice(0, 200);
@@ -115,9 +115,9 @@ function safeSummary(message: any, full: boolean) {
       code: message.error.code,
       message: redactPaths(
         String(message.error.message ?? '')
+          .replace(/^(.*?Invalid arguments for [\w-]+):[\s\S]*$/, '$1')
           .replace(/\s+/g, ' ')
-          .slice(0, 300)
-      ),
+      ).slice(0, 300),
     };
   return summary;
 }
