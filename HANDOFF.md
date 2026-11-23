@@ -1,6 +1,6 @@
 # Agents-jobs handoff
 
-`main` (#13–#17, 2026-11-23) is built and installed from `C:/Users/pmadd/Git/agents-jobs`. `npm run lint` passes, `npm test` passes (562/562, `--test-concurrency=4`), and `node scripts/smoke.mjs --full --require codex,agy` passes 12/12 on Codex 0.171.0 and agy 1.5.15. See the [server reference](docs/agents-jobs.md) for current behavior.
+`main` (#13–#18, 2026-11-23) is built and installed from `C:/Users/pmadd/Git/agents-jobs`. `npm run lint` passes, `npm test` passes (562/562, `--test-concurrency=4`), and `node scripts/smoke.mjs --full --require codex,agy` passes 12/12 on Codex 0.171.0 and agy 1.5.15. See the [server reference](docs/agents-jobs.md) for current behavior.
 
 ## State
 
