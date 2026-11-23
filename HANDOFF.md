@@ -14,4 +14,5 @@ The installed build reports connector login and CLI state through `health`. See 
 1. Pass an allowlisted environment to workers.
 2. Suppress hooks, filters, sparse checkout and lazy fetch when creating worktrees. Harden patch collection against a worker-owned `.git`.
 3. Cap launches per hour.
-4. Add a read-only patch viewer, role presets and a PR feedback loop.
+4. Add a Claude connector (`claude -p` headless workers with stream-json, session resume and a permission mode per job mode) so agy can orchestrate and delegate to Claude. A design note is pending from the agy parity review.
+5. Add a read-only patch viewer, role presets and a PR feedback loop.
