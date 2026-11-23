@@ -278,7 +278,8 @@ test('dist/index.js advertises zero tools, creates no store files, and exits qui
     child.stdin!.end();
     await until(() => child.exitCode !== null, 'stub server exit', 5000);
     assert.equal(child.exitCode, 0);
-    assert.equal(err, '');
+    assert.match(err, /^agents: AGENT_JOB_ID is set, so this server exposes no tools/);
+    assert.equal(err.trim().split(/\r?\n/).length, 1);
     assert.deepEqual(readdirSync(tempHome), []);
   } finally {
     clearTimeout(hardTimeout);

@@ -100,6 +100,11 @@ try {
     }
   }
   let targetLabel = withOrchestrator ? "agent_bridge and agents" : "agent_bridge";
+  // Only an `agents` entry that runs this checkout's dist/index.js belongs to this installer.
+  const sameFile = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  const existingAgents = config.mcpServers?.agents;
+  const ownsAgents = !existingAgents || (Array.isArray(existingAgents.args) && typeof existingAgents.args[0] === "string" &&
+    sameFile(path.resolve(existingAgents.args[0]), orchestrator));
   if (mode === "uninstall") {
     const removed = [];
     if (config.mcpServers && Object.hasOwn(config.mcpServers, "agent_bridge")) {
@@ -107,8 +112,10 @@ try {
       removed.push("agent_bridge");
     }
     if (config.mcpServers && Object.hasOwn(config.mcpServers, "agents")) {
-      delete config.mcpServers.agents;
-      removed.push("agents");
+      if (ownsAgents) {
+        delete config.mcpServers.agents;
+        removed.push("agents");
+      } else console.log("Kept an agents entry that does not run this checkout's dist/index.js");
     }
     if (!removed.length && !removedLegacy) {
       console.log("agent_bridge and agents are already absent");
@@ -117,6 +124,10 @@ try {
     targetLabel = removed.length ? removed.join(" and ") : "legacy entries";
   } else {
     config.mcpServers ??= {};
+    if (withOrchestrator && !ownsAgents) {
+      console.error("An agents MCP entry that does not run this checkout already exists; remove it first, then rerun");
+      process.exit(1);
+    }
     const bridgeUnchanged = JSON.stringify(config.mcpServers.agent_bridge) === JSON.stringify(entry);
     const orchestratorUnchanged =
       !withOrchestrator || JSON.stringify(config.mcpServers.agents) === JSON.stringify(orchestratorEntry);

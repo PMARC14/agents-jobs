@@ -40,9 +40,9 @@ function canonical(path: string): string {
 function isAgentsMcpCall(name: string, args: Record<string, unknown>): boolean {
   if (name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource') {
     const server = args.ServerName ?? args.serverName;
-    if (server === 'agents') return true;
+    if (typeof server === 'string' && server.toLowerCase() === 'agents') return true;
   }
-  return /^mcp__?agents__?/.test(name);
+  return /^mcp_{1,2}agents_{1,2}/i.test(name);
 }
 
 export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {

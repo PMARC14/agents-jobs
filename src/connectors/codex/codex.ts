@@ -231,7 +231,8 @@ export class CodexConnector implements Connector {
 
   build(job: JobSpec) {
     // AGENTS_JOBS_HOME lets workerEnv read the configured extra names.
-    const env = workerEnv(process.env, { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))) });
+    // AGENT_JOB_ID makes any `agents` server a worker starts come up as the zero-tool stub.
+    const env = workerEnv(process.env, { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))), AGENT_JOB_ID: job.id });
     if (job.transport === 'app-server')
       return { ...buildAppServer(job, this.resolve().command, this.bridgeConfig(job)), env };
     const bridge = this.bridgeConfig(job);

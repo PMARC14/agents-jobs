@@ -26,6 +26,7 @@ if (process.argv[2] === 'hook' && process.argv[3] === 'agy-pretool') {
       'Orchestrator tools are disabled inside a worker job (set AGENTS_JOBS_ALLOW_NESTED=1 to override)'
     );
   });
+  process.stderr.write('agents: AGENT_JOB_ID is set, so this server exposes no tools (worker session). Set AGENTS_JOBS_ALLOW_NESTED=1 to override.\n');
   let disconnected = false;
   const disconnect = () => {
     if (disconnected) return;
