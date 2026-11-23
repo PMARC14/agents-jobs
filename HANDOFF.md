@@ -1,29 +1,28 @@
 # Agents-jobs handoff
 
-The installed build reports connector login and CLI state through `health`. See the [server reference](docs/agents-jobs.md) for current behavior.
+`main` (#13–#17, 2026-11-23) is built and installed from `C:/Users/pmadd/Git/agents-jobs`. `npm run lint` passes, `npm test` passes (561 tests, `--test-concurrency=4`), and `node scripts/smoke.mjs --full --require codex,agy` passes 12/12 on Codex 0.171.0 and agy 1.5.15. See the [server reference](docs/agents-jobs.md) for current behavior.
 
-## In flight (2026-11-22)
+## State
 
-Collect each job with `agent_collect { jobId, remove: "worktree+branch" }`, apply the patch on a `wip/` branch, run `npm test` sequentially, then merge by PR. Briefs live in `~/.claude/briefs/`.
-
-| Job | Model | Work | Brief |
-| --- | --- | --- | --- |
-| `c91ade54` (done, stored) | agy Neon high | Fixes for the 15 review findings, the hourly launch cap (`maxLaunchesPerHour`, default 40) and agy steering (`delivered: "resume-after-stop"`). Stored unreviewed on branch `wip/neon-review-fixes` (pushed); the worker's report is in `~/.claude/briefs/agents-jobs/neon-review-fixes-report.md`. Its suite passed 555/555 at `--test-concurrency=3`; default concurrency hit Windows `processStartTime` timeout flakes. Next: review the diff, run `npm test`, merge by PR, then document the behaviour changes listed in the report | `agents-jobs/fix-neon-review.md` |
-| `fcce774a-ca80-4884-8aae-b1e1381ff312` (done) | agy Argon high | Review of the private Claude setup and an agy parity plan, including Claude connector notes. Result in `~/.claude/briefs/agy-parity/argon-review-2026-11-22.md`; unverified, needs owner approval before any change | `agy-parity/review-argon.md` |
-
-After both land: update docs for the new behaviour, rebuild with no jobs running, rerun the agy installers if hooks changed, run `health` and `node scripts/smoke.mjs --full --require codex,agy`, then restart Claude.
+- **Adapted to the current CLIs:** agy 1.5.10–1.5.15 and Codex 0.171 (GPT-6.2 Astra and Sol, Gemini 4 Neon). The stall default is 15 minutes.
+- **Hardening:**
+  - Workers and `verify` commands get an allowlisted environment.
+  - Worktree git calls run without hooks, filters, fsmonitor or lazy fetch, and collection uses the recorded git dir.
+  - New jobs are capped at 40 per hour (`maxLaunchesPerHour`).
+- **Review fixes:** 15 findings from a whole-repo Neon review are fixed with regression tests. They include MCP logs on stdout, Codex `needs_login` detection, and agy steering that now resumes after a stop instead of failing with "input has closed".
+- **agy orchestration:** `install-agy-bridge.sh --with-orchestrator` registers `agents` in agy, and it is installed on this PC. A worker session (`AGENT_JOB_ID` set) gets a zero-tool stub, and the approval hook gates `agents` calls.
 
 ## Remaining gates
 
-1. After the next Claude restart, call `health` and check each connector's `state` and the top-level `summary`. The maintainer checks superseded history and pending-input suppression in the UI.
-2. Resolve GitHub billing and verify a green Windows workflow at month end. See the [CI policy](CONTRIBUTING.md#ci).
-3. Test install and rollback on a clean machine. On a signed-out profile, confirm that `health` reports `needs_login` and that quota probes leave a working login intact. The companion setup's wake-hold skill covers standby.
-4. Follow the companion setup's native-first boundary design. First, test whether Codex `trusted` can use Codex's Windows sandbox.
+1. After the Claude restart, call `health` and check each connector's `state` and `summary`. Steer a running read-mode agy job with `agent_message` to confirm it queues. The maintainer still checks superseded history and pending-input suppression in the UI.
+2. Try an interactive agy orchestrator session (Neon): it should list `agents` tools, launch a Hydrogen job and get its result. Workers it starts must show no `agents` tools.
+3. Resolve GitHub billing and verify a green Windows workflow. See the [CI policy](CONTRIBUTING.md#ci).
+4. Test install and rollback on a clean machine and a signed-out profile (`health` reports `needs_login`; quota probes leave a working login intact).
+5. Follow the companion setup's native-first boundary design. First, test whether Codex `trusted` can use Codex's Windows sandbox.
 
 ## Next work
 
-1. Pass an allowlisted environment to workers.
-2. Suppress hooks, filters, sparse checkout and lazy fetch when creating worktrees. Harden patch collection against a worker-owned `.git`.
-3. Cap launches per hour.
-4. Add a Claude connector (`claude -p` headless workers with stream-json, session resume and a permission mode per job mode) so agy can orchestrate and delegate to Claude. A design note is pending from the agy parity review.
-5. Add a read-only patch viewer, role presets and a PR feedback loop.
+1. Add a Claude connector: `claude -p` headless workers with stream-json, session resume and a permission mode per job mode, so agy can delegate to Claude. Notes are in the agy parity review (`briefs/agy-parity-review-2026-11-22.md` in the handoff folder).
+2. Prune agy conversations with their jobs. agy 1.5.15 no longer prunes conversations beyond the newest 500, so terminal-job retention should also delete `~/.gemini/antigravity-cli/conversations/<session>.db` and `brain/<session>/`.
+3. Set Codex workers' MCP override `mcp_servers.agents.enabled=false` as a second guard, if Codex supports that key.
+4. Add a read-only patch viewer, role presets and a PR feedback loop.
