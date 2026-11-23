@@ -7,8 +7,8 @@ if (process.argv[2] === 'hook' && process.argv[3] === 'agy-pretool') {
   const { connectors } = await import('./connectors/index.js');
   await Promise.allSettled(connectors.map(entry => entry.usage({ refresh: false, tallies: false, automatic: true })));
   process.exit(0);
-} else if (process.env.AGENT_JOB_ID && process.env.AGENTS_JOBS_ALLOW_NESTED !== '1') {
-  // Inside a worker job, advertise zero orchestrator tools and avoid initializing stores, timers, or wake holds.
+} else if ((process.env.AGENT_JOB_ID || process.env.AGENTS_JOBS_PROBE === '1') && process.env.AGENTS_JOBS_ALLOW_NESTED !== '1') {
+  // Inside a worker job or a headless probe (usage), advertise zero orchestrator tools and avoid initializing stores, timers, or wake holds.
   const [
     { Server },
     { StdioServerTransport },
@@ -26,7 +26,7 @@ if (process.argv[2] === 'hook' && process.argv[3] === 'agy-pretool') {
       'Orchestrator tools are disabled inside a worker job (set AGENTS_JOBS_ALLOW_NESTED=1 to override)'
     );
   });
-  process.stderr.write('agents: AGENT_JOB_ID is set, so this server exposes no tools (worker session). Set AGENTS_JOBS_ALLOW_NESTED=1 to override.\n');
+  process.stderr.write('agents: AGENT_JOB_ID or AGENTS_JOBS_PROBE is set, so this server exposes no tools (worker or probe session). Set AGENTS_JOBS_ALLOW_NESTED=1 to override.\n');
   let disconnected = false;
   const disconnect = () => {
     if (disconnected) return;
