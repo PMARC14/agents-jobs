@@ -9,7 +9,7 @@ Collect each job with `agent_collect { jobId, remove: "worktree+branch" }`, appl
 | Job | Model | Work | Brief |
 | --- | --- | --- | --- |
 | `c91ade54-a124-438e-876f-9ee425aa991e` | agy Neon high | Fixes for the 15 Neon review findings, the hourly launch cap, and agy steering failing with "Job input has closed" | `agents-jobs/fix-neon-review.md` |
-| `fcce774a-ca80-4884-8aae-b1e1381ff312` | agy Argon high | Read-only review of the private Claude setup and an agy parity plan, including Claude connector notes | `agy-parity/review-argon.md` |
+| `fcce774a-ca80-4884-8aae-b1e1381ff312` (done) | agy Argon high | Review of the private Claude setup and an agy parity plan, including Claude connector notes. Result in `~/.claude/briefs/agy-parity/argon-review-2026-11-22.md`; unverified, needs owner approval before any change | `agy-parity/review-argon.md` |
 
 After both land: update docs for the new behaviour, rebuild with no jobs running, rerun the agy installers if hooks changed, run `health` and `node scripts/smoke.mjs --full --require codex,agy`, then restart Claude.
 
