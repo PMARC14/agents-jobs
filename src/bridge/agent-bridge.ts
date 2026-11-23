@@ -14,9 +14,9 @@ import { z } from "zod";
 import { atomicWrite } from "../jobs/store.js";
 import { expireQuestion, QUESTION_EXPIRED_INSTRUCTION } from '../jobs/question-expiry.js';
 import {
-  claimQuestion,
+  claimQuestionAsync,
   readAnswerFile,
-  releaseQuestion,
+  releaseQuestionAsync,
 } from "../jobs/question-claim.js";
 
 const askSchema = z.object({
@@ -102,12 +102,12 @@ export function createBridge(home?: string, jobId?: string) {
       );
     const id = randomUUID();
     if (
-      !claimQuestion(dir, {
+      !(await claimQuestionAsync(dir, {
         owner: "bridge",
         id,
         ts: Date.now(),
         timeoutMs: timeoutSec * 1000,
-      })
+      }))
     )
       throw new McpError(
         ErrorCode.InvalidRequest,
@@ -192,7 +192,7 @@ export function createBridge(home?: string, jobId?: string) {
       } catch (error) {
         process.stderr.write(`Bridge question cleanup: ${String(error)}\n`);
       } finally {
-        releaseQuestion(dir, id);
+        await releaseQuestionAsync(dir, id);
       }
     }
   });

@@ -68,14 +68,19 @@ function hardenSubcommand(args: string[]): string[] {
 }
 
 // One configuration snapshot per operation; even discovery runs with hooks, fsmonitor and LFS disabled.
-async function gitGroup(cwd: string, home: string, options: Omit<SafeGitArgsOptions, 'filters'> = {}) {
-  const base = safeGitArgs(home, options);
+export async function gitGroup(
+  cwd: string,
+  home: string,
+  options: Omit<SafeGitArgsOptions, 'filters'> & { timeoutMs?: number } = {}
+) {
+  const { timeoutMs = 600000, ...gitOptions } = options;
+  const base = safeGitArgs(home, gitOptions);
   const env = safeGitEnv();
   const run = (dir: string, args: string[], allowMissing = false): Promise<Buffer> =>
     new Promise((resolveResult, reject) => {
       const child = safeSpawn('git', args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
       const out: Buffer[] = [], err: Buffer[] = [];
-      const timer = setTimeout(() => { child.kill(); reject(new Error('git timed out')); }, 600000);
+      const timer = setTimeout(() => { child.kill(); reject(new Error('git timed out')); }, timeoutMs);
       child.stdout?.on('data', (data: Buffer) => out.push(data));
       child.stderr?.on('data', (data: Buffer) => err.push(data));
       child.on('error', error => { clearTimeout(timer); reject(error); });
@@ -95,7 +100,7 @@ async function gitGroup(cwd: string, home: string, options: Omit<SafeGitArgsOpti
       names.add(match[1]);
     }
   }
-  const overrides = safeGitArgs(home, { ...options, filters: names });
+  const overrides = safeGitArgs(home, { ...gitOptions, filters: names });
   return {
     buffer: (dir: string, ...args: string[]) => run(dir, [...overrides, ...hardenSubcommand(args)]),
     text: async (dir: string, ...args: string[]) => (await run(dir, [...overrides, ...hardenSubcommand(args)])).toString('utf8').trimEnd(),

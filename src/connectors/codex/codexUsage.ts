@@ -140,9 +140,13 @@ export function fromAppServer(result: any, nowMs = Date.now()): CodexUsage | und
   };
 }
 
+export function isCodexUnauthenticated(text: string): boolean {
+  return /\bnot (?:logged|signed) in\b|unauthenticated|authentication required/i.test(text);
+}
+
 /**
  * Asks a short-lived `codex app-server` for `account/rateLimits/read`: live, no
- * model turn, no quota spent. Hidden window; resolves undefined on any failure.
+ * model turn, no quota spent. Hidden window; resolves undefined on non-auth failures.
  */
 export function readLiveCodexUsage(
   exe = 'codex',
@@ -162,18 +166,39 @@ export function readLiveCodexUsage(
       }
       resolveUsage(usage);
     };
+    const errorReason = (error: any): string =>
+      String(
+        typeof error?.message === 'string'
+          ? error.message
+          : typeof error === 'string'
+            ? error
+            : JSON.stringify(error)
+      ).slice(0, 500);
     const timer = setTimeout(() => finish(), timeoutMs);
     try {
       child = safeSpawn(
         exe,
         ['app-server'],
-        { stdio: ['pipe', 'pipe', 'ignore'] },
+        { stdio: ['pipe', 'pipe', 'pipe'] },
         process.platform === 'win32'
       );
     } catch {
       return finish();
     }
+    let stderr = '';
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderr.length < 8192) stderr += chunk.slice(0, 8192 - stderr.length);
+    });
     child.on('error', () => finish());
+    child.once('close', () => {
+      const errText = stderr.trim();
+      if (errText && isCodexUnauthenticated(errText)) {
+        finish({ available: false, source: 'live', reason: errText.slice(0, 500) });
+      } else {
+        finish();
+      }
+    });
     child.stdin?.on('error', () => undefined);
     let buffer = '';
     child.stdout?.setEncoding('utf8');
@@ -190,9 +215,17 @@ export function readLiveCodexUsage(
           continue;
         }
         if (msg.id === 1) {
+          if (msg.error) {
+            finish({ available: false, source: 'live', reason: errorReason(msg.error) });
+            return;
+          }
           child?.stdin?.write(JSON.stringify({ method: 'initialized' }) + '\n');
           child?.stdin?.write(JSON.stringify({ method: 'account/rateLimits/read', id: 2 }) + '\n');
         } else if (msg.id === 2) {
+          if (msg.error) {
+            finish({ available: false, source: 'live', reason: errorReason(msg.error) });
+            return;
+          }
           finish(msg.result ? fromAppServer(msg.result) : undefined);
         }
       }

@@ -129,11 +129,8 @@ export function createAgyStdinPlan(mode: AgyMode = 'read'): StdinPlan {
             !result.response.trim();
 
           if (needsAnswer) {
-            if (pendingSteers > 0) {
-              pendingSteers++;
-              return { write: userTurn(READ_FINAL_TURN) };
-            }
-            return { write: userTurn(READ_FINAL_TURN), close: true };
+            pendingSteers++;
+            return { write: userTurn(READ_FINAL_TURN) };
           }
         }
 

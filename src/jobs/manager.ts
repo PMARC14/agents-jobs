@@ -27,6 +27,7 @@ import {
 import { withLock } from './lock.js';
 import {
   currentOwner,
+  JobInputClosedError,
   KILL_TIMEOUT_MS,
   ownerAlive,
   processTreeAlive,
@@ -47,6 +48,23 @@ import { changedFiles, claudeToWorkerHandoff, failoverHandoff, stripHandoff, wor
 
 /** Above agy's own 10-minute silent-thinking window (agy 1.5.10+), so a long think is not reported or killed as a stall first. */
 export const DEFAULT_STALL_TIMEOUT_MIN = 15;
+export const LAUNCH_WINDOW_MS = 60 * 60 * 1000;
+
+export type JobMessageErrorReason =
+  | 'unknown_job'
+  | 'no_session'
+  | 'still_reserved'
+  | 'not_resumable';
+
+export class JobMessageError extends Error {
+  constructor(
+    readonly reason: JobMessageErrorReason,
+    message: string
+  ) {
+    super(message);
+    this.name = 'JobMessageError';
+  }
+}
 
 export interface StartOptions {
   prompt?: string;
@@ -342,7 +360,33 @@ export class JobManager {
     return model;
   }
 
-  async start(options: StartOptions, followUpOf?: string) {
+  /** Must run under the shared lock. Enforces the machine-wide rolling 60-minute launch cap. */
+  private assertLaunchCap(now = Date.now()): void {
+    const cap = this.config.maxLaunchesPerHour;
+    if (!cap || cap <= 0) return;
+    const cutoff = now - LAUNCH_WINDOW_MS;
+    const recent = this.store.list().filter(job => job.createdAt > cutoff);
+    if (recent.length < cap) return;
+    const oldest = recent.reduce(
+      (min, job) => (job.createdAt < min ? job.createdAt : min),
+      Infinity
+    );
+    const nextAvailableAt = oldest + LAUNCH_WINDOW_MS;
+    const waitSec = Math.max(1, Math.ceil((nextAvailableAt - now) / 1000));
+    const waitMin = Math.floor(waitSec / 60);
+    const remSec = waitSec % 60;
+    const waitText =
+      waitMin > 0 ? (remSec > 0 ? `${waitMin}m ${remSec}s` : `${waitMin}m`) : `${waitSec}s`;
+    throw new Error(
+      `Hourly launch cap reached: ${recent.length}/${cap} jobs created in the last 60 minutes. Oldest counted launch ages out at ${new Date(nextAvailableAt).toISOString()} (in ${waitText}). Raise maxLaunchesPerHour in config.json (or AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR; 0 disables) to override.`
+    );
+  }
+
+  async start(
+    options: StartOptions,
+    followUpOf?: string,
+    internal: { bypassLaunchCap?: boolean } = {}
+  ) {
     await this.initialize();
     if (this.disposed) throw new Error('Job manager is shutting down');
     const connector = followUpOf ? this.store.get(followUpOf).connector : this.connector.id;
@@ -397,6 +441,12 @@ export class JobManager {
         approvals: options.approvals ?? original?.approvals ?? 'never',
         approvalTimeoutMin: original?.approvalTimeoutMin ?? options.approvalTimeoutMin ?? 30,
       });
+      if (followUpOf) {
+        if (original!.reason === 'superseded' && expiredQuestion(this.store.dir(original!.id)))
+          throw new Error('This expired question already has a resumed job');
+        this.assertSendable(original!);
+      }
+      if (!internal.bypassLaunchCap) this.assertLaunchCap();
       const id = randomUUID();
       const worktree = options.worktree
         ? await createWorktree(options.cwd, options.label, id, this.connector.id, this.config.home)
@@ -499,10 +549,12 @@ export class JobManager {
 
   private assertSendable(job: JobMeta): void {
     if (job.state === 'queued' || job.state === 'running' || job.reserved)
-      throw new Error(
+      throw new JobMessageError(
+        job.reserved ? 'still_reserved' : 'not_resumable',
         `Job is still running or queued; use agent_follow and send once it stops, or agent_stop first (wait for process cleanup if reserved)`
       );
-    if (!job.sessionId) throw new Error('Job has no sessionId; cannot send a follow-up');
+    if (!job.sessionId)
+      throw new JobMessageError('no_session', 'Job has no sessionId; cannot send a follow-up');
   }
 
   /** Must run under the shared lock. Two continuations must never edit one worktree at once. */
@@ -516,7 +568,8 @@ export class JobManager {
   async send(
     jobId: string,
     message: string,
-    overrides: Pick<StartOptions, 'mode' | 'model' | 'effort' | 'timeoutMin'> = {}
+    overrides: Pick<StartOptions, 'mode' | 'model' | 'effort' | 'timeoutMin'> = {},
+    internal: { bypassLaunchCap?: boolean } = {}
   ) {
     await this.initialize();
     const original = this.store.get(jobId);
@@ -525,7 +578,11 @@ export class JobManager {
     if (original.reason === 'question_expired' && original.awaitingInput) {
       message = `The previous turn paused because this question expired:\n${original.awaitingInput.question}\n\nOrchestrator answer:\n${message}`;
     }
-    const result = await this.start({ ...overrides, prompt: message, cwd: original.cwd }, jobId);
+    const result = await this.start(
+      { ...overrides, prompt: message, cwd: original.cwd },
+      jobId,
+      internal
+    );
     return { jobId: result.jobId, state: result.state, model: result.model, effort: result.effort, followUpOf: jobId };
   }
 
@@ -535,7 +592,14 @@ export class JobManager {
     overrides: Pick<StartOptions, 'mode' | 'model' | 'effort' | 'timeoutMin'> = {}
   ) {
     await this.initialize();
-    const expiredInput = expiredQuestion(this.store.dir(jobId));
+    let dir: string;
+    try {
+      dir = this.store.dir(jobId);
+      this.store.get(jobId);
+    } catch {
+      throw new JobMessageError('unknown_job', `Unknown jobId: ${jobId}`);
+    }
+    const expiredInput = expiredQuestion(dir);
     if (expiredInput) {
       const active = this.active.get(jobId);
       if (active) { active.sample?.(); await active.finished; }
@@ -547,7 +611,20 @@ export class JobManager {
     if ((job.awaitingInput && !expired) || job.pendingApproval)
       throw new Error(`Job needs input; use agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`);
     if (job.state === 'queued') throw new Error('Queued agents must start or stop before they can be messaged');
-    if (job.state === 'running') return { ...await this.steer(jobId, message), jobId };
+    if (job.state === 'running') {
+      try {
+        return { ...await this.steer(jobId, message), jobId };
+      } catch (error) {
+        if (!(error instanceof JobInputClosedError)) throw error;
+        // Input closed while finishing (or steer raced stop): wait for stop, then resume.
+        const active = this.active.get(jobId);
+        if (active) await active.finished;
+        else if (this.store.get(jobId).state === 'running')
+          await this.watch(jobId, 0, { unlimited: true, observeOnly: true });
+        const resumed = await this.send(jobId, message, overrides);
+        return { ...resumed, resumedJobId: resumed.jobId, delivered: 'resume-after-stop' as const };
+      }
+    }
     return { ...await this.send(jobId, message, overrides), delivered: 'resumed' as const };
   }
 
@@ -559,11 +636,15 @@ export class JobManager {
     await this.initialize();
     const job = this.store.get(jobId);
     if (!this.owns(job)) throw new Error('Only the owning server can steer this job');
-    if (job.state !== 'running') throw new Error('Only a running job can be steered');
+    if (job.state !== 'running') throw new JobInputClosedError('Only a running job can be steered');
     if (!message.trim()) throw new Error('Steer message must not be blank');
     if (job.awaitingInput) { await this.respond(jobId, { answer: message }); return { delivered: 'answer' as const }; }
     const active = this.active.get(jobId);
-    if (this.capabilities(job).steering === 'none' || !active?.process.steer) throw new Error(`this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server`);
+    if (this.capabilities(job).steering === 'none')
+      throw new Error(`this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server`);
+    if (!active) throw new JobInputClosedError('Job input has closed; use agent_message after it stops');
+    if (!active.process.steer)
+      throw new Error(`this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server`);
     if (active.cancelled) throw new Error('Job is stopping');
     const { delivered } = await active.process.steer(message);
     appendFileSync(join(this.store.dir(jobId), 'steer.log'), JSON.stringify({ timestamp: new Date().toISOString(), message }) + '\n');
@@ -590,7 +671,7 @@ export class JobManager {
       if (job.reason === 'question_expired' && job.state === 'paused' && job.awaitingInput) {
         const { qid } = job.awaitingInput;
         if (decision.qid !== undefined && decision.qid !== qid) throw new Error('inputResponses key does not match the pending question');
-        const resumed = await this.send(jobId, decision.answer);
+        const resumed = await this.send(jobId, decision.answer, {}, { bypassLaunchCap: true });
         return { responded: true, qid, resumedJobId: resumed.jobId };
       }
       return { responded: false, expired: true };
@@ -604,11 +685,15 @@ export class JobManager {
       if (job.state === 'queued') throw new Error('No pending question for this running job');
       if (!job.awaitingInput) return expired;
       const qid = job.awaitingInput?.qid;
+      let recovered = false;
       try { answerBridge(this.store, job, decision.answer, decision.qid); }
       catch (error) {
         // An answer racing expiry must follow the resumed session after cleanup.
         if (String((error as Error)?.message) === 'Question expired; no answer delivered') {
-          if (expiredQuestion(this.store.dir(jobId))) return this.respond(jobId, decision);
+          if (expiredQuestion(this.store.dir(jobId))) {
+            recovered = true;
+            return await this.respond(jobId, decision);
+          }
           return expired;
         }
         throw error;
@@ -616,8 +701,9 @@ export class JobManager {
       finally {
         // Only the owning server writes job metadata. A foreign responder publishes just the answer
         // file; the owner's sampler clears awaitingInput when it sees the answer (or expiry).
-        // Expiry discovered while answering is persisted here, before the next sampler tick.
-        if (qid && !job.awaitingInput && active) {
+        // Skip if expiry recovery ran or the job is no longer running, so stale metadata cannot
+        // overwrite a paused/superseded record.
+        if (!recovered && qid && !job.awaitingInput && active && active.job.state === 'running') {
           active.job.awaitingInput = undefined;
           active.job.stalled = false;
           active.job.stalledSince = undefined;
@@ -660,6 +746,8 @@ export class JobManager {
       reason: 'superseded',
       supersededBy: replacementId,
       pauseCleared: true,
+      awaitingInput: undefined,
+      pendingApproval: undefined,
       finishedAt: Date.now(),
     });
     this.store.write(job);
@@ -882,6 +970,8 @@ export class JobManager {
       const prompt = this.store.read(job.id, 'prompt');
       try { unlinkSync(join(this.store.dir(job.id), 'question.json')); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      try { unlinkSync(join(this.store.dir(job.id), 'approval.json')); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       try { unlinkSync(hookMarker); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       atomicWrite(job.finalPath, '');
@@ -914,7 +1004,10 @@ export class JobManager {
           atomicWrite(path, tail);
         }
         event = { ...event, ...parsed, usageLimit: parsed.usageLimit ?? event.usageLimit };
-        if (parsed.final && !parsed.error) event.error = undefined;
+        if (parsed.final && !parsed.error && !parsed.usageLimit) {
+          event.error = undefined;
+          event.usageLimit = undefined;
+        }
         let changed = false;
         // A transient mailbox read error must never fail the job; the sampler retries.
         try { changed = job.connector === 'agy' && job.approvals === 'on-request' && sampleApproval(this.store.dir(job.id), job); }
@@ -927,14 +1020,21 @@ export class JobManager {
       const onClosed = () => {
         void (async () => {
           // done resolves before onClosed runs; settlement and verification may still be
-          // awaiting persistence. Release only after their final reserved write.
+          // awaiting persistence. Release only after their final reserved write, under the lock,
+          // re-reading persisted state so a late callback never overwrites cancel()'s retry write.
           await finished;
-          if (!job.reserved) return;
-          if (await this.treeAlive(job.process, job.descendants)) return;
-          job.reserved = false;
-          this.store.save(job, this.owner);
-          this.active.delete(job.id);
-          if (!this.active.size) this.hold.stop();
+          await withLock(this.config.home, async () => {
+            let current: JobMeta;
+            try { current = this.store.get(job.id); }
+            catch { return; }
+            if (!current.reserved || !this.owns(current)) return;
+            if (await this.treeAlive(current.process, current.descendants)) return;
+            current.reserved = false;
+            job.reserved = false;
+            this.store.save(current, this.owner);
+            this.active.delete(job.id);
+            if (!this.active.size) this.hold.stop();
+          });
         })().catch(error => this.logger.warn('Failed checking process cleanup', error));
       };
       // Connectors build their own allowlisted env; anything else gets the same filter.
@@ -1163,7 +1263,7 @@ export class JobManager {
     try { notes = this.store.tail(job.id, 'notes', 5); } catch { /* No notes file. */ }
     return {
       job, prompt: stripHandoff(read('prompt')), final: read('final'), notes: job.progressNote ?? notes,
-      files: await changedFiles(job),
+      files: await changedFiles(job, this.config.home),
       resumeCommand: job.sessionId && job.connector === this.connector.id ? this.connector.resumeCommand?.(job.sessionId) : undefined,
     };
   }
@@ -1409,18 +1509,21 @@ export class JobManager {
             );
           }),
         ]);
-        this.store.save(
-          {
-            ...retry,
-            state: 'killed',
-            reserved: false,
-            reason: 'cancelled',
-            finishedAt: Date.now(),
-          },
-          this.owner
-        );
-        this.active.delete(jobId);
-        if (!this.active.size) this.hold.stop();
+        await withLock(this.config.home, () => {
+          const current = this.store.get(jobId);
+          this.store.save(
+            {
+              ...current,
+              state: 'killed',
+              reserved: false,
+              reason: 'cancelled',
+              finishedAt: Date.now(),
+            },
+            this.owner
+          );
+          this.active.delete(jobId);
+          if (!this.active.size) this.hold.stop();
+        });
       } finally {
         clearTimeout(deadline);
       }
@@ -1434,7 +1537,24 @@ export class JobManager {
   async requeue(jobId: string, model?: string, agent = this.connector.id) {
     await this.initialize();
     // The slow availability check stays outside the lock; the record is read again inside it.
-    if (agent === this.connector.id) await this.available();
+    if (this.config.connectors[agent]?.enabled === false)
+      throw new Error(
+        `${agent} is disabled in agents-jobs config; enable it and restart this MCP server`
+      );
+    if (agent === this.connector.id) {
+      await this.available();
+    } else {
+      const target = this.connectorFor(agent);
+      if (target) {
+        try { await target.refreshUsage?.(); }
+        catch (error) { this.logger.warn('Usage refresh failed', error); }
+        const detected = await target.detect();
+        if (!detected.available)
+          throw new Error(
+            detected.reason || `Install ${agent} CLI and sign in before starting jobs`
+          );
+      }
+    }
     const source = this.store.get(jobId);
     const handoff = agent !== source.connector && !source.worktree?.removed ? await this.failoverText(source) : '';
     const result = await withLock(this.config.home, () => {
@@ -1448,12 +1568,14 @@ export class JobManager {
       if (original.worktree?.removed)
         throw new Error('The worktree was removed; start a new job with the saved prompt');
       if (original.worktree) this.assertWorktreeFree(original.worktree.path, original.id);
+      this.assertLaunchCap();
       const id = randomUUID();
       const meta: JobMeta = {
         ...original,
         id,
         seq: 0,
         connector: agent,
+        followUpOf: undefined,
         model:
           agent === this.connector.id
             ? this.selectModel(model ?? (agent === original.connector ? original.model : undefined))

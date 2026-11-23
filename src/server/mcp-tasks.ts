@@ -264,7 +264,7 @@ export function registerMcpTasks(
           content: [{ type: 'text', text: JSON.stringify({ ...context, ...result, warning: [context.warning, result.warning].filter(Boolean).join(' ') || undefined }) }],
           isError: false,
         };
-        record.status = entry.cancelling ? 'cancelled' : 'completed';
+        record.status = entry.cancelling && !record.follow ? 'cancelled' : 'completed';
         record.statusMessage = `${record.jobId}: ${result.event ?? 'already delivered'}`;
         record.updatedAt = Date.now();
         save(record);
@@ -372,6 +372,12 @@ export function registerMcpTasks(
     if (record.follow) {
       active.controller.abort();
       await active.done;
+      // Preserve an already-terminal task (for example, a watch that claimed an event before abort).
+      const persisted = read(record.taskId);
+      if (persisted.status !== 'working') {
+        Object.assign(record, persisted);
+        return modern(request.params) ? projection(record) : base(record);
+      }
       record.status = 'cancelled';
       record.statusMessage = `${record.jobId}: watch cancelled`;
       record.updatedAt = Date.now();
@@ -435,7 +441,10 @@ export function registerMcpTasks(
         name === 'agent_follow'
           ? {}
           : JSON.parse((await startTool(name, validated)) as string);
-      const acknowledgement = name === 'agent_message' && context.delivered !== 'resumed';
+      const acknowledgement =
+        name === 'agent_message' &&
+        context.delivered !== 'resumed' &&
+        context.delivered !== 'resume-after-stop';
       const jobId = context.resumedJobId ?? context.jobId ?? validated.jobId;
       const job = manager.store.get(jobId);
       manager = Object.values(table).find(candidate => candidate.connector.id === job.connector) ?? manager;

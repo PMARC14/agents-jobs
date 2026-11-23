@@ -18,7 +18,8 @@ import {
   type UsageRunner,
 } from './agyUsage.js';
 
-const QUOTA_PATTERN = /quota|rate[ _-]?limit|resource[ _]exhausted|exhausted|usage limit|\b429\b/i;
+const QUOTA_PATTERN =
+  /\b(?:resource[ _]exhausted|resource has been exhausted|quota(?:\s+for\b[^.\n]{0,80})?\s+(?:exceeded|exhausted|reached|depleted|limit)|(?:individual|model|api|daily|hourly|weekly)\s+quota|rate[ _-]?limit(?:ed|s|\s+(?:exceeded|reached|hit))?|usage\s+limit|too\s+many\s+requests|(?:error|code|status|http)[\s:=]+429|429\s+(?:too\s+many\s+requests|rate[ _-]?limit|resource[ _]exhausted|quota))\b/i;
 const DENIED_PATTERN = /no output produced.*auto-denied/i;
 
 // Vendor-neutral reset formats, including minute-precision local clocks.
@@ -60,7 +61,7 @@ export class AgyConnector implements Connector {
   readonly defaultModel: string;
   readonly reviewModel = REVIEW_MODEL;
   private readonly mcpConfigPath: string;
-  private readonly hooksConfigPath: string;
+  private readonly hooksConfigPath?: string;
   private cachedVersion?: string;
   private versionTimestamp = 0;
   bridgeInstalled(): boolean {
@@ -92,7 +93,7 @@ export class AgyConnector implements Connector {
     this.usageCache = options.usageCache ?? {};
     this.mcpConfigPath =
       options.mcpConfigPath ?? join(homedir(), '.gemini', 'config', 'mcp_config.json');
-    this.hooksConfigPath = options.hooksConfigPath ?? agyHooksPath();
+    this.hooksConfigPath = options.hooksConfigPath;
   }
 
   normalizeOptions({ model = this.defaultModel, effort }: Pick<JobSpec, 'model' | 'effort'>) {
@@ -104,7 +105,8 @@ export class AgyConnector implements Connector {
   }
 
   validateLaunch(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'>) {
-    if (job.approvals === 'on-request') requireAgyHook(this.hooksConfigPath, job.approvalTimeoutMin ?? 30);
+    if (job.approvals === 'on-request')
+      requireAgyHook(this.hooksConfigPath ?? agyHooksPath(), job.approvalTimeoutMin ?? 30);
   }
 
   async refreshUsage(): Promise<void> {
@@ -115,7 +117,7 @@ export class AgyConnector implements Connector {
     });
   }
 
-  async detect(): ReturnType<Connector['detect']> {
+  async detect(options?: { explicit?: boolean }): ReturnType<Connector['detect']> {
     const now = this.now();
     const ttl = usageIntervals().intervalMs;
     let version = this.cachedVersion;
@@ -140,6 +142,7 @@ export class AgyConnector implements Connector {
     const usage = await getAgyUsage({
       run: this.runUsage,
       now: this.now(),
+      explicit: options?.explicit,
       usageCache: this.usageCache,
     });
     if (usage && !usage.ok && isUnauthenticated(typeof usage.raw === 'string' ? usage.raw : '')) {
@@ -164,7 +167,7 @@ export class AgyConnector implements Connector {
 
   async health() {
     return {
-      ...(await this.detect()),
+      ...(await this.detect({ explicit: true })),
       models: await this.models(),
       reviewModel: this.reviewModel,
     };

@@ -116,7 +116,7 @@ Launch, status and result report the job's `capabilities`. `health` reports each
 | Codex / exec | `none` | `none` | `true` |
 | agy / exec | `next-turn` | `experimental` | `true` |
 
-Set `approvals` to select the job's policy within the transport's capabilities. Codex `exec` preserves headless permissions and native resume without interactive approvals. `agent_message` rejects steering on `none` jobs and acknowledges `next-turn` messages as queued for the next turn.
+Set `approvals` to select the job's policy within the transport's capabilities. Codex `exec` preserves headless permissions and native resume without interactive approvals. `agent_message` rejects steering on `none` jobs and acknowledges `next-turn` messages as queued for the next turn (agy read jobs keep input open through the recovery turn). If a running job's input has already closed, the message waits for the stop and resumes the session, returning `delivered: "resume-after-stop"` and `resumedJobId`. A cross-connector `agent_retry` checks that the target connector is enabled and available before superseding the source job.
 
 ## Messages and input
 
@@ -168,7 +168,9 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 ```json
 {
   "maxJobs": 8,
+  "maxLaunchesPerHour": 40,
   "wakeHold": true,
+  "workerEnv": { "allow": [] },
   "connectors": {
     "codex": { "enabled": true, "defaultTransport": "app-server" },
     "agy": { "enabled": true, "defaultModel": "gemini-4-hydrogen-medium" }
@@ -176,16 +178,19 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 }
 ```
 
+- **Launch cap.** `maxLaunchesPerHour` (default 40; `AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR` overrides; `0` disables) counts machine-wide job creations in a rolling 60-minute window: launches, retries, resumes and follow-ups on every connector. A launch over the cap fails fast with the count, the cap and when the oldest counted launch ages out. Management calls, idempotent duplicates and expired-question answers are exempt.
+- **Worker environment.** Workers and `verify` commands receive an allowlisted environment, not the server's: OS, temp, locale, proxy, Node and nvm variables, plus the CLIs' own auth variables (`CODEX_HOME`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`). Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` never pass. Add names with `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.
+
 Disabled or missing CLIs keep their tools listed and return clear launch errors while the other connector operates. Configuration loads at startup. `AGENTS_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation. Other servers can read output and answer persisted questions.
 
-Quota pauses persist and retry after known reset times. For an unknown reset, retry explicitly.
+Quota pauses persist and retry after known reset times. A clean final answer clears an earlier usage-limit signal, and bare `429` or `exhausted` text on agy stderr does not pause a quota group. For an unknown reset, retry explicitly.
 
 - Agy pauses share the model's quota group (`Gemini` for Neon and Hydrogen, `Claude/GPT`, or `Argon`). Model-less agy errors use the job's model group.
 - Codex model-less errors pause the whole connector. Named errors pause that model. Existing entries without a model or scope pause the whole connector until reset or successful explicit retry.
 - A successful job started after a pause lifts only pauses covering its model and releases affected quota-paused peers. Extending a pause updates its deadline without creating another pause event. Other pause reasons stay in effect.
 - Recently passed clock-only resets retry after 60 seconds. Older times roll to tomorrow.
 
-Usage probes share a machine cache and failure backoff. Failed snapshots honor the battery interval. The `usage-refresh` subcommand sets `automatic: true`, skipping signed-out re-probes and leaving failure snapshots intact. Only `agy_usage` re-probes a signed-out result immediately. `usage.intervalMin` and `usage.batteryIntervalMin` default to 15 and 30 minutes (`AGENTS_JOBS_USAGE_INTERVAL_MIN` and `AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN` override). Job edges refresh at most once per minute. Codex falls back to session logs. Agy `refresh` respects caching. `tallies` adds local job token totals (Codex ignores these compatibility options).
+Usage probes share a machine cache and failure backoff. Failed snapshots honor the battery interval. The `usage-refresh` subcommand sets `automatic: true`, skipping signed-out re-probes and leaving failure snapshots intact. Codex sign-in is detected from app-server JSON-RPC errors and auth stderr; an explicit `health` or `<p>_usage` call re-probes a signed-out result immediately, and automatic refreshes after 60 seconds. `usage.intervalMin` and `usage.batteryIntervalMin` default to 15 and 30 minutes (`AGENTS_JOBS_USAGE_INTERVAL_MIN` and `AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN` override). Job edges refresh at most once per minute. Codex falls back to session logs. Agy `refresh` respects caching. `tallies` adds local job token totals (Codex ignores these compatibility options).
 
 ## Scheduling
 
@@ -204,6 +209,8 @@ Quota snapshots advise launch decisions. Usage percentages and priorities never 
 Wake holds inhibit sleep while jobs run. Windows Modern Standby can also hold the display. Set `wakeHold: false` to disable.
 
 ## Worktrees
+
+Every server-side Git call for worktrees (creation, baseline, collection, hand-off file lists) disables hooks, fsmonitor, the untracked cache, external diff, textconv and every configured filter driver, strips inherited `GIT_DIR`-style variables, and sets `GIT_NO_LAZY_FETCH`, `GIT_TERMINAL_PROMPT=0` and `GIT_CONFIG_NOSYSTEM`. Creation checks out with no sparse or submodule inheritance. Collection uses the server-recorded Git directory; when the worktree's `.git` no longer points there, the result carries `gitDirTampered: true` and a warning.
 
 Worktrees use `<root>.worktrees/<label>-<id>` with a common-Git-directory fallback, excluding dirty checkout changes. Collection captures new/binary files and worker commits against the saved base, saves `patch.diff`, and supports `remove: none | worktree | worktree+branch`. Applying changes remains the caller's responsibility.
 

@@ -299,7 +299,7 @@ test('the builder passes the connector-resolved model and effort unchanged', asy
   );
 });
 
-test('read recovery closes stdin without done, so the final turn is not cut short', () => {
+test('read recovery keeps stdin open as a pending turn until recovery completes, allowing steers during recovery', async () => {
   const handler = createAgyStdinPlan('read')({ apply: () => {}, emit: () => {} });
   const first = handler(
     JSON.stringify({
@@ -308,10 +308,34 @@ test('read recovery closes stdin without done, so the final turn is not cut shor
     }),
     'stdout'
   );
-  assert.deepEqual(first, { write: userTurn(READ_FINAL_TURN), close: true });
+  assert.deepEqual(first, { write: userTurn(READ_FINAL_TURN) });
   const last = handler(
     JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'final' } }),
     'stdout'
   );
   assert.deepEqual(last, { close: true, done: true });
+
+  // Steer arriving while the read recovery turn is running queues as the next turn.
+  const handler2 = createAgyStdinPlan('read')({ apply: () => {}, emit: () => {} });
+  const rec = handler2(
+    JSON.stringify({
+      event: 'result',
+      result: { status: 'SUCCESS', response: '', denied_actions: [{ action: 'command' }] },
+    }),
+    'stdout'
+  );
+  assert.deepEqual(rec, { write: userTurn(READ_FINAL_TURN) });
+  const steer = await handler2.onSteer!('extra focus');
+  assert.equal(steer.delivered, 'queued');
+  assert.equal(steer.write, userTurn('extra focus'));
+  const afterRecovery = handler2(
+    JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'recovered' } }),
+    'stdout'
+  );
+  assert.equal(afterRecovery, undefined);
+  const afterSteer = handler2(
+    JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'steered' } }),
+    'stdout'
+  );
+  assert.deepEqual(afterSteer, { close: true, done: true });
 });
