@@ -37,6 +37,14 @@ function canonical(path: string): string {
   }
 }
 
+function isAgentsMcpCall(name: string, args: Record<string, unknown>): boolean {
+  if (name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource') {
+    const server = args.ServerName ?? args.serverName;
+    if (server === 'agents') return true;
+  }
+  return /^mcp__?agents__?/.test(name);
+}
+
 export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {
   const { name, args } = payload.toolCall;
   if (typeof name !== 'string' || !args || typeof args !== 'object' || Array.isArray(args))
@@ -54,6 +62,8 @@ export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {
     0,
     300
   );
+  // Orchestrator MCP calls always require explicit approval in every mode, including full.
+  if (isAgentsMcpCall(name, args)) return { allowed: false, kind, summary };
   if (job.mode === 'full') return { allowed: true, kind, summary };
   if (
     /^(?:read_file|view_file|sed_file|list_dir|find_by_name|grep_search|finish|wait|wait_5_seconds|command_status)$/.test(

@@ -7,6 +7,35 @@ if (process.argv[2] === 'hook' && process.argv[3] === 'agy-pretool') {
   const { connectors } = await import('./connectors/index.js');
   await Promise.allSettled(connectors.map(entry => entry.usage({ refresh: false, tallies: false, automatic: true })));
   process.exit(0);
+} else if (process.env.AGENT_JOB_ID && process.env.AGENTS_JOBS_ALLOW_NESTED !== '1') {
+  // Inside a worker job, advertise zero orchestrator tools and avoid initializing stores, timers, or wake holds.
+  const [
+    { Server },
+    { StdioServerTransport },
+    { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError },
+  ] = await Promise.all([
+    import('@modelcontextprotocol/sdk/server/index.js'),
+    import('@modelcontextprotocol/sdk/server/stdio.js'),
+    import('@modelcontextprotocol/sdk/types.js'),
+  ]);
+  const server = new Server({ name: 'agents', version: '2.6.0' }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
+  server.setRequestHandler(CallToolRequestSchema, async () => {
+    throw new McpError(
+      ErrorCode.MethodNotFound,
+      'Orchestrator tools are disabled inside a worker job (set AGENTS_JOBS_ALLOW_NESTED=1 to override)'
+    );
+  });
+  let disconnected = false;
+  const disconnect = () => {
+    if (disconnected) return;
+    disconnected = true;
+    void server.close();
+  };
+  process.stdin.once('end', disconnect);
+  process.stdin.once('close', disconnect);
+  process.stdout.once('error', disconnect);
+  await server.connect(new StdioServerTransport());
 } else {
   await import('./server/index.js');
 }

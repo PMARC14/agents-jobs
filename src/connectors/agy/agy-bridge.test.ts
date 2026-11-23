@@ -1,8 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  rmdirSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import spawn from 'cross-spawn';
 import { AgyConnector } from './agy.js';
@@ -16,6 +28,45 @@ const bash =
   (process.platform === 'win32'
     ? join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git/bin/bash.exe')
     : 'bash');
+
+function expectedNodePath(execPath = process.execPath, env = process.env): string {
+  const exe = basename(execPath);
+  const versionDir = dirname(execPath);
+  const nvmDir = dirname(versionDir);
+  if (
+    /^node\.exe$/i.test(exe) &&
+    /^v\d+\.\d+\.\d+/i.test(basename(versionDir)) &&
+    /^nvm$/i.test(basename(nvmDir))
+  ) {
+    const candidates: string[] = [];
+    if (env.NVM_SYMLINK) candidates.push(join(env.NVM_SYMLINK, 'node.exe'));
+    candidates.push(join(dirname(nvmDir), '.nodejs', 'node.exe'));
+    for (const candidate of candidates) {
+      try {
+        if (statSync(candidate).isFile()) return resolve(candidate);
+      } catch {
+        /* try next */
+      }
+    }
+  }
+  return execPath;
+}
+
+function envWithPrependedPath(dir: string, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  let currentPath = '';
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (key.toLowerCase() === 'path') currentPath = value;
+    else if (key.toLowerCase() !== 'nvm_symlink') env[key] = value;
+  }
+  env.PATH = currentPath ? `${dir}${process.platform === 'win32' ? ';' : ':'}${currentPath}` : dir;
+  for (const [key, value] of Object.entries(extra)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+  }
+  return env;
+}
 
 test('global bridge installer is idempotent, backs up originals and preserves other servers on uninstall', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy installer '));
@@ -39,7 +90,7 @@ test('global bridge installer is idempotent, backs up originals and preserves ot
     const installed = JSON.parse(readFileSync(config, 'utf8'));
     assert.deepEqual(installed.mcpServers.other, JSON.parse(original).mcpServers.other);
     assert.equal(installed.custom, true);
-    assert.equal(installed.mcpServers.agent_bridge.command, process.execPath);
+    assert.equal(installed.mcpServers.agent_bridge.command, expectedNodePath());
     assert.equal(
       installed.mcpServers.agent_bridge.args[0],
       fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url))
@@ -181,12 +232,141 @@ test('global bridge installer prints run npm run build first when dist is not bu
   const fakeScript = join(dir, 'install-agy-bridge.sh');
   const scriptContent = readFileSync(installer, 'utf8');
   writeFileSync(fakeScript, scriptContent);
-  const result = spawn.sync(bash, [fakeScript.replace(/\\/g, '/')], {
-    env: { ...process.env, AGY_MCP_CONFIG_PATH: config },
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /run npm run build first/);
-  assert.doesNotMatch(result.stderr, /ENOENT/);
+  try {
+    const result = spawn.sync(bash, [fakeScript.replace(/\\/g, '/')], {
+      env: { ...process.env, AGY_MCP_CONFIG_PATH: config },
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000,
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /run npm run build first/);
+    assert.doesNotMatch(result.stderr, /ENOENT/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
+
+test('global bridge installer --with-orchestrator registers agents and --uninstall removes only owned entries', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy installer orch '));
+  const config = join(dir, 'mcp_config.json');
+  const original = JSON.stringify({
+    custom: true,
+    mcpServers: {
+      other: { command: 'user-command', env: { USER_VALUE: 'preserved' } },
+    },
+  });
+  const run = (...args: string[]) =>
+    spawn.sync(bash, [installer, ...args], {
+      env: { ...process.env, AGY_MCP_CONFIG_PATH: config },
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000,
+    });
+  try {
+    writeFileSync(config, original);
+    let result = run('--with-orchestrator');
+    assert.equal(result.status, 0, result.stderr);
+    const installed = JSON.parse(readFileSync(config, 'utf8'));
+    assert.deepEqual(installed.mcpServers.other, JSON.parse(original).mcpServers.other);
+    assert.equal(installed.custom, true);
+    assert.equal(installed.mcpServers.agent_bridge.command, expectedNodePath());
+    assert.equal(installed.mcpServers.agents.command, expectedNodePath());
+    assert.equal(
+      installed.mcpServers.agent_bridge.args[0],
+      fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url))
+    );
+    assert.equal(
+      installed.mcpServers.agents.args[0],
+      fileURLToPath(new URL('../../index.js', import.meta.url))
+    );
+    assert.equal(installed.mcpServers.agents.env, undefined);
+    assert.equal(
+      installed.mcpServers.agents.timeoutSeconds,
+      installed.mcpServers.agent_bridge.timeoutSeconds
+    );
+    const backups = () => readdirSync(dir).filter(name => name.includes('.backup-'));
+    assert.equal(backups().length, 1);
+    assert.equal(readFileSync(join(dir, backups()[0]), 'utf8'), original);
+
+    const before = readFileSync(config, 'utf8');
+    result = run('--with-orchestrator');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(config, 'utf8'), before);
+    assert.equal(backups().length, 1);
+
+    result = run('--uninstall');
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), JSON.parse(original));
+    assert.equal(run('--uninstall').status, 0);
+    assert.equal(run('--uninstall', '--with-orchestrator').status, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+if (process.platform === 'win32') {
+  test('global bridge installer writes the stable nvm-windows Node path and leaves non-nvm paths unchanged', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-nvm-bridge-'));
+    const config = join(dir, 'mcp_config.json');
+    const nvmVersionDir = join(dir, 'nvm', 'v99.0.0');
+    const plainNodeDir = join(dir, 'plain-node');
+    const symlinkDir = join(dir, 'nvm-symlink');
+    const dotNodejsDir = join(dir, '.nodejs');
+    const junctions: string[] = [];
+    const runWith = (nodeDir: string, extra: Record<string, string | undefined>, ...args: string[]) =>
+      spawn.sync(bash, [installer, ...args], {
+        env: envWithPrependedPath(nodeDir, { AGY_MCP_CONFIG_PATH: config, ...extra }),
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15000,
+      });
+    try {
+      mkdirSync(join(dir, 'nvm'), { recursive: true });
+      mkdirSync(symlinkDir, { recursive: true });
+      mkdirSync(dotNodejsDir, { recursive: true });
+      symlinkSync(dirname(process.execPath), nvmVersionDir, 'junction');
+      junctions.push(nvmVersionDir);
+      symlinkSync(dirname(process.execPath), plainNodeDir, 'junction');
+      junctions.push(plainNodeDir);
+      writeFileSync(join(symlinkDir, 'node.exe'), '');
+      writeFileSync(join(dotNodejsDir, 'node.exe'), '');
+
+      // 1. NVM_SYMLINK/node.exe takes priority over sibling .nodejs/node.exe.
+      let result = runWith(nvmVersionDir, { NVM_SYMLINK: symlinkDir }, '--with-orchestrator');
+      assert.equal(result.status, 0, result.stderr);
+      let installed = JSON.parse(readFileSync(config, 'utf8'));
+      assert.equal(installed.mcpServers.agent_bridge.command, join(symlinkDir, 'node.exe'));
+      assert.equal(installed.mcpServers.agents.command, join(symlinkDir, 'node.exe'));
+
+      // 2. Without NVM_SYMLINK, falls back to sibling .nodejs/node.exe.
+      result = runWith(nvmVersionDir, { NVM_SYMLINK: undefined }, '--with-orchestrator');
+      assert.equal(result.status, 0, result.stderr);
+      installed = JSON.parse(readFileSync(config, 'utf8'));
+      assert.equal(installed.mcpServers.agent_bridge.command, join(dotNodejsDir, 'node.exe'));
+      assert.equal(installed.mcpServers.agents.command, join(dotNodejsDir, 'node.exe'));
+
+      // 3. Without either link, keeps the versioned execPath.
+      unlinkSync(join(dotNodejsDir, 'node.exe'));
+      result = runWith(nvmVersionDir, { NVM_SYMLINK: undefined });
+      assert.equal(result.status, 0, result.stderr);
+      installed = JSON.parse(readFileSync(config, 'utf8'));
+      assert.equal(installed.mcpServers.agent_bridge.command, join(nvmVersionDir, 'node.exe'));
+
+      // 4. Outside nvm/vX.Y.Z, keeps execPath unchanged even if NVM_SYMLINK is set.
+      result = runWith(plainNodeDir, { NVM_SYMLINK: symlinkDir });
+      assert.equal(result.status, 0, result.stderr);
+      installed = JSON.parse(readFileSync(config, 'utf8'));
+      assert.equal(installed.mcpServers.agent_bridge.command, join(plainNodeDir, 'node.exe'));
+    } finally {
+      for (const junction of junctions) {
+        try {
+          rmdirSync(junction);
+        } catch {
+          /* ignore */
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
