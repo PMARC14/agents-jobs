@@ -26,7 +26,7 @@
 
 | Component | Verified version | Model or worker |
 | --- | --- | --- |
-| `agy` | `1.5.14` | Gemini 4 Neon and Gemini 4 Hydrogen |
+| `agy` | `1.5.15` | Gemini 4 Neon and Gemini 4 Hydrogen |
 | Claude Code | `2.1.330` | Claude subagents |
 | Codex CLI | `0.171.0` | GPT-6.2 Astra and GPT-6.2 Sol |
 | Node.js | `26.13.1` | |
@@ -224,7 +224,7 @@ Call `ask_orchestrator` for decisions and `report_progress` for milestone notes.
 
 Codex configures the bridge per job. For agy, run `bash scripts/install-agy-bridge.sh` after building. The script registers `agent_bridge` in `~/.gemini/config/mcp_config.json`. It backs up changed config and preserves unrelated servers. Pass `--with-orchestrator` to also register the `agents` server there, so interactive agy sessions can orchestrate jobs. Pass `--uninstall` to remove both entries. Set `AGY_MCP_CONFIG_PATH` to redirect only the installer for tests. Both agy installers write the stable nvm-windows Node path (`$NVM_SYMLINK/node.exe`) instead of a versioned folder, so registrations survive `nvm use`.
 
-Workers load the same global agy config. The `agents` server therefore starts as a zero-tool stub when `AGENT_JOB_ID` is set: it opens no store, locks, timers or wake holds. Set `AGENTS_JOBS_ALLOW_NESTED=1` to allow nested orchestration deliberately. For agy `on-request` jobs, the approval hook also sends every call to the `agents` server for approval, in every mode.
+Workers and headless probes load the same global agy config. The `agents` server therefore starts as a zero-tool stub when `AGENT_JOB_ID` is set, or when `AGENTS_JOBS_PROBE=1` is set (the agy usage probe sets it, as should any script that runs `agy -p` outside a job): it opens no store, locks, timers or wake holds. Set `AGENTS_JOBS_ALLOW_NESTED=1` to allow nested orchestration deliberately. For agy `on-request` jobs, the approval hook also sends every call to the `agents` server for approval, in every mode.
 
 ## Agy approval hook
 
