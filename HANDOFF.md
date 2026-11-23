@@ -2,6 +2,17 @@
 
 The installed build reports connector login and CLI state through `health`. See the [server reference](docs/agents-jobs.md) for current behavior.
 
+## In flight (2026-11-22)
+
+Collect each job with `agent_collect { jobId, remove: "worktree+branch" }`, apply the patch on a `wip/` branch, run `npm test` sequentially, then merge by PR. Briefs live in `~/.claude/briefs/`.
+
+| Job | Model | Work | Brief |
+| --- | --- | --- | --- |
+| `c91ade54-a124-438e-876f-9ee425aa991e` | agy Neon high | Fixes for the 15 Neon review findings, the hourly launch cap, and agy steering failing with "Job input has closed" | `agents-jobs/fix-neon-review.md` |
+| `fcce774a-ca80-4884-8aae-b1e1381ff312` | agy Argon high | Read-only review of the private Claude setup and an agy parity plan, including Claude connector notes | `agy-parity/review-argon.md` |
+
+After both land: update docs for the new behaviour, rebuild with no jobs running, rerun the agy installers if hooks changed, run `health` and `node scripts/smoke.mjs --full --require codex,agy`, then restart Claude.
+
 ## Remaining gates
 
 1. After the next Claude restart, call `health` and check each connector's `state` and the top-level `summary`. The maintainer checks superseded history and pending-input suppression in the UI.
