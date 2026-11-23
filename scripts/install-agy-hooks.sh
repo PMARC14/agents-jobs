@@ -20,19 +20,41 @@ if [[ "$mode" == "install" && ! -f "$entry" ]]; then
 fi
 config="${AGY_HOOKS_CONFIG_PATH:-}"
 shim="${AGY_HOOKS_SHIM_PATH:-}"
+nvm_symlink="${NVM_SYMLINK:-}"
 if command -v cygpath >/dev/null 2>&1; then
   entry="$(cygpath -w "$entry")"
   if [[ -n "$config" ]]; then config="$(cygpath -w "$config")"; fi
   if [[ -n "$shim" ]]; then shim="$(cygpath -w "$shim")"; fi
+  if [[ -n "$nvm_symlink" ]]; then nvm_symlink="$(cygpath -w "$nvm_symlink")"; fi
 fi
 
-node --input-type=commonjs - "$mode" "$entry" "$config" "$shim" <<'NODE'
+node --input-type=commonjs - "$mode" "$entry" "$config" "$shim" "$nvm_symlink" <<'NODE'
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
+function resolveNodePath(execPath, nvmSymlink) {
+  const exe = path.basename(execPath);
+  const versionDir = path.dirname(execPath);
+  const nvmDir = path.dirname(versionDir);
+  if (
+    /^node\.exe$/i.test(exe) &&
+    /^v\d+\.\d+\.\d+/i.test(path.basename(versionDir)) &&
+    /^nvm$/i.test(path.basename(nvmDir))
+  ) {
+    const candidates = [];
+    if (nvmSymlink) candidates.push(path.join(nvmSymlink, 'node.exe'));
+    candidates.push(path.join(path.dirname(nvmDir), '.nodejs', 'node.exe'));
+    for (const candidate of candidates) {
+      try {
+        if (fs.statSync(candidate).isFile()) return path.resolve(candidate);
+      } catch {}
+    }
+  }
+  return execPath;
+}
 function main() {
-const [, , mode, entryArg, override, shimArg] = process.argv;
+const [, , mode, entryArg, override, shimArg, nvmSymlink] = process.argv;
 const entry = path.resolve(entryArg);
 const configPath = path.resolve(override || path.join(os.homedir(), '.gemini', 'config', 'hooks.json'));
 const shimPath = path.resolve(shimArg || path.join(os.homedir(), '.agents-jobs', 'hooks', 'agy-pretool.mjs'));
@@ -82,16 +104,17 @@ try {
   // agy runs Windows hooks through cmd /c and mangles quoted paths, so register a launcher by a
   // path relative to hooks.json (its working directory): no quotes, and no spaces from the home.
   const windows = process.platform === 'win32';
+  const nodePath = resolveNodePath(process.execPath, nvmSymlink);
   const launcherPath = shimPath.replace(/\.mjs$/, '.cmd');
   const launcherSource = [
     '@echo off',
-    `set "AGENTS_JOBS_NODE=${process.execPath}"`,
+    `set "AGENTS_JOBS_NODE=${nodePath}"`,
     'if not exist "%AGENTS_JOBS_NODE%" set "AGENTS_JOBS_NODE=node"',
     '"%AGENTS_JOBS_NODE%" "%~dpn0.mjs"',
     'if %errorlevel%==9009 exit /b 0',
     '',
   ].join('\r\n');
-  const command = windows ? path.relative(path.dirname(configPath), launcherPath) : `${quote(process.execPath)} ${quote(shimPath)}`;
+  const command = windows ? path.relative(path.dirname(configPath), launcherPath) : `${quote(nodePath)} ${quote(shimPath)}`;
   const hook = { enabled: true, PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }] };
   const name = 'agents-jobs-approvals';
   const legacyName = 'agent-jobs-approvals'; // Cleanup: remove entry registered under the pre-rename agent-jobs name.

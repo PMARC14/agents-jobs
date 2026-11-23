@@ -3,39 +3,71 @@
 set -euo pipefail
 
 mode="install"
+with_orchestrator="0"
 case "${1:-}" in
   "") ;;
+  --with-orchestrator) with_orchestrator="1" ;;
   --uninstall) mode="uninstall" ;;
-  *) echo "Usage: $0 [--uninstall]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [--with-orchestrator|--uninstall]" >&2; exit 2 ;;
 esac
 if [[ $# -gt 1 ]]; then
-  echo "Usage: $0 [--uninstall]" >&2
+  echo "Usage: $0 [--with-orchestrator|--uninstall]" >&2
   exit 2
 fi
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 bridge="$repo_root/dist/bridge/agent-bridge.js"
-if [[ "$mode" == "install" && ! -f "$bridge" ]]; then
+orchestrator="$repo_root/dist/index.js"
+if [[ "$mode" == "install" && ( ! -f "$bridge" || ( "$with_orchestrator" == "1" && ! -f "$orchestrator" ) ) ]]; then
   echo "run npm run build first" >&2
   exit 1
 fi
 config="${AGY_MCP_CONFIG_PATH:-}"
+nvm_symlink="${NVM_SYMLINK:-}"
 if command -v cygpath >/dev/null 2>&1; then
   bridge="$(cygpath -w "$bridge")"
+  orchestrator="$(cygpath -w "$orchestrator")"
   if [[ -n "$config" ]]; then config="$(cygpath -w "$config")"; fi
+  if [[ -n "$nvm_symlink" ]]; then nvm_symlink="$(cygpath -w "$nvm_symlink")"; fi
 fi
 
-node --input-type=commonjs - "$mode" "$bridge" "$config" <<'NODE'
+node --input-type=commonjs - "$mode" "$with_orchestrator" "$bridge" "$orchestrator" "$config" "$nvm_symlink" <<'NODE'
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
+function resolveNodePath(execPath, nvmSymlink) {
+  const exe = path.basename(execPath);
+  const versionDir = path.dirname(execPath);
+  const nvmDir = path.dirname(versionDir);
+  if (
+    /^node\.exe$/i.test(exe) &&
+    /^v\d+\.\d+\.\d+/i.test(path.basename(versionDir)) &&
+    /^nvm$/i.test(path.basename(nvmDir))
+  ) {
+    const candidates = [];
+    if (nvmSymlink) candidates.push(path.join(nvmSymlink, "node.exe"));
+    candidates.push(path.join(path.dirname(nvmDir), ".nodejs", "node.exe"));
+    for (const candidate of candidates) {
+      try {
+        if (fs.statSync(candidate).isFile()) return path.resolve(candidate);
+      } catch {}
+    }
+  }
+  return execPath;
+}
 function main() {
-const [, , mode, bridgeArg, override] = process.argv;
+const [, , mode, withOrchestratorArg, bridgeArg, orchestratorArg, override, nvmSymlink] = process.argv;
+const withOrchestrator = withOrchestratorArg === "1";
 const bridge = path.resolve(bridgeArg);
+const orchestrator = path.resolve(orchestratorArg);
 const configPath = path.resolve(override || path.join(os.homedir(), ".gemini", "config", "mcp_config.json"));
 if (mode === "install") {
-  if (!fs.existsSync(bridge) || !fs.statSync(bridge).isFile()) {
+  if (
+    !fs.existsSync(bridge) ||
+    !fs.statSync(bridge).isFile() ||
+    (withOrchestrator && (!fs.existsSync(orchestrator) || !fs.statSync(orchestrator).isFile()))
+  ) {
     console.error("run npm run build first");
     process.exit(1);
   }
@@ -53,7 +85,9 @@ try {
   const config = original ? JSON.parse(original.toString("utf8").replace(/^\uFEFF/, "").trim() || "{}") : {};
   const object = value => value && typeof value === "object" && !Array.isArray(value);
   if (!object(config) || (config.mcpServers !== undefined && !object(config.mcpServers))) throw new Error("Invalid MCP config object; no changes made");
-  const entry = { command: process.execPath, args: [bridge], timeoutSeconds: 86500 };
+  const nodePath = resolveNodePath(process.execPath, nvmSymlink);
+  const entry = { command: nodePath, args: [bridge], timeoutSeconds: 86500 };
+  const orchestratorEntry = { command: nodePath, args: [orchestrator], timeoutSeconds: 86500 };
   const isLegacyPath = value => typeof value === "string" && /(?:^|\/)(?:Git\/agent-jobs|\.agent-jobs)(?:\/|$)/i.test(value.replace(/\\/g, "/")); // Cleanup: remove pre-rename entries pointing into Git/agent-jobs or .agent-jobs.
   const isLegacyBridgeEntry = server => object(server) && (isLegacyPath(server.command) || (Array.isArray(server.args) && server.args.some(isLegacyPath)));
   let removedLegacy = false;
@@ -65,20 +99,44 @@ try {
       }
     }
   }
+  let targetLabel = withOrchestrator ? "agent_bridge and agents" : "agent_bridge";
+  // Only an `agents` entry that runs this checkout's dist/index.js belongs to this installer.
+  const sameFile = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  const existingAgents = config.mcpServers?.agents;
+  const ownsAgents = !existingAgents || (Array.isArray(existingAgents.args) && typeof existingAgents.args[0] === "string" &&
+    sameFile(path.resolve(existingAgents.args[0]), orchestrator));
   if (mode === "uninstall") {
-    const hadCurrent = Boolean(config.mcpServers && Object.hasOwn(config.mcpServers, "agent_bridge"));
-    if (hadCurrent) delete config.mcpServers.agent_bridge;
-    if (!hadCurrent && !removedLegacy) {
-      console.log("agent_bridge is already absent");
+    const removed = [];
+    if (config.mcpServers && Object.hasOwn(config.mcpServers, "agent_bridge")) {
+      delete config.mcpServers.agent_bridge;
+      removed.push("agent_bridge");
+    }
+    if (config.mcpServers && Object.hasOwn(config.mcpServers, "agents")) {
+      if (ownsAgents) {
+        delete config.mcpServers.agents;
+        removed.push("agents");
+      } else console.log("Kept an agents entry that does not run this checkout's dist/index.js");
+    }
+    if (!removed.length && !removedLegacy) {
+      console.log("agent_bridge and agents are already absent");
       return;
     }
+    targetLabel = removed.length ? removed.join(" and ") : "legacy entries";
   } else {
     config.mcpServers ??= {};
-    if (!removedLegacy && JSON.stringify(config.mcpServers.agent_bridge) === JSON.stringify(entry)) {
-      console.log("agent_bridge is already installed");
+    if (withOrchestrator && !ownsAgents) {
+      console.error("An agents MCP entry that does not run this checkout already exists; remove it first, then rerun");
+      process.exit(1);
+    }
+    const bridgeUnchanged = JSON.stringify(config.mcpServers.agent_bridge) === JSON.stringify(entry);
+    const orchestratorUnchanged =
+      !withOrchestrator || JSON.stringify(config.mcpServers.agents) === JSON.stringify(orchestratorEntry);
+    if (!removedLegacy && bridgeUnchanged && orchestratorUnchanged) {
+      console.log(`${targetLabel} ${withOrchestrator ? "are" : "is"} already installed`);
       return;
     }
     config.mcpServers.agent_bridge = entry;
+    if (withOrchestrator) config.mcpServers.agents = orchestratorEntry;
   }
   if (original) {
     const backup = `${configPath}.backup-${Date.now()}-${crypto.randomUUID()}`;
@@ -89,7 +147,7 @@ try {
   fs.writeFileSync(temp, JSON.stringify(config, null, 2) + "\n", { flag: "wx", mode: 0o600 });
   fs.renameSync(temp, configPath);
   temp = undefined;
-  console.log(`${mode === "install" ? "Installed" : "Removed"} agent_bridge in ${configPath}`);
+  console.log(`${mode === "install" ? "Installed" : "Removed"} ${targetLabel} in ${configPath}`);
 } finally {
   if (temp) { try { fs.unlinkSync(temp); } catch {} }
   fs.closeSync(lock);

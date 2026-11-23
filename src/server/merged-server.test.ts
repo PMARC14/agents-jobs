@@ -6,8 +6,10 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { fileURLToPath } from 'node:url';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import spawn from 'cross-spawn';
 import { fixture, meta, until } from '../jobs/test-helpers.js';
 import { JobStore } from '../jobs/store.js';
 import type { JobManager } from '../jobs/manager.js';
@@ -46,15 +48,18 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
         },
       })
     );
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      AGENTS_JOBS_HOME: f.home,
+      CODEX_CLI_PATH: join(f.home, 'missing-codex'),
+      PATH: f.home,
+    };
+    delete env.AGENT_JOB_ID;
+    delete env.AGENTS_JOBS_ALLOW_NESTED;
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [fileURLToPath(new URL('../index.js', import.meta.url))],
-      env: {
-        ...(process.env as Record<string, string>),
-        AGENTS_JOBS_HOME: f.home,
-        CODEX_CLI_PATH: join(f.home, 'missing-codex'),
-        PATH: f.home,
-      },
+      env,
       stderr: 'pipe',
     });
     const client = new Client({ name: 'merged-test', version: '1' });
@@ -216,6 +221,114 @@ test('selftest runs both connector prefixes without a CLI', async () => {
       assert.equal(result.pass, true, JSON.stringify(result.steps));
     }
   } finally {
+    f.cleanup();
+  }
+});
+
+test('dist/index.js advertises zero tools, creates no store files, and exits quietly on EOF when AGENT_JOB_ID is set', async () => {
+  const tempHome = mkdtempSync(join(tmpdir(), 'agents-stub-home-'));
+  const env: NodeJS.ProcessEnv = { ...process.env, AGENT_JOB_ID: 'worker-job-1', AGENTS_JOBS_HOME: tempHome };
+  delete env.AGENTS_JOBS_ALLOW_NESTED;
+  const child = spawn(
+    process.execPath,
+    [fileURLToPath(new URL('../index.js', import.meta.url))],
+    {
+      env,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }
+  );
+  const hardTimeout = setTimeout(() => {
+    if (child.exitCode === null) child.kill();
+  }, 10000);
+  hardTimeout.unref();
+  let out = '';
+  let err = '';
+  child.stdout!.on('data', chunk => (out += chunk));
+  child.stderr!.on('data', chunk => (err += chunk));
+  const lines = () => out.split(/\r?\n/).filter(Boolean);
+  try {
+    child.stdin!.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+      }) + '\n'
+    );
+    await until(() => lines().length >= 1, 'initialize reply', 5000);
+    assert.equal(JSON.parse(lines()[0]).result.serverInfo.name, 'agents');
+
+    child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+    await until(() => lines().length >= 2, 'empty tools reply', 5000);
+    assert.deepEqual(JSON.parse(lines()[1]).result.tools, []);
+
+    child.stdin!.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'agy_agent', arguments: { cwd: tempHome, prompt: 'nested' } },
+      }) + '\n'
+    );
+    await until(() => lines().length >= 3, 'call rejection reply', 5000);
+    assert.ok(JSON.parse(lines()[2]).error);
+    assert.match(JSON.parse(lines()[2]).error.message, /disabled inside a worker job/i);
+
+    child.stdin!.end();
+    await until(() => child.exitCode !== null, 'stub server exit', 5000);
+    assert.equal(child.exitCode, 0);
+    assert.match(err, /^agents: AGENT_JOB_ID is set, so this server exposes no tools/);
+    assert.equal(err.trim().split(/\r?\n/).length, 1);
+    assert.deepEqual(readdirSync(tempHome), []);
+  } finally {
+    clearTimeout(hardTimeout);
+    if (child.exitCode === null) child.kill();
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('dist/index.js exposes orchestrator tools when AGENT_JOB_ID is set with AGENTS_JOBS_ALLOW_NESTED=1', async () => {
+  const f = fixture();
+  writeFileSync(
+    join(f.home, 'config.json'),
+    JSON.stringify({
+      wakeHold: false,
+      connectors: { codex: { enabled: false }, agy: { enabled: false } },
+    })
+  );
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL('../index.js', import.meta.url))],
+    env: {
+      ...(process.env as Record<string, string>),
+      AGENT_JOB_ID: 'nested-job-1',
+      AGENTS_JOBS_ALLOW_NESTED: '1',
+      AGENTS_JOBS_HOME: f.home,
+      CODEX_CLI_PATH: join(f.home, 'missing-codex'),
+      PATH: f.home,
+    },
+    stderr: 'pipe',
+  });
+  const client = new Client({ name: 'nested-test', version: '1' });
+  try {
+    await Promise.race([
+      (async () => {
+        await client.connect(transport);
+        const { tools } = await client.listTools();
+        const names = tools.map(tool => tool.name);
+        assert.ok(names.includes('agy_agent'));
+        assert.ok(names.includes('codex_agent'));
+        assert.ok(names.includes('health'));
+      })(),
+      new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('nested server timed out')), 10000);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    await client.close();
+    await transport.close();
     f.cleanup();
   }
 });

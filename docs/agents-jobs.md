@@ -222,7 +222,9 @@ Results of jobs with a session ID include `resume: { command, sessionId, cwd }`:
 
 Call `ask_orchestrator` for decisions and `report_progress` for milestone notes. The bridge identifies the job through `AGENT_JOB_ID` and `AGENTS_JOBS_HOME`. If either variable is missing, it advertises no tools and exits quietly on stdin EOF.
 
-Codex configures the bridge per job. For agy, run `bash scripts/install-agy-bridge.sh` after building. The script registers `agent_bridge` in `~/.gemini/config/mcp_config.json`. It backs up changed config and preserves unrelated servers. Pass `--uninstall` to remove the bridge. Set `AGY_MCP_CONFIG_PATH` to redirect only the installer for tests.
+Codex configures the bridge per job. For agy, run `bash scripts/install-agy-bridge.sh` after building. The script registers `agent_bridge` in `~/.gemini/config/mcp_config.json`. It backs up changed config and preserves unrelated servers. Pass `--with-orchestrator` to also register the `agents` server there, so interactive agy sessions can orchestrate jobs. Pass `--uninstall` to remove both entries. Set `AGY_MCP_CONFIG_PATH` to redirect only the installer for tests. Both agy installers write the stable nvm-windows Node path (`$NVM_SYMLINK/node.exe`) instead of a versioned folder, so registrations survive `nvm use`.
+
+Workers load the same global agy config. The `agents` server therefore starts as a zero-tool stub when `AGENT_JOB_ID` is set: it opens no store, locks, timers or wake holds. Set `AGENTS_JOBS_ALLOW_NESTED=1` to allow nested orchestration deliberately. For agy `on-request` jobs, the approval hook also sends every call to the `agents` server for approval, in every mode.
 
 ## Agy approval hook
 

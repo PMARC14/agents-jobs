@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, symlinkSync, unlinkSync } from 'node:fs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+  mkdirSync,
+  rmdirSync,
+  symlinkSync,
+  unlinkSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -723,3 +732,112 @@ test('sampleApproval treats an unreadable approval mailbox as no change', () => 
     f.cleanup();
   }
 });
+
+test('policy marks agents MCP calls for approval in every mode, including full', () => {
+  const f = fixture();
+  try {
+    const job = { ...meta(f.home, { connector: 'agy', approvals: 'on-request' }), prompt: 'fake' };
+    const calls = [
+      { name: 'call_mcp_tool', args: { ServerName: 'agents', ToolName: 'agy_agent', Arguments: {} } },
+      { name: 'call_mcp_tool', args: { serverName: 'agents', toolName: 'codex_agent', arguments: {} } },
+      { name: 'mcp_agents_agy_agent', args: { cwd: f.home, prompt: 'nested' } },
+      { name: 'mcp__agents__codex_agent', args: { cwd: f.home, prompt: 'nested' } },
+      { name: 'list_resources', args: { ServerName: 'agents' } },
+      { name: 'read_resource', args: { ServerName: 'agents', Uri: 'agents://status' } },
+    ];
+    for (const mode of ['read', 'write', 'trusted', 'full'] as const) {
+      for (const toolCall of calls) {
+        const result = classifyAgyCall({ ...job, mode }, { toolCall });
+        assert.equal(result.allowed, false, `${mode} ${toolCall.name}`);
+        assert.equal(result.kind, 'permissions');
+      }
+      // Worker bridge remains allowed in every mode.
+      assert.equal(
+        classifyAgyCall(
+          { ...job, mode },
+          { toolCall: { name: 'call_mcp_tool', args: { ServerName: 'agent_bridge', ToolName: 'ask_orchestrator' } } }
+        ).allowed,
+        true
+      );
+      // Unrelated MCP servers follow normal mode rules (only auto-allowed in full).
+      assert.equal(
+        classifyAgyCall(
+          { ...job, mode },
+          { toolCall: { name: 'call_mcp_tool', args: { ServerName: 'other_mcp', ToolName: 'ping' } } }
+        ).allowed,
+        mode === 'full'
+      );
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+if (process.platform === 'win32') {
+  test('hook installer writes the stable nvm-windows Node path into the Windows launcher', () => {
+    const f = fixture();
+    const config = join(f.home, 'hooks.json');
+    const shim = join(f.home, 'shim', 'agy-pretool.mjs');
+    const launcher = join(f.home, 'shim', 'agy-pretool.cmd');
+    const nvmVersionDir = join(f.home, 'nvm', 'v99.0.0');
+    const plainNodeDir = join(f.home, 'plain-node');
+    const symlinkDir = join(f.home, 'nvm-symlink');
+    const dotNodejsDir = join(f.home, '.nodejs');
+    const junctions: string[] = [];
+    const runWith = (nodeDir: string, extra: Record<string, string | undefined>) => {
+      const env: NodeJS.ProcessEnv = {};
+      let currentPath = '';
+      for (const [key, value] of Object.entries(process.env)) {
+        if (value === undefined) continue;
+        if (key.toLowerCase() === 'path') currentPath = value;
+        else if (key.toLowerCase() !== 'nvm_symlink') env[key] = value;
+      }
+      env.PATH = currentPath ? `${nodeDir};${currentPath}` : nodeDir;
+      env.AGY_HOOKS_CONFIG_PATH = config;
+      env.AGY_HOOKS_SHIM_PATH = shim;
+      env.AGENTS_JOBS_AGY_HOOK_TIMEOUT_SEC = '86400';
+      for (const [key, value] of Object.entries(extra)) {
+        if (value === undefined) delete env[key];
+        else env[key] = value;
+      }
+      return spawn.sync(bash, [installer], {
+        env,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15000,
+      });
+    };
+    try {
+      mkdirSync(join(f.home, 'nvm'), { recursive: true });
+      mkdirSync(symlinkDir, { recursive: true });
+      mkdirSync(dotNodejsDir, { recursive: true });
+      symlinkSync(dirname(process.execPath), nvmVersionDir, 'junction');
+      junctions.push(nvmVersionDir);
+      symlinkSync(dirname(process.execPath), plainNodeDir, 'junction');
+      junctions.push(plainNodeDir);
+      writeFileSync(join(symlinkDir, 'node.exe'), '');
+      writeFileSync(join(dotNodejsDir, 'node.exe'), '');
+
+      let result = runWith(nvmVersionDir, { NVM_SYMLINK: symlinkDir });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(readFileSync(launcher, 'utf8'), new RegExp(`set "AGENTS_JOBS_NODE=${join(symlinkDir, 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+
+      result = runWith(nvmVersionDir, { NVM_SYMLINK: undefined });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(readFileSync(launcher, 'utf8'), new RegExp(`set "AGENTS_JOBS_NODE=${join(dotNodejsDir, 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+
+      result = runWith(plainNodeDir, { NVM_SYMLINK: symlinkDir });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(readFileSync(launcher, 'utf8'), new RegExp(`set "AGENTS_JOBS_NODE=${join(plainNodeDir, 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+    } finally {
+      for (const junction of junctions) {
+        try {
+          rmdirSync(junction);
+        } catch {
+          /* ignore */
+        }
+      }
+      f.cleanup();
+    }
+  });
+}
