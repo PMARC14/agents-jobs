@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   rmdirSync,
   statSync,
@@ -14,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import spawn from 'cross-spawn';
 import { AgyConnector } from './agy.js';
@@ -29,7 +30,29 @@ const bash =
     ? join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git/bin/bash.exe')
     : 'bash');
 
+function expectedFnmNodePath(execPath: string, fnmDir: string | undefined): string | null {
+  if (!fnmDir) return null;
+  const versionsDir = resolve(fnmDir, 'node-versions') + sep;
+  const underFnm =
+    /[\\/]fnm_multishells[\\/]/i.test(execPath) || resolve(execPath).toLowerCase().startsWith(versionsDir.toLowerCase());
+  if (!underFnm) return null;
+  for (const candidate of [join(fnmDir, 'aliases', 'default', 'node.exe'), join(fnmDir, 'aliases', 'default', 'bin', 'node')]) {
+    try {
+      if (statSync(candidate).isFile()) return resolve(candidate);
+    } catch {
+      /* try next */
+    }
+  }
+  try {
+    return realpathSync(execPath);
+  } catch {
+    return null;
+  }
+}
+
 function expectedNodePath(execPath = process.execPath, env = process.env): string {
+  const fnmPath = expectedFnmNodePath(execPath, env.FNM_DIR);
+  if (fnmPath) return fnmPath;
   const exe = basename(execPath);
   const versionDir = dirname(execPath);
   const nvmDir = dirname(versionDir);
@@ -358,6 +381,25 @@ if (process.platform === 'win32') {
       assert.equal(result.status, 0, result.stderr);
       installed = JSON.parse(readFileSync(config, 'utf8'));
       assert.equal(installed.mcpServers.agent_bridge.command, join(plainNodeDir, 'node.exe'));
+
+      // 5. Under fnm, prefers FNM_DIR/aliases/default/node.exe, else the real version path.
+      const fnmDir = join(dir, 'fnm');
+      const fnmVersionDir = join(fnmDir, 'node-versions', 'v99.0.0', 'installation');
+      mkdirSync(dirname(fnmVersionDir), { recursive: true });
+      mkdirSync(join(fnmDir, 'aliases', 'default'), { recursive: true });
+      symlinkSync(dirname(process.execPath), fnmVersionDir, 'junction');
+      junctions.push(fnmVersionDir);
+      writeFileSync(join(fnmDir, 'aliases', 'default', 'node.exe'), '');
+      result = runWith(fnmVersionDir, { NVM_SYMLINK: undefined, FNM_DIR: fnmDir }, '--with-orchestrator');
+      assert.equal(result.status, 0, result.stderr);
+      installed = JSON.parse(readFileSync(config, 'utf8'));
+      assert.equal(installed.mcpServers.agent_bridge.command, join(fnmDir, 'aliases', 'default', 'node.exe'));
+      assert.equal(installed.mcpServers.agents.command, join(fnmDir, 'aliases', 'default', 'node.exe'));
+      unlinkSync(join(fnmDir, 'aliases', 'default', 'node.exe'));
+      result = runWith(fnmVersionDir, { NVM_SYMLINK: undefined, FNM_DIR: fnmDir });
+      assert.equal(result.status, 0, result.stderr);
+      installed = JSON.parse(readFileSync(config, 'utf8'));
+      assert.equal(installed.mcpServers.agent_bridge.command, realpathSync(join(fnmVersionDir, 'node.exe')));
     } finally {
       for (const junction of junctions) {
         try {
