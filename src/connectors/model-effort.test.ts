@@ -9,9 +9,9 @@ test('agy resolves explicit effort against suffixed models; Codex retains the re
   const agy = new AgyConnector();
   const codex = new CodexConnector();
   for (const suffix of ['low', 'medium', 'high', 'xhigh', 'max']) {
-    const requested = { model: `gemini-4-argon-${suffix}`, effort: 'medium' };
+    const requested = { model: `gemini-4-carbon-${suffix}`, effort: 'medium' };
     assert.deepEqual(agy.normalizeOptions(requested), {
-      model: 'gemini-4-argon',
+      model: 'gemini-4-carbon',
       effort: 'medium',
     });
     assert.deepEqual(codex.normalizeOptions(requested), requested);
@@ -39,8 +39,8 @@ test('cross-connector retries normalize the target pair before returning and per
       }),
       'saved prompt'
     );
-    const retry = await manager.requeue('failed-source', 'gemini-4-argon-high', 'agy');
-    assert.equal(retry.model, 'gemini-4-argon');
+    const retry = await manager.requeue('failed-source', 'gemini-4-carbon-high', 'agy');
+    assert.equal(retry.model, 'gemini-4-carbon');
     assert.equal(retry.effort, 'medium');
     assert.equal(manager.store.get(retry.jobId).model, retry.model);
     assert.equal(manager.store.get(retry.jobId).owner, undefined);
@@ -90,7 +90,7 @@ for (const id of ['agy', 'codex'] as const) {
     };
     const manager = new JobManager(connector, f.config);
     const expected = {
-      model: id === 'agy' ? 'gemini-4-argon' : 'gemini-4-argon-high',
+      model: id === 'agy' ? 'gemini-4-carbon' : 'gemini-4-carbon-high',
       effort: 'medium',
     };
     const pair = (value: { model?: string; effort?: string }) => ({
@@ -101,7 +101,7 @@ for (const id of ['agy', 'codex'] as const) {
       const started = await manager.start({
         cwd: f.home,
         prompt: '{"final":"ok"}',
-        model: 'gemini-4-argon-high',
+        model: 'gemini-4-carbon-high',
         effort: 'medium',
         idempotencyKey: 'pair',
       });
@@ -114,19 +114,19 @@ for (const id of ['agy', 'codex'] as const) {
       await until(() => manager.store.get(started.jobId).state === 'completed');
       assert.deepEqual(pair(await manager.result(started.jobId)), expected);
       const sent = await manager.send(started.jobId, '{"final":"follow"}', {
-        model: 'gemini-4-argon-max',
+        model: 'gemini-4-carbon-max',
         effort: 'low',
       });
       const followed = manager.store.get(sent.jobId);
       assert.deepEqual(pair(followed), {
-        model: id === 'agy' ? 'gemini-4-argon' : 'gemini-4-argon-max',
+        model: id === 'agy' ? 'gemini-4-carbon' : 'gemini-4-carbon-max',
         effort: 'low',
       });
       await until(() => manager.store.get(sent.jobId).state === 'completed');
       manager.store.write({ ...manager.store.get(sent.jobId), state: 'failed' });
-      const retried = await manager.requeue(sent.jobId, 'gemini-4-argon-high');
+      const retried = await manager.requeue(sent.jobId, 'gemini-4-carbon-high');
       assert.deepEqual(pair(retried), {
-        model: id === 'agy' ? 'gemini-4-argon' : 'gemini-4-argon-high',
+        model: id === 'agy' ? 'gemini-4-carbon' : 'gemini-4-carbon-high',
         effort: 'low',
       });
     } finally {
@@ -141,16 +141,17 @@ test('offline model fallbacks list the current catalog (agy 1.5.14, Codex 0.171)
   const { MODELS: CODEX } = await import('./codex/constants.js');
   const agy = Object.values(AGY) as string[];
   const codex = Object.values(CODEX) as string[];
-  for (const id of ['gemini-4-neon-high', 'gemini-4-hydrogen-medium', 'gemini-4-argon-high']) assert.ok(agy.includes(id), id);
+  for (const id of ['gemini-4-neon-high', 'gemini-4-hydrogen-medium', 'gemini-4-carbon-high']) assert.ok(agy.includes(id), id);
   assert.ok(!agy.some(id => id.startsWith('gemini-3.8-flash')), 'Flash is superseded by Hydrogen');
   for (const id of ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna']) assert.ok(codex.includes(id), id);
 });
 
-test('Neon and the Neon orchestrator pause the Gemini group, not Argon or 3p', () => {
+test('Neon, Carbon and the Neon orchestrator pause the Gemini group, not 3p', () => {
   const agy = new AgyConnector();
   assert.equal(agy.quotaPauseScope('gemini-4-neon-high'), 'gem');
   assert.equal(agy.quotaPauseScope('gemini-pro-orchestrator-neon'), 'gem');
-  assert.equal(agy.quotaPauseScope('gemini-4-argon-high'), 'argon');
+  assert.equal(agy.quotaPauseScope('gemini-4-carbon-high'), 'gem');
+  assert.equal(agy.quotaPauseScope('claude-opus-5-5-high'), '3p');
 });
 
 test('the default stall window exceeds agy 1.5.10+ silent-thinking wait (10 min)', async () => {

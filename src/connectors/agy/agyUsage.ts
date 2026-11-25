@@ -36,13 +36,11 @@ export interface AgyQuota {
 }
 
 const shortName = (name: string): string =>
-  /argon/i.test(name)
-    ? 'argon'
-    : /gemini/i.test(name)
-      ? 'gem'
-      : /claude|gpt/i.test(name)
-        ? '3p'
-        : name.toLowerCase().replace(/\W+/g, '-');
+  /gemini/i.test(name)
+    ? 'gem'
+    : /claude|gpt/i.test(name)
+      ? '3p'
+      : name.toLowerCase().replace(/\W+/g, '-');
 
 /** Parse the JSON printed by `agy -p /usage --output-format json`. */
 export function parseAgyQuota(raw: string, now = Date.now()): AgyQuota {
