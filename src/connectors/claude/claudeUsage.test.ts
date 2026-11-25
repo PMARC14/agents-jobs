@@ -1,0 +1,149 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { observe } from '../../jobs/scheduling.js';
+import { CLAUDE_USAGE_ARGS, getClaudeUsage, recordRateLimit } from './claudeUsage.js';
+import type { RateLimitInfo } from './claudeParse.js';
+
+const fixture = (name: string) =>
+  readFileSync(new URL(`../../../src/connectors/claude/fixtures/${name}`, import.meta.url), 'utf8');
+const NOW = Date.parse('2026-11-24T20:00:00Z');
+const wrapper = (text: string) =>
+  JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 0, total_cost_usd: 0, result: text });
+const withHome = async (body: (home: string) => Promise<void>) => {
+  const home = mkdtempSync(join(tmpdir(), 'claude-usage-'));
+  try {
+    await body(home);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+};
+const cacheOf = (home: string) => JSON.parse(readFileSync(join(home, 'cache', 'claude-usage.json'), 'utf8'));
+const options = (home: string) => ({ home, onBattery: false });
+
+test('claude usage: the probe args start no model turn and run no hooks', () => {
+  assert.deepEqual(CLAUDE_USAGE_ARGS.slice(0, 5), ['-p', '/usage', '--no-session-persistence', '--output-format', 'json']);
+  const settings = CLAUDE_USAGE_ARGS[CLAUDE_USAGE_ARGS.indexOf('--settings') + 1];
+  assert.deepEqual(JSON.parse(settings), { disableAllHooks: true, hooks: {} });
+});
+
+test('claude usage: the JSON wrapper is unwrapped and cached in the scheduler shape', () =>
+  withHome(async home => {
+    let runs = 0;
+    const run = async () => {
+      runs++;
+      return wrapper(fixture('claude-usage.txt'));
+    };
+    const snapshot = await getClaudeUsage({ run, now: NOW, usageCache: options(home) });
+    assert.equal(snapshot?.ok, true);
+    assert.equal(snapshot?.parsed?.fiveHour?.usedPercent, 28);
+    assert.equal(snapshot?.parsed?.weekly?.usedPercent, 66);
+    const cached = cacheOf(home);
+    assert.equal(cached.takenAt, NOW);
+    assert.equal(cached.parsed.fiveHour.usedPercent, 28);
+    assert.equal(cached.parsed.fiveHour.resetsAt, Date.parse('2026-11-25T08:09:00Z') / 1000);
+    // The scheduler reads the same file.
+    assert.equal(observe(home, 'claude', '5h', NOW).usedPercent, 28);
+    assert.equal(observe(home, 'claude', 'weekly', NOW).usedPercent, 66);
+    // A second call inside the interval reuses the snapshot.
+    await getClaudeUsage({ run, now: NOW + 60_000, usageCache: options(home) });
+    assert.equal(runs, 1);
+  }));
+
+test('claude usage: plain text output also parses', () =>
+  withHome(async home => {
+    const snapshot = await getClaudeUsage({ run: async () => fixture('claude-usage.txt'), now: NOW, usageCache: options(home) });
+    assert.equal(snapshot?.parsed?.weekly?.usedPercent, 66);
+  }));
+
+test('claude usage: a missing weekly line still caches the session line', () =>
+  withHome(async home => {
+    const snapshot = await getClaudeUsage({
+      run: async () => wrapper(fixture('claude-usage-session-only.txt')),
+      now: NOW,
+      usageCache: options(home),
+    });
+    assert.equal(snapshot?.ok, true);
+    const cached = cacheOf(home);
+    assert.equal(cached.parsed.fiveHour.usedPercent, 28);
+    assert.equal(cached.parsed.weekly, undefined);
+    assert.equal(observe(home, 'claude', 'weekly', NOW).state, 'unavailable');
+  }));
+
+test('claude usage: unreadable output and a failing runner are failures, not throws', () =>
+  withHome(async home => {
+    const garbage = await getClaudeUsage({ run: async () => wrapper('Not signed in'), now: NOW, usageCache: options(home) });
+    assert.equal(garbage?.ok, false);
+    assert.equal(garbage?.parsed, null);
+  }).then(() =>
+    withHome(async home => {
+      const boom = await getClaudeUsage({
+        run: async () => {
+          throw new Error('spawn claude ENOENT');
+        },
+        now: NOW,
+        usageCache: options(home),
+      });
+      assert.equal(boom?.ok, false);
+      assert.match(String(boom?.raw), /ENOENT/);
+    })
+  ));
+
+test('claude usage: an explicit call re-probes a failed snapshot after the 60 s gap', () =>
+  withHome(async home => {
+    let runs = 0;
+    const run = async () => (++runs === 1 ? wrapper('Not signed in') : wrapper(fixture('claude-usage.txt')));
+    await getClaudeUsage({ run, now: NOW, usageCache: options(home) });
+    await getClaudeUsage({ run, now: NOW + 70_000, usageCache: options(home) });
+    assert.equal(runs, 1, 'a background call keeps the failure backoff');
+    const again = await getClaudeUsage({ run, now: NOW + 70_000, explicit: true, usageCache: options(home) });
+    assert.equal(runs, 2);
+    assert.equal(again?.ok, true);
+  }));
+
+const live = (fiveHour: number, weekly?: number): RateLimitInfo => ({
+  status: 'allowed',
+  unifiedWindows: {
+    five_hour: { utilization: fiveHour, resetsAt: 1795594200, status: 'allowed' },
+    ...(weekly === undefined ? {} : { seven_day: { utilization: weekly, resetsAt: 1795626000, status: 'allowed' } }),
+  },
+});
+
+test('claude usage: recordRateLimit creates the cache the scheduler and getUsage both read', () =>
+  withHome(async home => {
+    recordRateLimit(home, live(0.08, 0.63), NOW);
+    const cached = cacheOf(home);
+    assert.equal(cached.takenAt, NOW);
+    assert.equal(cached.ok, true);
+    assert.equal(cached.parsed.fiveHour.usedPercent, 8);
+    assert.equal(cached.parsed.fiveHour.resetsAt, 1795594200);
+    assert.equal(cached.parsed.weekly.usedPercent, 63);
+    let runs = 0;
+    const snapshot = await getClaudeUsage({ run: async () => (runs++, ''), now: NOW + 1000, usageCache: options(home) });
+    assert.equal(runs, 0, 'a fresh event snapshot is reused');
+    assert.equal(snapshot?.parsed?.weekly?.usedPercent, 63);
+  }));
+
+test('claude usage: recordRateLimit merges, keeping windows an event omits', () =>
+  withHome(async home => {
+    await getClaudeUsage({ run: async () => wrapper(fixture('claude-usage.txt')), now: NOW, usageCache: options(home) });
+    recordRateLimit(home, live(0.5), NOW + 5000);
+    const cached = cacheOf(home);
+    assert.equal(cached.takenAt, NOW + 5000);
+    assert.equal(cached.parsed.fiveHour.usedPercent, 50);
+    assert.equal(cached.parsed.weekly.usedPercent, 66);
+    assert.match(cached.raw, /Current session/);
+  }));
+
+test('claude usage: recordRateLimit ignores events without windows and survives a corrupt cache', () =>
+  withHome(async home => {
+    recordRateLimit(home, { status: 'allowed' }, NOW);
+    assert.throws(() => cacheOf(home));
+    await getClaudeUsage({ run: async () => wrapper(fixture('claude-usage.txt')), now: NOW, usageCache: options(home) });
+    const path = join(home, 'cache', 'claude-usage.json');
+    writeFileSync(path, '{ not json');
+    recordRateLimit(home, live(0.2), NOW);
+    assert.equal(cacheOf(home).parsed.fiveHour.usedPercent, 20);
+  }));
