@@ -146,6 +146,47 @@ test('claude parse: a limit notice delivered as a non-error result is still a li
   assert.ok(Number.isFinite(clock?.usageLimit?.resetAt));
 });
 
+test('claude parse: "hit your session/weekly limit" error results are limits', () => {
+  for (const text of ["You've hit your session limit · resets 3pm (America/New_York)", 'You have hit your weekly limit']) {
+    const event = parseClaudeLine(line({ type: 'result', is_error: true, result: text }), 'stdout');
+    assert.ok(event?.usageLimit, text);
+    assert.equal(event?.final, undefined);
+  }
+});
+
+test('claude parse: short "limit reached" notices in a non-error result are limits', () => {
+  for (const text of ['5-hour limit reached ∙ resets 3pm', 'Weekly limit reached ∙ resets Nov 25, 10am', 'Session limit reached. Try again later.']) {
+    const event = parseClaudeLine(line({ type: 'result', is_error: false, result: text }), 'stdout');
+    assert.ok(event?.usageLimit, text);
+    assert.equal(event?.final, undefined, text);
+  }
+  const dated = parseClaudeLine(line({ type: 'result', is_error: false, result: 'Weekly limit reached ∙ resets Nov 25, 10am (America/New_York)' }), 'stdout');
+  assert.ok(Number.isFinite(dated?.usageLimit?.resetAt));
+});
+
+test('claude parse: normal answers that mention "limit reached" stay a final', () => {
+  for (const text of [
+    'I added the check. When the limit reached 5 items the loop stops.\nThen it resets the counter.',
+    'The limit reached the cap. I raised it.',
+    'Done. The retry logic handles the case where the rate limit reached zero.',
+  ]) {
+    const event = parseClaudeLine(line({ type: 'result', is_error: false, result: text }), 'stdout');
+    assert.deepEqual(event, { final: text });
+  }
+});
+
+test('claude parse: a limit never names a model, so the pause stays plan-wide', () => {
+  const error = parseClaudeLine(
+    line({ type: 'result', is_error: true, result: 'Usage limit reached for model claude-opus-5-5, resets 3pm (America/New_York)' }),
+    'stdout'
+  );
+  assert.ok(error?.usageLimit);
+  assert.equal('model' in (error?.usageLimit ?? {}), false);
+  const notice = parseClaudeLine(line({ type: 'result', is_error: false, result: 'Claude AI usage limit reached for model claude-opus-5-5|1795594200' }), 'stdout');
+  assert.equal(notice?.usageLimit?.resetAt, 1795594200000);
+  assert.equal('model' in (notice?.usageLimit ?? {}), false);
+});
+
 test('claude parse: a successful answer that talks about rate limits is not a limit', () => {
   const event = parseClaudeLine(
     line({ type: 'result', subtype: 'success', is_error: false, result: 'Add a rate limit to the API.' }),

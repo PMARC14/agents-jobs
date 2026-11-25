@@ -23,7 +23,7 @@ export interface ClaudeUsageWindows {
   weekly?: UsageWindow;
 }
 
-const USAGE_LIMIT_TEXT = /usage limit|rate limit|hit your limit/i;
+const USAGE_LIMIT_TEXT = /usage limit|rate limit|hit your (?:\w+ )?limit/i;
 
 const record = (value: unknown): Record<string, any> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, any>) : undefined;
@@ -78,17 +78,20 @@ function pipedReset(message: string): number | undefined {
 }
 
 /** A short, anchored limit notice, as opposed to prose that merely mentions limits. */
-const LIMIT_NOTICE = /^(?:claude(?: ai)?\s+usage limit reached\b[^\n]{0,200}|you(?:'ve| have) hit your (?:\w+ )?limit\b[^\n]{0,200})$/i;
+const LIMIT_NOTICE =
+  /^(?:claude(?: ai)?\s+usage limit reached\b[^\n]{0,200}|you(?:'ve| have) hit your (?:\w+ )?limit\b[^\n]{0,200}|(?:[\w-]+ ){0,2}limit reached\b(?:\s*[∙·•|]|\.?\s*(?:resets?|try again)\b|\s*\.?$)[^\n]{0,200})$/i;
+// The last alternative covers "5-hour limit reached ∙ resets 3pm": a short label, then a separator, a reset hint or the end.
 
 /** Reset from `usageLimit` text, else the `|<epoch>` suffix, else `resets <clock> (<zone>)` as the CLI prints it. */
-function limitOf(message: string): { resetAt?: number; model?: string } {
-  const limit = usageLimit(message);
-  if (limit.resetAt !== undefined) return limit;
+// The quota is plan-wide, so the limit never names a model (a model would narrow the pause to that one).
+function limitOf(message: string): { resetAt?: number } {
+  const { resetAt } = usageLimit(message);
+  if (resetAt !== undefined) return { resetAt };
   const piped = pipedReset(message);
-  if (piped !== undefined) return { ...limit, resetAt: piped };
+  if (piped !== undefined) return { resetAt: piped };
   const when = /\bresets?\s+(?:at\s+)?(.+?)\s*\.?$/im.exec(message)?.[1];
   const seconds = when ? resetSeconds(when, new Date()) : undefined;
-  return seconds === undefined ? limit : { ...limit, resetAt: seconds * 1000 };
+  return seconds === undefined ? {} : { resetAt: seconds * 1000 };
 }
 
 /**
