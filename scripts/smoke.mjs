@@ -67,7 +67,10 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node scripts/smoke.mjs [--only codex|agy|claude] [--require codex,agy,claude] [--timeout <s>] [--full] [--keep]'
+        'Usage: node scripts/smoke.mjs [--only codex|agy|claude] [--require codex,agy,claude] [--timeout <s>] [--full] [--keep]\n' +
+          '  --only X      run only the listed connectors (default: all, or the --require list when --only is absent)\n' +
+          '  --require X   fail if a listed connector is unavailable; alone it also limits the run to those connectors\n' +
+          '  --keep        keep the temp AGENTS_JOBS_HOME after a passing run'
       );
       process.exit(0);
     }

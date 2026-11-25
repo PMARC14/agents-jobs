@@ -17,6 +17,7 @@ export const claudeUserLine = (text: string): string =>
   JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n';
 
 const SHELL_TOOLS = ['Bash', 'PowerShell'];
+const READ_DENIED_TOOLS = ['Edit', 'Write', 'NotebookEdit', ...SHELL_TOOLS];
 
 /** Arguments after the executable. The prompt goes on stdin, not argv. */
 export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
@@ -34,9 +35,14 @@ export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
   if (opts.effort) args.push('--effort', opts.effort);
   switch (opts.mode) {
     case 'read':
-      // Not plan mode: plan mode denies the bridge tools even when allowed. dontAsk allows read-only tools
-      // and the allowed bridge tools, and denies everything else (Write, Edit, non-read-only shell).
-      args.push('--permission-mode', 'dontAsk', '--allowedTools', ...BRIDGE_TOOLS);
+      // Not plan mode: plan mode denies the bridge tools even when allowed. dontAsk allows Read, Glob, Grep and
+      // the allowed bridge tools and denies the rest; the explicit deny list (which beats allow) keeps edits and
+      // shell out of read mode, matching agy.
+      args.push(
+        '--permission-mode', 'dontAsk',
+        '--disallowedTools', ...READ_DENIED_TOOLS,
+        '--allowedTools', ...BRIDGE_TOOLS
+      );
       break;
     case 'write':
       args.push(
