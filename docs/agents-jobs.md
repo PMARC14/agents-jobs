@@ -1,6 +1,6 @@
 # Background agents
 
-`agents` runs Codex and agy jobs through one MCP server. Both connectors share the launch schema, queue, job store and worktree manager. See [design rationale](agents-jobs.reasoning.md) for the numbered decisions.
+`agents` runs Codex, agy and Claude jobs through one MCP server. All connectors share the launch schema, queue, job store and worktree manager. See [design rationale](agents-jobs.reasoning.md) for the numbered decisions.
 
 ## Contents
 
@@ -17,6 +17,7 @@
 - [Worktrees](#worktrees)
 - [Worker bridge](#worker-bridge)
 - [Agy approval hook](#agy-approval-hook)
+- [Claude connector](#claude-connector)
 - [Update a live installation](#update-a-live-installation)
 - [Smoke suite](#smoke-suite)
 - [Review dispositions](#review-dispositions)
@@ -27,7 +28,7 @@
 | Component | Verified version | Model or worker |
 | --- | --- | --- |
 | `agy` | `1.5.15` | Gemini 4 Neon and Gemini 4 Hydrogen |
-| Claude Code | `2.1.330` | Claude subagents |
+| Claude Code | `2.1.331` | Claude subagents and the `claude` connector |
 | Codex CLI | `0.171.0` | GPT-6.2 Astra and GPT-6.2 Sol |
 | Node.js | `26.13.1` | |
 
@@ -35,7 +36,7 @@ Route work to agy first (Neon or Hydrogen), then Claude subagents, then Codex. U
 
 ## Tools
 
-Replace `<p>` with `codex` or `agy`.
+Replace `<p>` with `codex`, `agy` or `claude`.
 
 | Tool | Behavior |
 | --- | --- |
@@ -53,7 +54,7 @@ Replace `<p>` with `codex` or `agy`.
 | `agent_collect` | Save a binary patch and return diff stat, patch path and removal result. Set `includePatch: true` for capped patch text. Optionally remove a stopped worktree and branch. |
 | `<p>_usage` | Read cached quota, used percentages, reset times and meters, plus the advisory `scheduling` summary. |
 | `health` | Check state, models and capabilities for all connectors. |
-| `selftest` | Check both prefixes with isolated fake jobs over stdio. |
+| `selftest` | Check every prefix with isolated fake jobs over stdio. |
 | `debug_log` | Read the bounded, redacted server traffic log. |
 
 Management tools look up `jobId` in the shared store and dispatch to its connector. Unknown IDs return an error. Connector prefixes apply only to launch and usage. Recent/live list entries contain `id`, `connector`, `label`, `state`, `model` and elapsed or finished time. Single-job status adds `reason`, `effort`, elapsed seconds, latest `seq`, `capabilities`, pending input, worktree path and one activity line of at most 200 characters.
@@ -115,6 +116,7 @@ Launch, status and result report the job's `capabilities`. `health` reports each
 | Codex / app-server | `mid-turn` | `native` | `true` |
 | Codex / exec | `none` | `none` | `true` |
 | agy / exec | `next-turn` | `experimental` | `true` |
+| Claude / exec | `next-turn` | `none` | `true` |
 
 Set `approvals` to select the job's policy within the transport's capabilities. Codex `exec` preserves headless permissions and native resume without interactive approvals. `agent_message` rejects steering on `none` jobs and acknowledges `next-turn` messages as queued for the next turn (agy read jobs keep input open through the recovery turn). If a running job's input has already closed, the message waits for the stop and resumes the session, returning `delivered: "resume-after-stop"` and `resumedJobId`. A cross-connector `agent_retry` checks that the target connector is enabled and available before superseding the source job.
 
@@ -173,7 +175,8 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
   "workerEnv": { "allow": [] },
   "connectors": {
     "codex": { "enabled": true, "defaultTransport": "app-server" },
-    "agy": { "enabled": true, "defaultModel": "gemini-4-hydrogen-medium" }
+    "agy": { "enabled": true, "defaultModel": "gemini-4-hydrogen-medium" },
+    "claude": { "enabled": true }
   }
 }
 ```
@@ -181,7 +184,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 - **Launch cap.** `maxLaunchesPerHour` (default 40; `AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR` overrides; `0` disables) counts machine-wide job creations in a rolling 60-minute window: launches, retries, resumes and follow-ups on every connector. A launch over the cap fails fast with the count, the cap and when the oldest counted launch ages out. Management calls, idempotent duplicates and expired-question answers are exempt.
 - **Worker environment.** Workers and `verify` commands receive an allowlisted environment, not the server's: OS, temp, locale, proxy, Node and nvm variables, plus the CLIs' own auth variables (`CODEX_HOME`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`). Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` never pass. Add names with `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.
 
-Disabled or missing CLIs keep their tools listed and return clear launch errors while the other connector operates. Configuration loads at startup. `AGENTS_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation. Other servers can read output and answer persisted questions.
+Disabled or missing CLIs keep their tools listed and return clear launch errors while the other connectors operate. Configuration loads at startup. `AGENTS_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation. Other servers can read output and answer persisted questions.
 
 Quota pauses persist and retry after known reset times. A clean final answer clears an earlier usage-limit signal, and bare `429` or `exhausted` text on agy stderr does not pause a quota group. For an unknown reset, retry explicitly.
 
@@ -238,6 +241,24 @@ Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final che
 - **Missing-hook detection.** Before deciding, the hook appends `<conversationId>:<stepIdx>` to `hook-seen` in the job folder. Every `step_update` with `step_type: "tool"` carries the same key. A `DONE` step, a step unacknowledged after 30 seconds, or a normal exit missing its `hook-seen` key stops the job with `reason: approval_hook_inactive` (`failureReason` likewise) naming `scripts/install-agy-hooks.sh` (R7). The server briefly retries unreadable `hook-seen` files before treating the check as inconclusive. It skips cancelled steps and cancelled or timed-out jobs. Each step needs its own acknowledgement.
 - **Readiness and deadline.** The hook retries unreadable/partial `meta.json` for ~1 second and denies only once the job is confirmed as an `on-request` agy job (or marker-proven). `approval.json` sampler errors count as no change. The approval deadline starts once the hook acquires the approval lock, re-reading `meta.json` at most every 2 seconds and denying if no longer running. After the deadline expires, the hook reads `approval.json` once more (R5).
 
+## Claude connector
+
+`claude_agent` spawns `claude -p` with `--input-format stream-json --output-format stream-json --verbose`. The server writes user lines to stdin, parses `system/init`, `assistant`, `rate_limit_event` and `result` events, and resumes with `--resume <session_id>`. Run `claude_usage` or `health` to check readiness.
+
+| Mode | Flags |
+| --- | --- |
+| `read` | `--permission-mode dontAsk` with the bridge tools allowed. Anything not pre-approved is denied. Plan mode denied the bridge tools, so it is not used. |
+| `write` | `--permission-mode acceptEdits --disallowedTools Bash PowerShell` |
+| `trusted` | `--permission-mode acceptEdits --allowedTools Bash PowerShell` |
+| `full` | `--dangerously-skip-permissions` |
+
+Every mode but `full` also allows `mcp__agent_bridge__ask_orchestrator` and `mcp__agent_bridge__report_progress`.
+
+- **Isolation.** Workers load only the worker bridge (`--strict-mcp-config` with a per-job MCP config), so the `agents` server and the user's other MCP servers are absent. User hooks are disabled with `--settings '{"disableAllHooks":true}'`. Launches pass `--permission-prompts none`, so a call that would prompt is denied and the model continues.
+- **Capabilities.** `steering: next-turn` (a steer becomes the next stdin user line), `approvals: none` (`on-request` is rejected), `resume: true`. Approvals through `--permission-prompt-tool` are future work.
+- **Models.** `opus`, `sonnet`, `haiku` or a `claude-*` ID. The default is `sonnet`. `effort` accepts `low`, `medium`, `high`, `xhigh` and `max`. `transport` is not used.
+- **Quota.** `claude_usage` runs the zero-token `claude -p /usage` probe. Live `rate_limit_event` updates refresh the 5-hour and weekly windows during a job. Only a `rejected` status pauses the plan-wide `claude` scope (every model shares one pool). Warning statuses do not pause. A usage-limit result with no known reset becomes a plain error, not a pause.
+
 ## Update a live installation
 
 Wait for active jobs to finish before rebuilding live `dist/`. `npm run build` compiles to `dist.tmp`. After `tsc` passes, it renames `dist` to `dist.old` and promotes `dist.tmp` to `dist`. It retries `EPERM`, `EACCES` and `EBUSY` briefly and restores `dist.old` if promotion fails (R8).
@@ -246,10 +267,10 @@ Rerun the installed agy bridge or hook installers when paths or hooks change. Re
 
 ## Smoke suite
 
-`npm run smoke` builds the server and drives real `codex` and `agy` CLIs through `node dist/index.js` over MCP stdio without task augmentation, using a temporary `AGENTS_JOBS_HOME` (copying `<real home>/models.json` if present) and `low` effort. It uses each connector's `light` model from the registry if available.
+`npm run smoke` builds the server and drives real `codex`, `agy` and `claude` CLIs through `node dist/index.js` over MCP stdio without task augmentation, using a temporary `AGENTS_JOBS_HOME` (copying `<real home>/models.json` if present) and `low` effort. It uses each connector's `light` model from the registry if available.
 
-- **Checks.** `health` (missing/signed-out CLIs skip unless in `--require`), `<p>_usage`, `models` (registry models matched against `health` model IDs directly or with `-<effort>`), plain `read` job (`capabilities` and `seq`), `ask_orchestrator` + `agent_answer`, `agent_stop` with process-tree cleanup, and Codex mid-turn `agent_message` behind `--full`.
-- **Flags and output.** `--only codex|agy`, `--require codex,agy`, `--timeout <s>` (default 180), `--full`. Each check prints `PASS`, `FAIL` or `SKIP`. Failures print `jobId` and its `meta.json` path and retain the temp home, while passing runs delete it.
+- **Checks.** `health` (missing/signed-out CLIs skip unless in `--require`), `<p>_usage`, `models` (registry models matched against `health` model IDs directly or with `-<effort>`), plain `read` job (`capabilities` and `seq`), `ask_orchestrator` + `agent_answer`, `agent_stop` with process-tree cleanup, and, behind `--full`, Codex mid-turn `agent_message` and Claude next-turn steering.
+- **Flags and output.** `--only codex|agy|claude`, `--require codex,agy,claude` (also limits the run to the listed connectors), `--timeout <s>` (default 180), `--full`, `--keep` (retain the temp home after a passing run). Each check prints `PASS`, `FAIL` or `SKIP`. Failures print `jobId` and its `meta.json` path and retain the temp home, while passing runs delete it.
 
 ## Review dispositions
 

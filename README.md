@@ -1,12 +1,20 @@
 # agents-jobs
 
-`agents` is a stdio MCP server for persistent Codex and agy background jobs.
+`agents` is a stdio MCP server for persistent background jobs. Any MCP client (Claude Code, agy, Codex) can launch and manage workers on three connectors:
+
+| Connector | Launch tool | Usage tool |
+| --- | --- | --- |
+| Codex | `codex_agent` | `codex_usage` |
+| agy | `agy_agent` | `agy_usage` |
+| Claude | `claude_agent` | `claude_usage` |
+
+Shared tools manage any job by `jobId`: `agent_status`, `agent_result`, `agent_follow`, `agent_message`, `agent_resume`, `agent_answer`, `agent_stop`, `agent_list`, `agent_read`, `agent_retry`, `agent_collect`. Also `health`, `selftest` and `debug_log`.
 
 ## Requirements
 
 - Node.js `>=26.13.1` (pinned in [`.nvmrc`](.nvmrc))
 - Git (for isolated worktrees and patch collection)
-- `codex`, `agy`, or both, installed and signed in
+- At least one of `codex`, `agy` or `claude`, installed and signed in
 - Bash (Git Bash on Windows) to run the optional agy bridge and hook installers
 
 ## Install
@@ -22,14 +30,14 @@ See [local checks](AGENTS.md) to verify the build.
 
 ## Register
 
-Add the built server to your MCP client configuration using the absolute path to `dist/index.js`. See [`.mcp.json.example`](.mcp.json.example).
+Add the built server to your MCP client configuration using the absolute path to `<repo>/dist/index.js`. See [`.mcp.json.example`](.mcp.json.example).
 
 ```json
 {
   "mcpServers": {
     "agents": {
       "command": "node",
-      "args": ["/path/to/agents-jobs/dist/index.js"]
+      "args": ["<repo>/dist/index.js"]
     }
   }
 }

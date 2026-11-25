@@ -14,7 +14,7 @@
 
 - Command base: `claude -p --input-format stream-json --output-format stream-json --verbose`.
 - Always: `--settings '{"disableAllHooks":true}'`, `--permission-prompts none`, `--mcp-config <jobDir>/claude-mcp.json --strict-mcp-config`. Never `--no-session-persistence` on jobs.
-- Modes: `read` → `--permission-mode plan`; `write` → `--permission-mode acceptEdits --disallowedTools Bash PowerShell`; `trusted` → `--permission-mode acceptEdits --allowedTools Bash PowerShell`; `full` → `--dangerously-skip-permissions`. Every mode but `full` adds `--allowedTools mcp__agent_bridge__ask_orchestrator mcp__agent_bridge__report_progress`.
+- Modes: `read` → `--permission-mode dontAsk`; `write` → `--permission-mode acceptEdits --disallowedTools Bash PowerShell`; `trusted` → `--permission-mode acceptEdits --allowedTools Bash PowerShell`; `full` → `--dangerously-skip-permissions`. Every mode but `full` adds `--allowedTools mcp__agent_bridge__ask_orchestrator mcp__agent_bridge__report_progress`.
 - User input line: `{"type":"user","message":{"role":"user","content":"<text>"}}` + `\n`.
 - Capabilities `{ steering: 'next-turn', approvals: 'none', resume: true }`; `defaultTransport: 'exec'`; `unsupportedOptions: { approvals: ['on-request'], transport: ['app-server'], effort: ['ultra'] }`.
 - Models: `opus`, `sonnet`, `haiku`; `claude-*` full IDs pass through. Default `sonnet`. Efforts: `low`, `medium`, `high`, `xhigh`, `max`.

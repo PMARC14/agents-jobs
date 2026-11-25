@@ -36,7 +36,7 @@ Add a third connector, `claude`, so the `agents` server can run headless Claude 
 
 ## Verified CLI facts (Claude Code 2.1.331, 2026-11-24)
 
-Probe: `claude -p --input-format stream-json --output-format stream-json --verbose --model haiku --permission-mode plan --permission-prompts none --strict-mcp-config --no-session-persistence --settings '{"disableAllHooks":true}'` with one user line on stdin.
+Probe: `claude -p --input-format stream-json --output-format stream-json --verbose --model haiku --permission-mode dontAsk --permission-prompts none --strict-mcp-config --no-session-persistence --settings '{"disableAllHooks":true}'` with one user line on stdin.
 
 - Input line: `{"type":"user","message":{"role":"user","content":"..."}}`.
 - Output events, in order: `system`/`init` (`session_id`, `model` resolved to `claude-haiku-5-5`, `permissionMode`), `assistant`, `rate_limit_event`, `result`/`success` (`is_error`, `result` = final text, `session_id`). The process exits after `result` when stdin is at EOF.
@@ -68,7 +68,7 @@ Mode mapping:
 
 | Job mode | Flags |
 |---|---|
-| `read` | `--permission-mode plan` + bridge allow rule |
+| `read` | `--permission-mode dontAsk` + bridge allow rule |
 | `write` | `--permission-mode acceptEdits --disallowedTools Bash PowerShell` + bridge allow rule |
 | `trusted` | `--permission-mode acceptEdits --allowedTools Bash PowerShell` + bridge allow rule |
 | `full` | `--dangerously-skip-permissions` |
@@ -77,7 +77,7 @@ The bridge allow rule is `--allowedTools mcp__agent_bridge__ask_orchestrator mcp
 
 *Builder's call (from the review):* `trusted` keeps Claude's normal approval rules (`connector.ts`: "no sandbox but the CLI's normal approval rules"), so it is `acceptEdits` plus an explicit shell allow, not `bypassPermissions`. That keeps `trusted` distinct from `full`; anything outside edits, shell and the bridge (for example web fetches) is denied.
 
-Read mode needs no file map: Claude has `Read`, `Glob` and `Grep` in plan mode.
+Read mode needs no file map: `dontAsk` auto-denies anything not pre-approved, and Claude keeps read-only `Read`, `Glob` and `Grep`. Plan mode was tried first and denied the bridge MCP tools in live runs, so `ask_orchestrator` failed.
 
 ### Stdin and steering
 
