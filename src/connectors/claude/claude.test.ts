@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { JobSpec } from '../../jobs/connector.js';
@@ -221,6 +221,64 @@ test('claude: usage reports both windows from the shared cache', () =>
     assert.equal(usage.fiveHour?.usedPercent, 28);
     assert.equal(usage.weekly?.usedPercent, 66);
     await connector.refreshUsage();
+  }));
+
+const limitResult = (text: string) =>
+  JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: text, session_id: 's' });
+const writeUsageCache = (home: string, parsed: unknown) => {
+  mkdirSync(join(home, 'cache'), { recursive: true });
+  writeFileSync(join(home, 'cache', 'claude-usage.json'), JSON.stringify({ takenAt: NOW, ok: true, raw: null, parsed }));
+};
+const window = (usedPercent: number, resetsAt: number) => ({ usedPercent, resetsAt, resetAtIso: '', resetIn: '' });
+const RESET = NOW / 1000 + 3600;
+
+test('claude: a result limit without a reset takes the exact reset of an exhausted cached window', () =>
+  withJob(home => {
+    writeUsageCache(home, { fiveHour: window(100, RESET), weekly: window(100, RESET + 7200) });
+    const event = make(home).parse(limitResult('API Error: rate limit exceeded'), 'stdout');
+    assert.equal(event?.error, 'API Error: rate limit exceeded');
+    assert.deepEqual(event?.usageLimit, { resetAt: (RESET + 7200) * 1000 });
+  }));
+
+test('claude: a rejected event followed by its limit result keeps the exact reset', () =>
+  withJob(home => {
+    const connector = make(home);
+    const rejected = connector.parse(fixture('claude-rate-limit-rejected.json').trim(), 'stdout');
+    assert.ok(rejected?.usageLimit?.resetAt);
+    const result = connector.parse(limitResult('Claude usage limit reached'), 'stdout');
+    assert.equal(result?.usageLimit?.resetAt, rejected.usageLimit!.resetAt);
+  }));
+
+test('claude: a result limit with no exhausted window is a plain error, not a pause', () =>
+  withJob(home => {
+    writeUsageCache(home, { fiveHour: window(40, RESET), weekly: window(99, RESET) });
+    const event = make(home).parse(limitResult('API Error: rate limit exceeded'), 'stdout');
+    assert.equal(event?.error, 'API Error: rate limit exceeded');
+    assert.equal('usageLimit' in (event ?? {}), false);
+    // An exhausted window whose reset already passed is stale, so it does not count either.
+    writeUsageCache(home, { fiveHour: window(100, NOW / 1000 - 60) });
+    assert.equal(make(home).parse(limitResult('API Error: rate limit exceeded'), 'stdout')?.usageLimit, undefined);
+  }));
+
+test('claude: a result limit with no usage cache is a plain error, not a pause', () =>
+  withJob(home => {
+    const event = make(home).parse(limitResult('API Error: rate limit exceeded'), 'stdout');
+    assert.equal(event?.error, 'API Error: rate limit exceeded');
+    assert.equal('usageLimit' in (event ?? {}), false);
+  }));
+
+test('claude: a limit that already has a reset is unchanged', () =>
+  withJob(home => {
+    writeUsageCache(home, { fiveHour: window(100, RESET) });
+    const event = make(home).parse(limitResult('Claude usage limit reached|1795594200'), 'stdout');
+    assert.deepEqual(event?.usageLimit, { resetAt: 1795594200 * 1000 });
+  }));
+
+test('claude: build fails clearly when the agent bridge is not built', () =>
+  withJob((home, job) => {
+    const connector = make(home, { bridgeEntry: join(home, 'missing', 'agent-bridge.js') });
+    assert.throws(() => connector.build(job), /agent bridge.*missing.*npm run build/s);
+    assert.equal(existsSync(join(dirname(job.finalPath), 'claude-mcp.json')), false);
   }));
 
 test('claude: parse records a live rate-limit event in the shared cache and flags only rejection', () =>

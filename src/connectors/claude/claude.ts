@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
@@ -183,6 +183,10 @@ export class ClaudeConnector implements Connector {
 
   build(job: JobSpec): ReturnType<Connector['build']> & { env: NodeJS.ProcessEnv } {
     this.validateLaunch(job);
+    if (!existsSync(this.bridgeEntry))
+      throw new Error(
+        `claude cannot start without its agent bridge (${this.bridgeEntry} is missing). Run \`npm run build\` in the agents-jobs repository.`
+      );
     const home = dirname(dirname(dirname(job.finalPath)));
     // Written on every build: a resumed job's directory may have lost the file with old job state.
     const mcpConfigPath = join(dirname(job.finalPath), 'claude-mcp.json');
@@ -208,12 +212,34 @@ export class ClaudeConnector implements Connector {
   }
 
   parse(line: string, stream: 'stdout' | 'stderr'): JobEvent | null {
-    return parseClaudeLine(line, stream, info => {
+    const event = parseClaudeLine(line, stream, info => {
       try {
         recordRateLimit(homeOf(this.usageCache), info, this.now());
       } catch {
         /* The cache is advisory; a failed write must not drop the event. */
       }
     });
+    if (!event?.usageLimit || event.usageLimit.resetAt !== undefined) return event;
+    // A limit without a reset time would pause the whole connector until an explicit retry, and the
+    // manager lets this `{}` replace an exact reset from an earlier rejected event. Recover the reset
+    // from the usage cache; with no exhausted window the error was transient, so it fails the job.
+    const resetAt = this.exhaustedReset();
+    const { usageLimit: _unknown, ...rest } = event;
+    return resetAt === undefined ? rest : { ...rest, usageLimit: { ...event.usageLimit, resetAt } };
+  }
+
+  /** Latest future reset (epoch ms) among cached windows at 100% used, or undefined. */
+  private exhaustedReset(): number | undefined {
+    try {
+      const cached = JSON.parse(readFileSync(join(homeOf(this.usageCache), 'cache', 'claude-usage.json'), 'utf8'));
+      const now = this.now();
+      const resets = [cached?.parsed?.fiveHour, cached?.parsed?.weekly]
+        .filter(window => Number.isFinite(window?.usedPercent) && window.usedPercent >= 100 && Number.isFinite(window?.resetsAt))
+        .map(window => window.resetsAt * 1000)
+        .filter(reset => reset > now);
+      return resets.length ? Math.max(...resets) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 }
