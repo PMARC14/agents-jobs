@@ -3,6 +3,7 @@ import type { Connector } from '../jobs/connector.js';
 import { Logger } from '../server/logger.js';
 import { CodexConnector } from './codex/codex.js';
 import { AgyConnector } from './agy/agy.js';
+import { ClaudeConnector } from './claude/claude.js';
 import { fetchAgyQuota, computeAgyUsage } from './agy/agyUsage.js';
 
 export interface ConnectorEntry {
@@ -14,6 +15,7 @@ export interface ConnectorEntry {
 }
 const codex = new CodexConnector();
 const agy = new AgyConnector();
+const claude = new ClaudeConnector();
 export const connectors: ConnectorEntry[] = [
   { id: 'codex', prefix: 'codex', connector: codex, unsupported: {}, usage: args => codex.usage({ explicit: !args.automatic }) },
   {
@@ -26,6 +28,8 @@ export const connectors: ConnectorEntry[] = [
       return args.tallies ? { ...quota, tallies: computeAgyUsage() } : quota;
     },
   },
+  // `refresh` is a compatibility flag: the shared cache and failure backoff always apply.
+  { id: 'claude', prefix: 'claude', connector: claude, unsupported: claude.unsupportedOptions, usage: args => claude.usage({ explicit: !args.automatic }) },
 ];
 export const jobManagers = Object.fromEntries(
   connectors.map(entry => [entry.id, new JobManager(entry.connector, undefined, Logger, {

@@ -76,7 +76,7 @@ export interface ClaudeUsageOptions {
   usageCache?: UsageCacheOptions;
 }
 
-const homeOf = (usageCache?: UsageCacheOptions): string =>
+export const homeOf = (usageCache?: UsageCacheOptions): string =>
   resolve(usageCache?.home ?? process.env.AGENTS_JOBS_HOME ?? join(homedir(), '.agents-jobs'));
 
 function readCache(path: string): any {

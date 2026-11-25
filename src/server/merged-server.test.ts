@@ -70,7 +70,7 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
       assert.deepEqual(
         tools.map(tool => tool.name).sort(),
         [
-          ...['codex', 'agy'].flatMap(prefix => ['agent', 'usage'].map(suffix => `${prefix}_${suffix}`)),
+          ...['codex', 'agy', 'claude'].flatMap(prefix => ['agent', 'usage'].map(suffix => `${prefix}_${suffix}`)),
           ...suffixes.filter(suffix => suffix !== 'agent' && suffix !== 'usage'),
           'health',
           'selftest',

@@ -19,6 +19,7 @@ import {
 import type { JobManager } from '../jobs/manager.js';
 import type { JobMeta } from '../jobs/connector.js';
 import { atomicWrite } from '../jobs/store.js';
+import { connectorLabel } from '../jobs/tools.js';
 import { toolRegistry, executeTool } from './registry.js';
 import { progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
 import { clientAgentTaskMeta, clientWireId } from './client-schemas.js';
@@ -311,7 +312,7 @@ export function registerMcpTasks(
         taskId: record.taskId,
         ...(clientWireId.safeParse(job.sessionId).success ? { sessionId: job.sessionId } : {}),
         modelImmediateResponse:
-          `${prefix === 'codex' ? 'Codex' : prefix} agent "${(job.label ?? 'job').slice(0, 80)}" (${(job.model ?? 'default').slice(0, 80)}, ${job.effort ?? 'default'}, ${job.mode}) is job ${job.id}. Task ${record.taskId} returns its next stop, pause, question or approval to you. Answer questions and approvals with agent_answer using jobId ${job.id}; use agent_message to steer or resume stopped jobs.`
+          `${connectorLabel(prefix)} agent "${(job.label ?? 'job').slice(0, 80)}" (${(job.model ?? 'default').slice(0, 80)}, ${job.effort ?? 'default'}, ${job.mode}) is job ${job.id}. Task ${record.taskId} returns its next stop, pause, question or approval to you. Answer questions and approvals with agent_answer using jobId ${job.id}; use agent_message to steer or resume stopped jobs.`
             .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ')
             .slice(0, 20000),
       }),
