@@ -17,7 +17,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { processTreeAlive } from '../dist/jobs/proc.js';
 
 const execFileAsync = promisify(execFile);
-const ALL_CONNECTORS = ['codex', 'agy'];
+const ALL_CONNECTORS = ['codex', 'agy', 'claude'];
+const notReady = () => Object.fromEntries(ALL_CONNECTORS.map(id => [id, false]));
 const EFFORT_SUFFIXES = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const DEFAULT_TIMEOUT_SEC = 180;
 const REQUIRED_TOOLS = [
@@ -26,6 +27,8 @@ const REQUIRED_TOOLS = [
   'codex_usage',
   'agy_agent',
   'agy_usage',
+  'claude_agent',
+  'claude_usage',
   'agent_status',
   'agent_result',
   'agent_answer',
@@ -35,7 +38,8 @@ const REQUIRED_TOOLS = [
 ];
 
 function parseArgs(argv) {
-  let only = [...ALL_CONNECTORS];
+  let only;
+  let keep = false;
   const required = new Set();
   let timeoutSec = DEFAULT_TIMEOUT_SEC;
   let full = false;
@@ -50,10 +54,10 @@ function parseArgs(argv) {
 
   const parseConnectors = (flag, raw) => {
     const items = raw.split(',').map(s => s.trim()).filter(Boolean);
-    if (!items.length) throw new Error(`${flag} requires at least one connector (codex, agy)`);
+    if (!items.length) throw new Error(`${flag} requires at least one connector (${ALL_CONNECTORS.join(', ')})`);
     for (const item of items) {
       if (!ALL_CONNECTORS.includes(item)) {
-        throw new Error(`Unknown connector in ${flag}: ${item} (expected codex or agy)`);
+        throw new Error(`Unknown connector in ${flag}: ${item} (expected ${ALL_CONNECTORS.join(', ')})`);
       }
     }
     return [...new Set(items)];
@@ -63,12 +67,16 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node scripts/smoke.mjs [--only codex|agy] [--require codex,agy] [--timeout <s>] [--full]'
+        'Usage: node scripts/smoke.mjs [--only codex|agy|claude] [--require codex,agy,claude] [--timeout <s>] [--full] [--keep]'
       );
       process.exit(0);
     }
     if (arg === '--full') {
       full = true;
+      continue;
+    }
+    if (arg === '--keep') {
+      keep = true;
       continue;
     }
     if (arg === '--only' || arg.startsWith('--only=')) {
@@ -96,7 +104,9 @@ function parseArgs(argv) {
     throw new Error(`Unknown option: ${arg}`);
   }
 
-  return { only: new Set(only), required, timeoutSec, full };
+  // Without --only, --require alone also limits the run; with neither, every connector runs.
+  const selected = only ?? (required.size ? [...required] : [...ALL_CONNECTORS]);
+  return { only: new Set(selected), required, timeoutSec, full, keep };
 }
 
 const singleLine = text => String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -126,6 +136,7 @@ function listJobIds(home) {
 }
 
 function getLightModel(registry, connector) {
+  if (connector === 'claude') return 'haiku';
   const entry = registry?.categories?.light?.[connector];
   if (typeof entry === 'string' && entry.trim()) return entry.trim();
   if (Array.isArray(entry) && typeof entry[0] === 'string' && entry[0].trim()) return entry[0].trim();
@@ -194,7 +205,7 @@ async function callToolJson(client, name, args, timeoutMs, onProgress) {
 
 function extractJobIdFromProgress(progress) {
   const message = typeof progress?.message === 'string' ? progress.message : '';
-  return /^(?:codex|agy)\s+([a-zA-Z0-9-]+)\s+/.exec(message)?.[1];
+  return /^(?:codex|agy|claude)\s+([a-zA-Z0-9-]+)\s+/.exec(message)?.[1];
 }
 
 function resolveNewJobId(home, beforeIds, trackedId) {
@@ -279,8 +290,8 @@ function startBackgroundLaunch(client, toolName, args, timeoutMs, onJobId) {
 }
 
 async function checkHealth(client, options, stepTimeoutMs, getStderr, report) {
-  const ready = { codex: false, agy: false };
-  const reason = { codex: 'not checked', agy: 'not checked' };
+  const ready = notReady();
+  const reason = Object.fromEntries(ALL_CONNECTORS.map(id => [id, 'not checked']));
   try {
     const { tools } = await client.listTools(undefined, { timeout: stepTimeoutMs });
     const names = new Set(tools.map(tool => tool.name));
@@ -325,9 +336,9 @@ async function checkUsage(client, id, stepTimeoutMs, report) {
   try {
     const usage = await callToolJson(client, `${id}_usage`, {}, stepTimeoutMs);
     if (!usage?.available) throw new Error(usage?.reason || 'usage.available is false');
-    if (id === 'codex') {
+    if (id === 'codex' || id === 'claude') {
       const windows = [usage.fiveHour && '5h', usage.weekly && 'weekly'].filter(Boolean);
-      if (!windows.length) throw new Error('codex_usage returned no fiveHour or weekly window');
+      if (!windows.length) throw new Error(`${id}_usage returned no fiveHour or weekly window`);
       report(`${id}/usage`, 'PASS', `source=${usage.source ?? 'unknown'}, windows=${windows.join('+')}`);
       return;
     }
@@ -563,6 +574,82 @@ async function checkStop(client, ctx, id, lightModel, report) {
   }
 }
 
+// Claude steers are delivered after the running turn ('queued'); the next turn answers the steer.
+async function checkClaudeSteer(client, ctx, lightModel, report) {
+  const beforeIds = new Set(listJobIds(ctx.tempHome));
+  let trackedId;
+  const deadline = Date.now() + ctx.stepTimeoutMs;
+  const remainingMs = () => Math.max(1000, deadline - Date.now());
+  const launch = startBackgroundLaunch(
+    client,
+    'claude_agent',
+    {
+      prompt: 'Count slowly from 1 to 200, one number per line.',
+      cwd: ctx.workDir,
+      mode: 'read',
+      ...(lightModel ? { model: lightModel } : {}),
+      effort: 'low',
+    },
+    ctx.stepTimeoutMs,
+    jid => {
+      trackedId ??= jid;
+    }
+  );
+  try {
+    let jobId;
+    while (Date.now() < deadline) {
+      jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
+      if (jobId) {
+        const meta = readJsonSafe(recordPath(ctx.tempHome, jobId));
+        if (meta?.state === 'running' && meta.sessionId) break;
+        if (meta && !['queued', 'running'].includes(meta.state)) {
+          throw new Error(`job ${jobId} ended (${meta.state}) before steer`);
+        }
+      }
+      if (launch.isSettled()) {
+        const settled = await launch.promise;
+        throw new Error(
+          settled.ok
+            ? `job settled (${settled.value?.state}) before steer`
+            : `launch failed before steer: ${settled.error.message}`
+        );
+      }
+      await sleep(200);
+    }
+    if (!jobId) throw new Error('timed out waiting for a running claude turn');
+
+    const steerRes = await callToolJson(
+      client,
+      'agent_message',
+      { jobId, message: 'Stop counting now and reply with the single word steered.' },
+      remainingMs()
+    );
+    if (steerRes.jobId !== jobId || steerRes.delivered !== 'queued') {
+      throw new Error(`unexpected steer ack: ${JSON.stringify(steerRes)} (expected delivered=queued)`);
+    }
+    const finalOutcome = await settleWithin(launch.promise, remainingMs());
+    if (finalOutcome?.timeout) throw new Error('steered job did not finish before step timeout');
+    if (!finalOutcome.ok) throw new Error(`steered job failed: ${finalOutcome.error.message}`);
+    if (finalOutcome.value?.state !== 'completed') {
+      throw new Error(`steered job ended with state=${finalOutcome.value?.state}`);
+    }
+    const finalText = String(finalOutcome.value?.final ?? '');
+    if (!/steered/i.test(finalText)) {
+      throw new Error(`steered turn did not answer the steer: ${JSON.stringify(singleLine(finalText).slice(0, 80))}`);
+    }
+    report(
+      'claude/steer',
+      'PASS',
+      `job ${jobId} delivered=${steerRes.delivered}, finalState=${finalOutcome.value.state}, final=${JSON.stringify(singleLine(finalText).slice(0, 40))}`
+    );
+  } catch (error) {
+    const jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
+    await safeStopJob(client, jobId);
+    await settleWithin(launch.promise, 2000);
+    report('claude/steer', 'FAIL', error.message, jobId);
+  }
+}
+
 async function checkCodexSteer(client, ctx, lightModel, report) {
   const beforeIds = new Set(listJobIds(ctx.tempHome));
   let trackedId;
@@ -647,8 +734,8 @@ function skipConnector(id, reason, full, report) {
   for (const check of ['usage', 'models', 'plain', 'question', 'stop']) {
     report(`${id}/${check}`, 'SKIP', reason);
   }
-  if (id === 'codex') {
-    report('codex/steer', 'SKIP', full ? reason : 'requires --full');
+  if (id === 'codex' || id === 'claude') {
+    report(`${id}/steer`, 'SKIP', full ? reason : 'requires --full');
   }
 }
 
@@ -703,7 +790,7 @@ async function run() {
         ? `${error.message} | stderr: ${singleLine(serverStderr)}`
         : error.message;
       report('health', 'FAIL', detail);
-      healthState = { health: undefined, ready: { codex: false, agy: false }, reason: {} };
+      healthState = { health: undefined, ready: notReady(), reason: {} };
     }
 
     for (const id of ALL_CONNECTORS) {
@@ -731,6 +818,10 @@ async function run() {
         if (!options.full) report('codex/steer', 'SKIP', 'requires --full');
         else await checkCodexSteer(client, ctx, lightModel, report);
       }
+      if (id === 'claude') {
+        if (!options.full) report('claude/steer', 'SKIP', 'requires --full');
+        else await checkClaudeSteer(client, ctx, lightModel, report);
+      }
     }
   } finally {
     try { await client.close(); } catch { /* ignore */ }
@@ -743,6 +834,9 @@ async function run() {
       console.log(`Summary: ${passed} passed, ${skipped} skipped, ${failed} failed`);
       console.log(`Kept temp AGENTS_JOBS_HOME for inspection: ${tempHome}`);
       process.exitCode = 1;
+    } else if (options.keep) {
+      console.log(`Summary: ${passed} passed, ${skipped} skipped, 0 failed`);
+      console.log(`Kept temp AGENTS_JOBS_HOME for inspection: ${tempHome}`);
     } else {
       rmSync(tempHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       console.log(`Summary: ${passed} passed, ${skipped} skipped, 0 failed`);
