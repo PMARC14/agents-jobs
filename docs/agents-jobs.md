@@ -247,7 +247,7 @@ Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final che
 
 | Mode | Flags |
 | --- | --- |
-| `read` | `--permission-mode dontAsk` with the bridge tools allowed. Anything not pre-approved is denied. Plan mode denied the bridge tools, so it is not used. |
+| `read` | `--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit Bash PowerShell`, bridge tools allowed. Inspect with `Read`, `Grep` and `Glob` only; no edits or shell. Plan mode denied the bridge tools, so it is not used. |
 | `write` | `--permission-mode acceptEdits --disallowedTools Bash PowerShell` |
 | `trusted` | `--permission-mode acceptEdits --allowedTools Bash PowerShell` |
 | `full` | `--dangerously-skip-permissions` |
@@ -270,7 +270,7 @@ Rerun the installed agy bridge or hook installers when paths or hooks change. Re
 `npm run smoke` builds the server and drives real `codex`, `agy` and `claude` CLIs through `node dist/index.js` over MCP stdio without task augmentation, using a temporary `AGENTS_JOBS_HOME` (copying `<real home>/models.json` if present) and `low` effort. It uses each connector's `light` model from the registry if available.
 
 - **Checks.** `health` (missing/signed-out CLIs skip unless in `--require`), `<p>_usage`, `models` (registry models matched against `health` model IDs directly or with `-<effort>`), plain `read` job (`capabilities` and `seq`), `ask_orchestrator` + `agent_answer`, `agent_stop` with process-tree cleanup, and, behind `--full`, Codex mid-turn `agent_message` and Claude next-turn steering.
-- **Flags and output.** `--only codex|agy|claude`, `--require codex,agy,claude` (also limits the run to the listed connectors), `--timeout <s>` (default 180), `--full`, `--keep` (retain the temp home after a passing run). Each check prints `PASS`, `FAIL` or `SKIP`. Failures print `jobId` and its `meta.json` path and retain the temp home, while passing runs delete it.
+- **Flags and output.** `--only codex|agy|claude`, `--require codex,agy,claude` (alone, limits the run to the listed connectors), `--timeout <s>` (default 180), `--full`, `--keep` (keep the temp `AGENTS_JOBS_HOME` after a passing run). Each check prints `PASS`, `FAIL` or `SKIP`. Failures print `jobId` and its `meta.json` path and retain the temp home, while passing runs delete it.
 
 ## Review dispositions
 

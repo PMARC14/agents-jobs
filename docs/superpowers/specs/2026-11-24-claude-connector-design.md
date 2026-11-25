@@ -68,7 +68,7 @@ Mode mapping:
 
 | Job mode | Flags |
 |---|---|
-| `read` | `--permission-mode dontAsk` + bridge allow rule |
+| `read` | `--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit Bash PowerShell` + bridge allow rule |
 | `write` | `--permission-mode acceptEdits --disallowedTools Bash PowerShell` + bridge allow rule |
 | `trusted` | `--permission-mode acceptEdits --allowedTools Bash PowerShell` + bridge allow rule |
 | `full` | `--dangerously-skip-permissions` |
@@ -77,7 +77,7 @@ The bridge allow rule is `--allowedTools mcp__agent_bridge__ask_orchestrator mcp
 
 *Builder's call (from the review):* `trusted` keeps Claude's normal approval rules (`connector.ts`: "no sandbox but the CLI's normal approval rules"), so it is `acceptEdits` plus an explicit shell allow, not `bypassPermissions`. That keeps `trusted` distinct from `full`; anything outside edits, shell and the bridge (for example web fetches) is denied.
 
-Read mode needs no file map: `dontAsk` auto-denies anything not pre-approved, and Claude keeps read-only `Read`, `Glob` and `Grep`. Plan mode was tried first and denied the bridge MCP tools in live runs, so `ask_orchestrator` failed.
+Read mode needs no file map: `dontAsk` plus the disallow list leaves `Read`, `Glob` and `Grep` only. Plan mode was tried first and denied the bridge MCP tools in live runs, so `ask_orchestrator` failed.
 
 ### Stdin and steering
 
