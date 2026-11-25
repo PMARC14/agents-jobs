@@ -34,7 +34,9 @@ export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
   if (opts.effort) args.push('--effort', opts.effort);
   switch (opts.mode) {
     case 'read':
-      args.push('--permission-mode', 'plan', '--allowedTools', ...BRIDGE_TOOLS);
+      // Not plan mode: plan mode denies the bridge tools even when allowed. dontAsk allows read-only tools
+      // and the allowed bridge tools, and denies everything else (Write, Edit, non-read-only shell).
+      args.push('--permission-mode', 'dontAsk', '--allowedTools', ...BRIDGE_TOOLS);
       break;
     case 'write':
       args.push(

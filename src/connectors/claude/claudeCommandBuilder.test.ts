@@ -37,7 +37,7 @@ test('buildClaudeArgs maps each mode', () => {
   }
 
   const read = buildClaudeArgs({ ...base, mode: 'read' });
-  assert.equal(read[read.indexOf('--permission-mode') + 1], 'plan');
+  assert.equal(read[read.indexOf('--permission-mode') + 1], 'dontAsk');
   assert.deepEqual(values(read, '--allowedTools'), [...BRIDGE_TOOLS]);
   assert.ok(!read.includes('--disallowedTools'));
 
