@@ -32,7 +32,7 @@
 | Codex CLI | `0.171.0` | GPT-6.2 Astra and GPT-6.2 Sol |
 | Node.js | `26.13.1` | |
 
-Route work to agy first (Neon or Hydrogen), then Claude subagents, then Codex. Use Codex mainly for Astra. Your MCP client selects the connector by calling its launch tool. You can register `agents` with any MCP client, and use a companion setup for shared worker instructions and orchestration conventions.
+Your MCP client selects the connector by calling its launch tool. The server applies no routing policy. Routing policy lives in the orchestrator's own rules, for example the companion multi-agent repo. You can register `agents` with any MCP client.
 
 ## Tools
 
@@ -60,6 +60,8 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 Management tools look up `jobId` in the shared store and dispatch to its connector. Unknown IDs return an error. Connector prefixes apply only to launch and usage. Recent/live list entries contain `id`, `connector`, `label`, `state`, `model` and elapsed or finished time. Single-job status adds `reason`, `effort`, elapsed seconds, latest `seq`, `capabilities`, pending input, worktree path and one activity line of at most 200 characters.
 
 Results and file pages cap text at 20,000 characters. Stopped jobs without final text include bounded diagnostics.
+
+`health` skips connectors disabled in `config.json` when it builds `issues` and `status`. Top-level `status` is `healthy` when every enabled connector is `ready`, `degraded` when at least one is launchable and another is not (for example `cli_missing`; disable connectors you do not use to read `healthy`), and `unhealthy` only when none is launchable.
 
 `health` includes a top-level `summary` with one line per connector. Each connector reports `state`, `message`, `installed`, `authenticated` (`null` when unknown) and `launchable` (ready and enabled). For any state except `ready`, follow `nextStep`.
 
@@ -90,7 +92,7 @@ Launching on an unavailable connector returns the same reason.
 | `handoff` | `{ summary, transcriptPath? }` from the orchestrator. See [Hand-offs](#hand-offs). |
 | `handoffFrom` | Stopped job to continue. See [Hand-offs](#hand-offs). |
 | `idempotencyKey` | Reuse a matching recent launch. |
-| `verify`, `verifyTimeoutMin` | Run a shell check after success in `write`, `trusted` or `full`. The default timeout is 10 minutes. |
+| `verify`, `verifyTimeoutMin` | Run a shell check after success in `write`, `trusted` or `full`. The default timeout is 10 minutes. The shell is `bash` when it is on `PATH`, else `sh` (POSIX), or Git Bash on Windows. |
 
 ## Execution modes
 
@@ -103,7 +105,7 @@ Launching on an unavailable connector returns the same reason.
 
 Every agy launch outside `full` passes `--mode` explicitly (R10). The agy terminal sandbox in `write` blocks `~/.config` and `AppData\Roaming` except common developer-tool settings.
 
-Both `trusted` and `full` run unsandboxed. The supervisor has no confinement or multi-account isolation. Workers inherit the server environment unless you isolate it externally. See [Worker bridge](#worker-bridge) for job identity.
+Both `trusted` and `full` run unsandboxed. The supervisor has no confinement or multi-account isolation. Workers receive the allowlisted environment described in [Store and configuration](#store-and-configuration), not the full server environment. See [Worker bridge](#worker-bridge) for job identity.
 
 Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim resolution and process-tree cleanup. Agy read mode requests a recovery turn only after an empty first response or denied actions. An empty recovery response preserves earlier text.
 
@@ -195,7 +197,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 
 - **Default wait.** `defaultWait` (`AGENTS_JOBS_WAIT` overrides; unset waits) sets what an omitted `wait` means on launch and advancing tools. See [Non-blocking calls](#non-blocking-calls).
 - **Launch cap.** `maxLaunchesPerHour` (default 40; `AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR` overrides; `0` disables) counts machine-wide job creations in a rolling 60-minute window: launches, retries, resumes and follow-ups on every connector. A launch over the cap fails fast with the count, the cap and when the oldest counted launch ages out. Management calls, idempotent duplicates and expired-question answers are exempt.
-- **Worker environment.** Workers and `verify` commands receive an allowlisted environment, not the server's: OS, temp, locale, proxy, Node and nvm variables, plus the CLIs' own auth variables (`CODEX_HOME`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`). Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` never pass, with one exception: `claude` workers and the `/usage` probe keep Claude's own auth and config variables (`ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`, `CLAUDE_CONFIG_DIR`, `CLOUD_ML_REGION`, `VERTEX_REGION_*` and the `AWS_*` credential, region and profile variables), while nested-session markers such as `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_SSE_PORT` stay stripped. Add names with `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.
+- **Worker environment.** Workers and `verify` commands receive an allowlisted environment, not the server's: OS, temp, locale, proxy, Node and nvm variables, plus the CLIs' own auth variables (`CODEX_HOME`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`). Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` never pass, with one exception: `claude` workers and the `/usage` probe keep Claude's own auth and config variables (`ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`, `CLAUDE_CONFIG_DIR`, `IS_SANDBOX`, `CLOUD_ML_REGION`, `VERTEX_REGION_*` and the `AWS_*` credential, region and profile variables), while nested-session markers such as `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_SSE_PORT` stay stripped. Add names with `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.
 
 Disabled or missing CLIs keep their tools listed and return clear launch errors while the other connectors operate. Configuration loads at startup. `AGENTS_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation. Other servers can read output and answer persisted questions.
 
@@ -222,7 +224,7 @@ Quota snapshots advise launch decisions. Usage percentages and priorities never 
 - **Orchestrator to worker.** The orchestrator is the client driving the jobs (Claude Code, agy, Codex or another MCP client). `handoff` prepends a `## Hand-off from the orchestrator` section with the summary and `"read the transcript at the path for detail; it is read-only"`. The path must exist and is never copied. The job records `handoffFrom: orchestrator`; job records from before the claude connector hold `claude` for the same thing, and status reports them as `orchestrator`. A failover records the old job ID instead.
 - **Worker to orchestrator.** `agent_result` with `handoff: true` returns about 2 KB with state, work done, files changed, open questions and the native resume line.
 
-Wake holds inhibit sleep while jobs run. Windows Modern Standby can also hold the display. Set `wakeHold: false` to disable.
+Wake holds inhibit sleep while jobs run. Windows uses `SetThreadExecutionState` (and holds the display on Modern Standby), macOS runs `caffeinate -i -w <server pid>`, and other platforms use `systemd-inhibit`. Where the inhibitor is missing (Linux without systemd), the server logs `Wake hold unavailable` and the machine can sleep during jobs. Set `wakeHold: false` to disable.
 
 ## Worktrees
 
@@ -238,7 +240,7 @@ Results of jobs with a session ID include `resume: { command, sessionId, cwd }`:
 
 Call `ask_orchestrator` for decisions and `report_progress` for milestone notes. The bridge identifies the job through `AGENT_JOB_ID` and `AGENTS_JOBS_HOME`. If either variable is missing, it advertises no tools and exits quietly on stdin EOF.
 
-Codex configures the bridge per job. For agy, run `bash scripts/install-agy-bridge.sh` after building. The script registers `agent_bridge` in `~/.gemini/config/mcp_config.json`. It backs up changed config and preserves unrelated servers. Pass `--with-orchestrator` to also register the `agents` server there, so interactive agy sessions can orchestrate jobs. Pass `--uninstall` to remove both entries. Set `AGY_MCP_CONFIG_PATH` to redirect only the installer for tests. Both agy installers write the stable nvm-windows Node path (`$NVM_SYMLINK/node.exe`) instead of a versioned folder, so registrations survive `nvm use`.
+Codex configures the bridge per job. For agy, run `bash scripts/install-agy-bridge.sh` after building. The script registers `agent_bridge` in `~/.gemini/config/mcp_config.json`. It backs up changed config and preserves unrelated servers (it removes only the entries it owns). Pass `--with-orchestrator` to also register the `agents` server there, so interactive agy sessions can orchestrate jobs. Pass `--uninstall` to remove both entries. Set `AGY_MCP_CONFIG_PATH` to redirect only the installer for tests. Both agy installers write the stable nvm-windows Node path (`$NVM_SYMLINK/node.exe`) instead of a versioned folder, so registrations survive `nvm use`.
 
 Workers and headless probes load the same global agy config. The `agents` server therefore starts as a zero-tool stub when `AGENT_JOB_ID` is set, or when `AGENTS_JOBS_PROBE=1` is set (the agy usage probe sets it, as should any script that runs `agy -p` outside a job): it opens no store, locks, timers or wake holds. Set `AGENTS_JOBS_ALLOW_NESTED=1` to allow nested orchestration deliberately. For agy `on-request` jobs, the approval hook also sends every call to the `agents` server for approval, in every mode.
 
@@ -265,11 +267,13 @@ Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final che
 | `trusted` | `--permission-mode acceptEdits --allowedTools Bash PowerShell` |
 | `full` | `--dangerously-skip-permissions` |
 
+The CLI refuses `--dangerously-skip-permissions` when it runs as root, as in many containers. Set `IS_SANDBOX=1` in the server's environment for `full` mode there. The server passes `IS_SANDBOX` through to `claude` workers when set (see the worker environment rules).
+
 Every mode but `full` also allows `mcp__agent_bridge__ask_orchestrator` and `mcp__agent_bridge__report_progress`.
 
 - **Isolation.** Workers load only the worker bridge (`--strict-mcp-config` with a per-job MCP config), so the `agents` server and the user's other MCP servers are absent. User hooks are disabled with `--settings '{"disableAllHooks":true}'`. Launches pass `--permission-prompts none`, so a call that would prompt is denied and the model continues.
 - **Capabilities.** `steering: next-turn` (a steer becomes the next stdin user line), `approvals: none` (`on-request` is rejected), `resume: true`. Approvals through `--permission-prompt-tool` are future work.
-- **Models.** Any CLI model alias (`opus`, `sonnet`, `haiku`, `opusplan`, `sonnet[1m]`, ...) or full model ID: one token of letters, digits and `._:[]@-` that starts with a letter or digit. The CLI rejects unknown models. The default is `sonnet`. `effort` accepts `low`, `medium`, `high`, `xhigh` and `max`. `transport` is not used.
+- **Models.** Any CLI model alias (`opus`, `sonnet`, `haiku`, `opusplan`, `sonnet[1m]`, ...) or full model ID: one token of letters, digits and `._:[]@-` that starts with a letter or digit. The CLI rejects unknown models. IDs starting with `gpt-` or `gemini-` are rejected up front, because `claude` cannot run other vendors' models. The default is `sonnet`. `effort` accepts `low`, `medium`, `high`, `xhigh` and `max`. `transport` is not used.
 - **Quota.** `claude_usage` runs the zero-token `claude -p /usage` probe. Live `rate_limit_event` updates refresh the 5-hour and weekly windows during a job. Only a `rejected` status pauses the plan-wide `claude` scope (every model shares one pool). Warning statuses do not pause. A usage-limit result with no known reset becomes a plain error, not a pause.
 
 ## Update a live installation

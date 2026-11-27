@@ -11,6 +11,7 @@
   - New jobs are capped at 40 per hour (`maxLaunchesPerHour`).
 - **Review fixes:** 15 findings from a whole-repo Neon review are fixed with regression tests. They include MCP logs on stdout, Codex `needs_login` detection, and agy steering that now resumes after a stop instead of failing with "input has closed".
 - **agy orchestration:** `install-agy-bridge.sh --with-orchestrator` registers `agents` in agy, and it is installed on this PC. A worker session (`AGENT_JOB_ID` set) or headless probe (`AGENTS_JOBS_PROBE=1`) gets a zero-tool stub, and the approval hook gates `agents` calls.
+- **Generic clients (branch `generic-clients`, stacked on `claude-connector`; G1-G3):** launch and advancing tools take `wait: false` (`defaultWait` config, `AGENTS_JOBS_WAIT`); each `<p>_agent` schema is built per connector; tool text and hand-offs say "the orchestrator" (`handoffFrom: orchestrator`). Portability fixes: `health` status is `healthy`/`degraded`/`unhealthy` and skips disabled connectors; `HANDOFF.md` is no longer packaged; macOS wake hold via `caffeinate`; `IS_SANDBOX` passes to claude workers; `verify` falls back to `sh`; the agy bridge installer no longer removes legacy-path entries; `claude_agent` rejects `gpt-`/`gemini-` models.
 - **Claude connector:** `claude_agent` and `claude_usage` run `claude -p` stream-json workers. `read` uses `dontAsk` with edit and shell tools disallowed (plan mode denied the bridge tools). `node scripts/smoke.mjs --full --require claude` passes 7/7 (health, usage, models, plain, question, stop, steer) on haiku/low. Design: [spec](docs/superpowers/specs/2026-11-24-claude-connector-design.md).
 
 ## Remaining gates
@@ -25,10 +26,6 @@
 
 1. Claude approvals (PR 2): support `approvals: on-request` through `--permission-prompt-tool`.
 2. Multi-agent routing: send the `claude` categories in `models.json` to `claude_agent` for agy orchestrators.
-3. Findings from the agy orchestrator test (gate 2):
-   - `agy_agent` blocks agy's turn because agy has no MCP Tasks. Add a non-blocking `wait: false` launch option.
-   - Make tool schemas per connector. `agy_agent` advertises Codex-only `transport: app-server` and effort `ultra`.
-   - Make tool-schema wording orchestrator-neutral (it says "Hand-off from Claude Code").
-4. Prune agy conversations with their jobs. agy 1.5.15 no longer prunes conversations beyond the newest 500, so terminal-job retention should also delete `~/.gemini/antigravity-cli/conversations/<session>.db` and `brain/<session>/`.
-5. Set Codex workers' MCP override `mcp_servers.agents.enabled=false` as a second guard, if Codex supports that key.
-6. Add a read-only patch viewer, role presets and a PR feedback loop.
+3. Prune agy conversations with their jobs. agy 1.5.15 no longer prunes conversations beyond the newest 500, so terminal-job retention should also delete `~/.gemini/antigravity-cli/conversations/<session>.db` and `brain/<session>/`.
+4. Set Codex workers' MCP override `mcp_servers.agents.enabled=false` as a second guard, if Codex supports that key.
+5. Add a read-only patch viewer, role presets and a PR feedback loop.
