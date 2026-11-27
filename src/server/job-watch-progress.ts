@@ -54,6 +54,16 @@ export async function executeJobWatch(
     )
       return result;
     const jobId = advanced.resumedJobId ?? advanced.jobId ?? (args as any).jobId;
+    // Explicit wait wins over the server default (config defaultWait / AGENTS_JOBS_WAIT); unset waits.
+    const wait = (args as any).wait ?? manager.config?.defaultWait ?? true;
+    if (wait === false) {
+      let state = advanced.state;
+      if (state === undefined) {
+        try { state = (options.managerForJob?.(jobId) ?? manager).store.get(jobId).state; }
+        catch { /* The caller still gets the jobId. */ }
+      }
+      return JSON.stringify({ ...advanced, jobId, ...(state !== undefined ? { state } : {}) });
+    }
     const watched = await (options.managerForJob?.(jobId) ?? manager).watch(jobId, undefined, {
       unlimited: true,
       untilNextEvent: {

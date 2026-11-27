@@ -8,6 +8,8 @@ export interface JobsConfig {
   /** Maximum machine-wide job creations per 60-minute rolling window (0 disables). */
   maxLaunchesPerHour: number;
   wakeHold: boolean;
+  /** When false, launch and advancing tools that omit wait return immediately. AGENTS_JOBS_WAIT=0|1 wins; unset waits. */
+  defaultWait?: boolean;
   /** Minutes between CLI version/sign-in checks and usage probes (AC / battery). */
   usage?: { intervalMin?: number; batteryIntervalMin?: number };
   /** Terminal jobs older than this many days are pruned (startup and hourly). */
@@ -49,6 +51,12 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   const retentionDays = Number(env.AGENTS_JOBS_RETENTION_DAYS ?? config.retention?.terminalDays ?? 7);
   if (!Number.isFinite(retentionDays) || retentionDays <= 0)
     throw new Error('AGENTS_JOBS_RETENTION_DAYS / retention.terminalDays must be a positive number');
+  const rawWait: unknown = env.AGENTS_JOBS_WAIT?.trim() ? env.AGENTS_JOBS_WAIT.trim().toLowerCase() : config.defaultWait;
+  let defaultWait: boolean | undefined;
+  if (rawWait === undefined || rawWait === null) defaultWait = undefined;
+  else if (rawWait === true || rawWait === '1' || rawWait === 'true') defaultWait = true;
+  else if (rawWait === false || rawWait === '0' || rawWait === 'false') defaultWait = false;
+  else throw new Error('AGENTS_JOBS_WAIT must be 0, 1, true or false, and defaultWait must be a boolean');
   const connectors = config.connectors ?? {};
   const transport = env.AGENTS_JOBS_CODEX_TRANSPORT ?? connectors.codex?.defaultTransport ?? 'app-server';
   if (transport !== 'exec' && transport !== 'app-server')
@@ -78,6 +86,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
     maxLaunchesPerHour,
     retentionDays,
     wakeHold: config.wakeHold ?? true,
+    defaultWait,
     connectors,
     usage: config.usage,
     workerEnv,

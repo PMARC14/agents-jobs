@@ -40,13 +40,13 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 
 | Tool | Behavior |
 | --- | --- |
-| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. |
+| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. Pass `wait: false` to return `{ jobId, state, advisory }` at once (see [Non-blocking calls](#non-blocking-calls)). |
 | `agent_status` | Read compact state, capabilities, latest `seq` and last activity. Set `verbose: true` for raw events and stderr. Omit `jobId` for compact live jobs across connectors. |
 | `agent_result` | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line. `waitSec` is 0–10. Marks stopped output collected. |
 | `agent_follow` | Wait for the next stop, pause, question or approval. `maxWaitSec` defaults to 1800 seconds and allows up to 7200. |
 | `agent_message` | Steer a running worker or resume a stopped native session as a new job. See [Messages and input](#messages-and-input). |
-| `agent_resume` | Resume a stopped session with a nonblank message. |
-| `agent_answer` | Answer with `answer` and optional `qid`, or respond to a pending approval with `decision`. |
+| `agent_resume` | Resume a stopped session with a nonblank message. Accepts `wait`. |
+| `agent_answer` | Answer with `answer` and optional `qid`, or respond to a pending approval with `decision`. Accepts `wait`. |
 | `agent_stop` | Stop an owned process tree. Allow 30 seconds for Windows cleanup (10 elsewhere), plus up to 3 seconds for native interruption, and report unconfirmed cleanup (R1). |
 | `agent_list` | List recent jobs across connectors. The default is 50 and the maximum is 100. |
 | `agent_read` | Page saved `prompt`, `stdout`, `stderr`, `final`, `patch`, `verify`, `reasoning` or `notes`. |
@@ -159,7 +159,18 @@ Each persisted question, approval, pause or stop advances the job's monotonic `s
 
 Task IDs can differ from job IDs. Records persist under `tasks/` with immutable completed results. Reads and polling reconcile terminal records written by another server, settle pending `tasks/result` calls and notify clients. Tasks route by job connector. `tasks/list` covers both connectors. Poll guidance is 15 seconds. TTL is `null`.
 
-Without task augmentation, advancing calls wait for the next event with no two-hour deadline. Explicit follows retain their wait limit. With a progress token, watches report local transitions and heartbeat at most every 20 seconds. Cancelling a launch task stops its owned worker. Cancelling a watch or follow task ends only observation. Disconnects end local waits. Active workers continue saving results.
+Without task augmentation, advancing calls wait for the next event with no two-hour deadline unless `wait` is false (see [Non-blocking calls](#non-blocking-calls)). Explicit follows retain their wait limit. With a progress token, watches report local transitions and heartbeat at most every 20 seconds. Cancelling a launch task stops its owned worker. Cancelling a watch or follow task ends only observation. Disconnects end local waits. Active workers continue saving results.
+
+### Non-blocking calls
+
+Clients without MCP Tasks support (for example agy, plain Codex CLI and most other MCP clients) freeze the orchestrator's turn for the whole job, or hit their own tool timeout, when a call waits. `<p>_agent`, `agent_retry`, `agent_resume`, `agent_answer` and `agent_message` (when it resumes a stopped session) accept `wait`:
+
+- **`wait: false`:** return at once with `{ jobId, state, advisory? }` (plus the launch's own fields such as `warning`, and `delivered` for `agent_message`) without waiting for the next stop, pause, question or approval. For `agent_answer` that resumes an expired question, `jobId` is the new job. Steering messages already return immediately.
+- **`wait: true`:** wait for the next event, as before.
+- **Omitted:** use the server default. It is waiting, unless `config.json` sets `"defaultWait": false` or the environment sets `AGENTS_JOBS_WAIT=0` (`1`, `true` and `false` also work; the environment wins). Set the default for a whole client in its MCP `env`.
+- **Tasks clients:** an explicit `wait: false` also wins over automatic task creation: the client gets the plain result, not a task. The `defaultWait` setting does not suppress tasks.
+
+Polling pattern: launch with `wait: false`, keep the `jobId`, then call `agent_follow` with `maxWaitSec` below the client's tool timeout (or `agent_status`) until the state is final, and read it with `agent_result`. `agent_follow` returns `timedOut: true` when the window passes with no event, so repeat it. Cancelling or timing out a follow never stops the job.
 
 ## Store and configuration
 
@@ -172,6 +183,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
   "maxJobs": 8,
   "maxLaunchesPerHour": 40,
   "wakeHold": true,
+  "defaultWait": true,
   "workerEnv": { "allow": [] },
   "connectors": {
     "codex": { "enabled": true, "defaultTransport": "app-server" },
@@ -181,6 +193,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 }
 ```
 
+- **Default wait.** `defaultWait` (`AGENTS_JOBS_WAIT` overrides; unset waits) sets what an omitted `wait` means on launch and advancing tools. See [Non-blocking calls](#non-blocking-calls).
 - **Launch cap.** `maxLaunchesPerHour` (default 40; `AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR` overrides; `0` disables) counts machine-wide job creations in a rolling 60-minute window: launches, retries, resumes and follow-ups on every connector. A launch over the cap fails fast with the count, the cap and when the oldest counted launch ages out. Management calls, idempotent duplicates and expired-question answers are exempt.
 - **Worker environment.** Workers and `verify` commands receive an allowlisted environment, not the server's: OS, temp, locale, proxy, Node and nvm variables, plus the CLIs' own auth variables (`CODEX_HOME`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`). Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` never pass, with one exception: `claude` workers and the `/usage` probe keep Claude's own auth and config variables (`ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`, `CLAUDE_CONFIG_DIR`, `CLOUD_ML_REGION`, `VERTEX_REGION_*` and the `AWS_*` credential, region and profile variables), while nested-session markers such as `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_SSE_PORT` stay stripped. Add names with `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.
 
