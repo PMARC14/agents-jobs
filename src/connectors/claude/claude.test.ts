@@ -128,8 +128,13 @@ test('claude: normalizeOptions defaults to sonnet and validates the model and ef
   assert.deepEqual(connector.normalizeOptions({}), { model: 'sonnet', effort: undefined });
   assert.deepEqual(connector.normalizeOptions({ model: 'opus', effort: 'max' }), { model: 'opus', effort: 'max' });
   assert.equal(connector.normalizeOptions({ model: 'claude-opus-5-5' }).model, 'claude-opus-5-5');
-  assert.throws(() => connector.normalizeOptions({ model: 'gpt-6-astra' }), /claude does not support model: gpt-6-astra.*opus, sonnet, haiku/);
-  assert.throws(() => connector.normalizeOptions({ model: 'gemini-4-argon' }), /does not support model/);
+  // Any CLI alias, suffix or full ID passes; the CLI rejects unknown models.
+  for (const model of ['opusplan', 'sonnet[1m]', 'opus[1m]', 'best', 'claude-sonnet-4-5@20250929', 'anthropic.claude-3:0', 'gpt-6-astra'])
+    assert.equal(connector.normalizeOptions({ model }).model, model);
+  // Anything that could be read as a flag, or is not one plain token, is rejected.
+  for (const model of ['', '-p', '--dangerously-skip-permissions', 'two words', 'a;b', 'opus\n', '$(x)', '[1m]', '.hidden'])
+    assert.throws(() => connector.normalizeOptions({ model }), /claude does not support model: .*alias|claude does not support model/, model);
+  assert.throws(() => connector.normalizeOptions({ model: '-p' }), /opus, sonnet, haiku/);
   assert.throws(() => connector.normalizeOptions({ effort: 'ultra' }), /does not support effort: ultra/);
   assert.deepEqual(connector.unsupportedOptions, {
     approvals: ['on-request'], transport: ['app-server'], effort: ['ultra'],
