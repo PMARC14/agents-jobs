@@ -61,7 +61,7 @@ Management tools look up `jobId` in the shared store and dispatch to its connect
 
 Results and file pages cap text at 20,000 characters. Stopped jobs without final text include bounded diagnostics.
 
-`health` skips connectors disabled in `config.json` when it builds `issues` and `status`. Top-level `status` is `healthy` when every enabled connector is `ready`, `degraded` when at least one is launchable and another is not (for example `cli_missing`; disable connectors you do not use to read `healthy`), and `unhealthy` only when none is launchable.
+`health` skips connectors disabled in `config.json` when it builds `issues` and `status`. Top-level `status` is `healthy` when at least one connector is launchable and every installed enabled connector is `ready`, `degraded` when at least one is launchable and an installed enabled connector is `needs_login`, `cli_unusable` or `error`, and `unhealthy` when none is launchable. An enabled connector with `cli_missing` counts as not in use: it stays in `summary` and `issues` but does not change `status`. If every connector is disabled, `issues` says `no connector enabled`.
 
 `health` includes a top-level `summary` with one line per connector. Each connector reports `state`, `message`, `installed`, `authenticated` (`null` when unknown) and `launchable` (ready and enabled). For any state except `ready`, follow `nextStep`.
 

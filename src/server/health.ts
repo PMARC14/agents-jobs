@@ -84,10 +84,11 @@ export async function buildHealthStatus(
   );
   const reports = Object.fromEntries(checks);
   const enabled = checks.map(([, report]) => report).filter(report => report.jobsEnabled);
+  if (!enabled.length) issues.push('no connector enabled');
   const launchable = enabled.filter(report => report.launchable).length;
-  // healthy: every enabled connector is ready; degraded: some launchable; unhealthy: none launchable.
-  const status =
-    launchable === 0 ? 'unhealthy' : launchable === enabled.length && !issues.length ? 'healthy' : 'degraded';
+  // An enabled connector whose CLI is missing counts as not in use. Any other non-ready enabled connector degrades.
+  const broken = enabled.some(report => report.state !== 'ready' && report.state !== 'cli_missing');
+  const status = launchable === 0 ? 'unhealthy' : broken ? 'degraded' : 'healthy';
   return {
     status,
     summary: Object.entries(reports).map(([id, report]) => {
@@ -104,7 +105,7 @@ export async function buildHealthStatus(
 export const healthTool: UnifiedTool = {
   name: 'health',
   description:
-    'Check each enabled connector: ready, needs_login, cli_missing (connector off) or cli_unusable, with the next step, plus model IDs and job configuration. status is healthy (all enabled connectors ready), degraded (some launchable) or unhealthy (none launchable).',
+    'Check each enabled connector: ready, needs_login, cli_missing (connector off) or cli_unusable, with the next step, plus model IDs and job configuration. status is healthy (something is launchable and every installed enabled connector is ready; missing CLIs do not count), degraded (something is launchable but an installed enabled connector needs login, is unusable or errored) or unhealthy (none launchable).',
   zodSchema: z.object({ verbose: z.boolean().default(false) }),
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   execute: async () => {

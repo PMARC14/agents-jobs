@@ -109,22 +109,65 @@ test('health separates ready, signed-out and missing-CLI connectors with next st
   }
 });
 
-test('health is degraded when one enabled connector is launchable and another is missing', async t => {
+test('health ignores missing CLIs: only claude installed and ready is healthy', async t => {
   const f = fixture();
   try {
+    const claude = connectors.find(entry => entry.id === 'claude')!;
     const codex = connectors.find(entry => entry.id === 'codex')!;
     const agy = connectors.find(entry => entry.id === 'agy')!;
-    t.mock.method(codex.connector, 'detect', async () => ({ available: true, exe: 'fake' }));
+    t.mock.method(claude.connector, 'detect', async () => ({ available: true, exe: 'fake' }));
+    for (const entry of [codex, agy])
+      t.mock.method(entry.connector, 'detect', async () => ({
+        available: false,
+        state: 'cli_missing' as const,
+        reason: `${entry.id} CLI not found`,
+      }));
+    for (const entry of [claude, codex, agy]) t.mock.method(entry.connector, 'models', async () => []);
+    const status = await buildHealthStatus([claude, codex, agy], readConfig({ AGENTS_JOBS_HOME: f.home }));
+    assert.equal(status.status, 'healthy');
+    assert.equal(status.issues.length, 2);
+    assert.ok(status.summary.some(line => line.startsWith('codex: cli_missing')));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('health is degraded when a launchable connector sits beside a signed-out one', async t => {
+  const f = fixture();
+  try {
+    const claude = connectors.find(entry => entry.id === 'claude')!;
+    const agy = connectors.find(entry => entry.id === 'agy')!;
+    t.mock.method(claude.connector, 'detect', async () => ({ available: true, exe: 'fake' }));
     t.mock.method(agy.connector, 'detect', async () => ({
       available: false,
-      state: 'cli_missing' as const,
-      reason: 'Antigravity CLI not found',
+      state: 'needs_login' as const,
+      reason: 'agy is not signed in',
     }));
-    t.mock.method(codex.connector, 'models', async () => []);
+    t.mock.method(claude.connector, 'models', async () => []);
     t.mock.method(agy.connector, 'models', async () => []);
-    const status = await buildHealthStatus([codex, agy], readConfig({ AGENTS_JOBS_HOME: f.home }));
+    const status = await buildHealthStatus([claude, agy], readConfig({ AGENTS_JOBS_HOME: f.home }));
     assert.equal(status.status, 'degraded');
-    assert.equal(status.issues.length, 1);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('health is unhealthy with the issue "no connector enabled" when every connector is disabled', async t => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      join(f.home, 'config.json'),
+      JSON.stringify({ connectors: { codex: { enabled: false }, agy: { enabled: false } } })
+    );
+    const codex = connectors.find(entry => entry.id === 'codex')!;
+    const agy = connectors.find(entry => entry.id === 'agy')!;
+    for (const entry of [codex, agy]) {
+      t.mock.method(entry.connector, 'detect', async () => ({ available: true, exe: 'fake' }));
+      t.mock.method(entry.connector, 'models', async () => []);
+    }
+    const status = await buildHealthStatus([codex, agy], readConfig({ AGENTS_JOBS_HOME: f.home }));
+    assert.equal(status.status, 'unhealthy');
+    assert.deepEqual(status.issues, ['no connector enabled']);
   } finally {
     f.cleanup();
   }
