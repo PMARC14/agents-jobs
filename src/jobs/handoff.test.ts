@@ -25,6 +25,34 @@ function pair(f: ReturnType<typeof fixture>) {
   return { codex, agy, managers: { codex, agy } as Record<string, JobManager>, dispose: () => Promise.all([codex.dispose(), agy.dispose()]) };
 }
 
+test('handoffSource reads old claude records as the orchestrator and job ids as jobs', async () => {
+  const { handoffSource } = await import('./handoff.js');
+  assert.deepEqual(handoffSource('orchestrator'), { kind: 'orchestrator' });
+  // Records written before the claude connector existed: 'claude' meant a Claude Code hand-off, never a job id (job ids are UUIDs).
+  assert.deepEqual(handoffSource('claude'), { kind: 'orchestrator' });
+  const uuid = '3f2c1a9e-5b7d-4c11-9a0e-2d6f8b1c4e77';
+  assert.deepEqual(handoffSource(uuid), { kind: 'job', jobId: uuid });
+  assert.equal(handoffSource(undefined), undefined);
+});
+
+test('status reports an old claude hand-off record as the orchestrator and a failover record as the old job id', async () => {
+  const f = fixture();
+  const m = pair(f);
+  try {
+    await m.codex.initialize();
+    m.codex.store.create(meta(f.home, { id: 'old-claude-record', connector: 'codex', state: 'completed', handoffFrom: 'claude' }), 'p');
+    m.codex.store.create(meta(f.home, { id: 'failover-record', connector: 'codex', state: 'completed', handoffFrom: 'job-abc' }), 'p');
+    assert.equal(((await m.codex.status('old-claude-record')) as any).handoffFrom, 'orchestrator');
+    assert.equal(((await m.codex.status('old-claude-record', true)) as any).handoffFrom, 'orchestrator');
+    assert.equal(((await m.codex.status('failover-record')) as any).handoffFrom, 'job-abc');
+    m.codex.store.create(meta(f.home, { id: 'plain', connector: 'codex', state: 'completed' }), 'p');
+    assert.equal('handoffFrom' in ((await m.codex.status('plain')) as object), false);
+  } finally {
+    await m.dispose();
+    f.cleanup();
+  }
+});
+
 test('a cross-connector retry keeps the original task, not a hand-off the old prompt already opened with', async () => {
   const f = fixture();
   const m = pair(f);
@@ -102,9 +130,11 @@ for (const [from, to] of [['codex', 'agy'], ['agy', 'codex']] as const) {
       const job = await manager.start({ prompt: 'finish the task', cwd, mode: 'write', handoff: { summary: 'Claude fixed the lexer; parser remains.', transcriptPath: transcript } });
       await until(() => manager.store.get(job.jobId).state === 'completed', 'worker done');
       const meta = manager.store.get(job.jobId);
-      assert.equal(meta.handoffFrom, 'claude');
+      assert.equal(meta.handoffFrom, 'orchestrator');
+      const status = await manager.status(job.jobId) as { handoffFrom?: string };
+      assert.equal(status.handoffFrom, 'orchestrator');
       const prompt = manager.store.read(job.jobId, 'prompt');
-      assert.match(prompt, /^## Hand-off from Claude Code\nClaude fixed the lexer; parser remains\./);
+      assert.match(prompt, /^## Hand-off from the orchestrator\nClaude fixed the lexer; parser remains\./);
       assert.ok(prompt.includes(`Read the transcript at ${transcript} for detail; it is read-only.`));
       assert.ok(prompt.endsWith('## Task\nfinish the task'));
       assert.ok(!prompt.includes('SECRET-TRANSCRIPT-BODY'), 'the transcript is referenced, never copied');

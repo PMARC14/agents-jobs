@@ -3,7 +3,20 @@ import type { JobMeta } from './connector.js';
 import { readConfig } from './config.js';
 import { gitGroup } from './worktree.js';
 
-/** Hand-off summaries between connectors and between Claude Code and a worker. */
+/** Hand-off summaries between connectors and between the orchestrator (any MCP client driving the jobs) and a worker. */
+
+/** `handoffFrom` value of a hand-off from the orchestrator (the client launching the job). */
+export const ORCHESTRATOR = 'orchestrator';
+
+/**
+ * Where a job's `handoffFrom` points. Failover records hold a job ID (a UUID). Records written before the
+ * claude connector existed hold the literal `claude` for a Claude Code hand-off; that is never a job ID,
+ * so it is read as the orchestrator, not as the claude connector.
+ */
+export function handoffSource(handoffFrom?: string): { kind: 'orchestrator' } | { kind: 'job'; jobId: string } | undefined {
+  if (!handoffFrom) return undefined;
+  return handoffFrom === ORCHESTRATOR || handoffFrom === 'claude' ? { kind: 'orchestrator' } : { kind: 'job', jobId: handoffFrom };
+}
 
 export const FAILOVER_LIMIT = 4096;
 export const CLAUDE_LIMIT = 2048;
@@ -113,11 +126,11 @@ export function validateTranscript(path: string): void {
   if (!stat.isFile()) throw new Error(`handoff.transcriptPath is not a file: ${path}`);
 }
 
-/** Section prepended to a worker prompt for a Claude Code hand-off. The transcript is referenced, never copied. */
-export function claudeToWorkerHandoff(handoff: { summary: string; transcriptPath?: string }): string {
+/** Section prepended to a worker prompt for an orchestrator hand-off. The transcript is referenced, never copied. */
+export function orchestratorToWorkerHandoff(handoff: { summary: string; transcriptPath?: string }): string {
   if (handoff.transcriptPath) validateTranscript(handoff.transcriptPath);
   return [
-    '## Hand-off from Claude Code',
+    '## Hand-off from the orchestrator',
     handoff.summary.trim(),
     ...(handoff.transcriptPath ? ['', `Read the transcript at ${handoff.transcriptPath} for detail; it is read-only.`] : []),
     '',
@@ -126,8 +139,8 @@ export function claudeToWorkerHandoff(handoff: { summary: string; transcriptPath
   ].join('\n');
 }
 
-/** Compact hand-off for Claude Code to continue a worker's job; about 2 KB at most. */
-export function workerToClaudeHandoff(input: JobHandoffInput & { question?: string }): string {
+/** Compact hand-off for the orchestrator to continue a worker's job; about 2 KB at most. */
+export function workerToOrchestratorHandoff(input: JobHandoffInput & { question?: string }): string {
   const { job } = input;
   const open = [
     input.question ? `Waiting on: ${clip(input.question, 300)}` : '',
