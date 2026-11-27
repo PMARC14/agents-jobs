@@ -43,6 +43,7 @@ import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
 import { advisory, finishUsage, stampUsage } from './scheduling.js';
 import { expiredQuestion } from './question-expiry.js';
+import { createPosixShellResolver } from './shell.js';
 import { readAnswerFile } from './question-claim.js';
 import { changedFiles, orchestratorToWorkerHandoff, failoverHandoff, handoffSource, ORCHESTRATOR, stripHandoff, workerToOrchestratorHandoff, type JobHandoffInput } from './handoff.js';
 
@@ -95,8 +96,9 @@ export interface StartOptions {
 
 const sleep = (ms: number) => new Promise(resolveResult => setTimeout(resolveResult, ms));
 let gitBash: Promise<string | undefined> | undefined;
+const posixShell = createPosixShellResolver();
 async function verifyShell(): Promise<string> {
-  if (process.platform !== 'win32') return 'bash';
+  if (process.platform !== 'win32') return posixShell();
   const override = process.env.AGENTS_JOBS_BASH || process.env.CLAUDE_CODE_GIT_BASH_PATH;
   if (override) {
     if (!win32.isAbsolute(override)) throw new Error('Git Bash override must be an absolute path');
