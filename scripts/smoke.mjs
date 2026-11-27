@@ -108,6 +108,12 @@ function parseArgs(argv) {
   }
 
   // Without --only, --require alone also limits the run; with neither, every connector runs.
+  if (only) {
+    const outside = [...required].filter(id => !only.includes(id));
+    if (outside.length) {
+      throw new Error(`--require ${outside.join(',')} is not in --only ${only.join(',')}; add it to --only or drop --only`);
+    }
+  }
   const selected = only ?? (required.size ? [...required] : [...ALL_CONNECTORS]);
   return { only: new Set(selected), required, timeoutSec, full, keep };
 }
