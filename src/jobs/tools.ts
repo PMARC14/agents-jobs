@@ -22,6 +22,15 @@ const waitField = z
     'false returns immediately with jobId and state instead of waiting for the next stop, pause, question or approval; then poll with agent_status or agent_follow (maxWaitSec below your tool timeout). Pass false when your client has no MCP Tasks support or a short tool timeout. Omitted uses the server default (config defaultWait or AGENTS_JOBS_WAIT, otherwise wait).'
   );
 
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const EFFORT_NOTE = 'Reasoning effort; the accepted values depend on the connector (a connector rejects values it does not support).';
+
+/** The options a connector accepts: the full list minus what its `unsupportedOptions` names. */
+function supported<const T extends readonly [string, ...string[]]>(all: T, unsupported: readonly unknown[] = []): [T[number], ...T[number][]] {
+  const values = all.filter(value => !unsupported.includes(value));
+  return (values.length ? values : [all[0]]) as [T[number], ...T[number][]];
+}
+
 /** Display name of a connector prefix in titles and descriptions. */
 export const connectorLabel = (prefix: string): string =>
   prefix === 'codex' ? 'Codex' : prefix === 'claude' ? 'Claude' : prefix;
@@ -56,8 +65,11 @@ export function registerJobTools(
     ) => Promise<unknown>
   ) => {
     if (name !== 'agent' && registry.some(tool => tool.name === name)) return;
-    if (!sharedSchemas.has(name)) sharedSchemas.set(name, schema);
-    schema = sharedSchemas.get(name)!;
+    // The launch schema is per connector; every other tool shares one schema across connectors.
+    if (name !== 'agent') {
+      if (!sharedSchemas.has(name)) sharedSchemas.set(name, schema);
+      schema = sharedSchemas.get(name)!;
+    }
     registry.push({
       name: name === 'agent' ? `${prefix}_agent` : name,
       title: name === 'agent' ? `${label} agent` : `Agent: ${name.slice('agent_'.length)}`,
@@ -75,9 +87,19 @@ export function registerJobTools(
       },
     });
   };
+  const connector = manager.connector;
+  const unsupported = connector.unsupportedOptions ?? {};
+  const transports = supported(['exec', 'app-server'] as const, unsupported.transport);
+  const approvalValues = supported(['never', 'on-request'] as const, unsupported.approvals);
+  const approvalsText =
+    approvalValues.length === 1
+      ? 'never preserves headless permissions. This connector has no interactive approvals; use a mode that fits the work.'
+      : connector.capabilities?.approvals === 'native'
+        ? `never preserves headless permissions; on-request uses ${label} native approvals on the app-server transport.`
+        : 'never preserves headless permissions; on-request is experimental and uses approval hooks, where a missing hook is detected after one tool call runs; prefer a connector with native approvals for approval-dependent work.';
   add(
     'agent',
-    `Launch a background ${label} agent. Returns an MCP task when supported; otherwise waits until it stops, pauses, or needs input. ${WAIT_HINT} Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${prefix === 'codex' ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
+    `Launch a background ${label} agent. Returns an MCP task when supported; otherwise waits until it stops, pauses, or needs input. ${WAIT_HINT} Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${transports.includes('app-server') ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
     z
       .object({
         prompt: z
@@ -109,7 +131,7 @@ export function registerJobTools(
           .optional()
           .describe('Explicit CLI model; omitted uses the configured default.'),
         effort: z
-          .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+          .enum(supported(EFFORTS, unsupported.effort))
           .optional()
           .describe('Requested model reasoning effort.'),
         label: z
@@ -129,9 +151,13 @@ export function registerJobTools(
           .optional()
           .describe('Native CLI session ID to resume, from an earlier result.'),
 
-          transport: z.enum(['exec', 'app-server']).optional().describe('Use app-server for steering and interactive approvals; omitted uses the configured default (app-server).'),
+          transport: z.enum(transports).optional().describe(
+            transports.length === 1
+              ? `${transports[0]} is the only transport this connector supports; omitted uses it.`
+              : `Use app-server for steering and interactive approvals; omitted uses the configured default (${connector.defaultTransport ?? 'exec'}).`
+          ),
           approvalTimeoutMin: z.number().positive().default(30),
-          approvals: z.enum(['never', 'on-request']).default('never').describe('never preserves headless permissions; on-request uses Codex native approvals or experimental agy hooks, where a missing hook is detected after one tool call runs; use Codex for approval-dependent work.'),
+          approvals: z.enum(approvalValues).default('never').describe(approvalsText),
 
         wait: waitField,
         idempotencyKey: z.string().min(1).optional(),
@@ -139,7 +165,7 @@ export function registerJobTools(
         handoff: z.object({
           summary: z.string().min(1).max(20000),
           transcriptPath: z.string().min(1).optional().describe('Existing local file the worker may read for detail; read-only, never copied.'),
-        }).optional().describe('Hand-off from Claude Code: the summary is prepended to the prompt and the job records handoffFrom: claude.'),
+        }).optional().describe('Hand-off from the orchestrator (the agent or client launching this job): the summary is prepended to the prompt and the job records handoffFrom: orchestrator.'),
         handoffFrom: z.string().min(1).optional().describe('Stopped, paused or failed job to continue. Another connector gets a compact hand-off summary; the same connector resumes its native session.'),
         stallTimeoutMin: z.number().min(0).default(15),
         onStall: z.enum(['report', 'kill']).default('report'),
@@ -168,7 +194,7 @@ export function registerJobTools(
     z.object({
       jobId,
       includeReasoning: z.boolean().default(false),
-      handoff: z.boolean().default(false).describe('Return a compact hand-off (about 2 KB: state, work done, files changed, open questions, resume line) for Claude Code to continue the work.'),
+      handoff: z.boolean().default(false).describe('Return a compact hand-off (about 2 KB: state, work done, files changed, open questions, resume line) for the orchestrator to continue the work.'),
       waitSec: z
         .number()
         .min(0)
@@ -218,7 +244,7 @@ export function registerJobTools(
       wait: waitField,
       mode: z.enum(['read', 'write', 'trusted', 'full']).optional(),
       model: z.string().optional(),
-      effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']).optional(),
+      effort: z.enum(EFFORTS).optional().describe(EFFORT_NOTE),
       timeoutMin: z.number().positive().optional(),
     }),
     (manager, { jobId, message, ...overrides }) => manager.message(jobId, message, overrides)
@@ -234,7 +260,7 @@ export function registerJobTools(
         .describe('Follow-up instructions for the stopped session.'),
       mode: z.enum(['read', 'write', 'trusted', 'full']).optional(),
       model: z.string().optional(),
-      effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']).optional(),
+      effort: z.enum(EFFORTS).optional().describe(EFFORT_NOTE),
       timeoutMin: z.number().positive().optional(),
     }),
     (manager, { jobId, message, ...overrides }) => manager.send(jobId, message, overrides)

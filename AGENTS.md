@@ -3,7 +3,7 @@
 `agents-jobs` is a TypeScript ESM MCP server for Codex and agy background workers. Shared behavior lives in `src/jobs`; adapters live in `src/connectors`.
 
 - Use two-space indentation, single quotes and `.js` import extensions.
-- Add a connector folder and an entry in `src/connectors/index.ts`. Keep one shared tool schema.
+- Add a connector folder and an entry in `src/connectors/index.ts`. Keep the `agent_*` management tool schemas shared; each `<p>_agent` launch schema is built per connector from its `unsupportedOptions` (`src/jobs/tools.ts`).
 - Keep Windows process creation behind audited hidden-window paths in `src/jobs/proc.ts`.
 - Run `npm test` sequentially for the build and fake-worker suite. Use concurrent runs for deliberate load tests. Run `npm run lint` to type-check.
 - Update `docs/agents-jobs.md` when behavior changes; keep each rule in one place.

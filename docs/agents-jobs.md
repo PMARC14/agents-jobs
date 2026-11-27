@@ -1,6 +1,6 @@
 # Background agents
 
-`agents` runs Codex, agy and Claude jobs through one MCP server. All connectors share the launch schema, queue, job store and worktree manager. See [design rationale](agents-jobs.reasoning.md) for the numbered decisions.
+`agents` runs Codex, agy and Claude jobs through one MCP server. All connectors share the queue, job store, worktree manager and every `agent_*` tool schema. Each `<p>_agent` launch schema is built per connector (see [Tools](#tools)). See [design rationale](agents-jobs.reasoning.md) for the numbered decisions.
 
 ## Contents
 
@@ -40,7 +40,7 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 
 | Tool | Behavior |
 | --- | --- |
-| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. Pass `wait: false` to return `{ jobId, state, advisory }` at once (see [Non-blocking calls](#non-blocking-calls)). |
+| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. The schema is built per connector: the enum values a connector lists in `unsupportedOptions` (`effort: ultra`, `transport: app-server`, `approvals: on-request`) are absent from its schema, and its `transport` and `approvals` text describes that connector. The `effort` on `agent_message` and `agent_resume` stays broad, because those tools dispatch by job; the connector rejects unsupported values. Pass `wait: false` to return `{ jobId, state, advisory }` at once (see [Non-blocking calls](#non-blocking-calls)). |
 | `agent_status` | Read compact state, capabilities, latest `seq` and last activity. Set `verbose: true` for raw events and stderr. Omit `jobId` for compact live jobs across connectors. |
 | `agent_result` | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line. `waitSec` is 0–10. Marks stopped output collected. |
 | `agent_follow` | Wait for the next stop, pause, question or approval. `maxWaitSec` defaults to 1800 seconds and allows up to 7200. |
@@ -78,16 +78,16 @@ Launching on an unavailable connector returns the same reason.
 | Setting | Rule |
 | --- | --- |
 | `mode` | Defaults to `read`. See [Execution modes](#execution-modes). Request `full` explicitly. |
-| `model`, `effort` | Omission uses connector defaults. With explicit effort, agy drops the model's `-low`, `-medium`, `-high`, `-xhigh` or `-max` suffix and passes effort separately. Codex preserves the pair. Metadata and immediate results report the resolved pair. Agy rejects `ultra`. |
-| `transport` | Codex defaults to `app-server` and also accepts `exec`. Agy accepts only `exec`. |
-| `approvals` | Defaults to `never`. `on-request` uses native Codex approvals or the experimental [agy approval hook](#agy-approval-hook). |
+| `model`, `effort` | Omission uses connector defaults. With explicit effort, agy drops the model's `-low`, `-medium`, `-high`, `-xhigh` or `-max` suffix and passes effort separately. Codex preserves the pair. Metadata and immediate results report the resolved pair. Agy and Claude reject `ultra`. |
+| `transport` | Codex defaults to `app-server` and also accepts `exec`. Agy and Claude accept only `exec`. |
+| `approvals` | Defaults to `never`. `on-request` uses native Codex approvals or the experimental [agy approval hook](#agy-approval-hook); Claude rejects it. |
 | `approvalTimeoutMin` | Decline unanswered approvals and Codex MCP elicitations after 30 minutes by default. Agy rejects values above the registered hook ceiling. |
 | `timeoutMin` | Positive wall-clock limit. The default is 120 minutes. Cleanup covers descendants. |
 | `stallTimeoutMin`, `onStall` | Defaults to 15 minutes (R10) and `report`. Set the timeout to zero to disable stall detection or set `onStall` to `kill` to stop stalled jobs. |
 | `worktree`, `label` | Request an isolated Git worktree based on `HEAD`. The server sanitizes `label`. |
 | `resumeSession` | Native session to resume in `cwd`. |
 | `category` | Recorded label for the job. |
-| `handoff` | `{ summary, transcriptPath? }` from Claude Code. See [Hand-offs](#hand-offs). |
+| `handoff` | `{ summary, transcriptPath? }` from the orchestrator. See [Hand-offs](#hand-offs). |
 | `handoffFrom` | Stopped job to continue. See [Hand-offs](#hand-offs). |
 | `idempotencyKey` | Reuse a matching recent launch. |
 | `verify`, `verifyTimeoutMin` | Run a shell check after success in `write`, `trusted` or `full`. The default timeout is 10 minutes. |
@@ -219,8 +219,8 @@ Quota snapshots advise launch decisions. Usage percentages and priorities never 
 ## Hand-offs
 
 - **Failover.** `agent_retry` with a different `connector`, or a launch with `handoffFrom: <jobId>` on a different connector, prepends an approximately 4 KB hand-off with the original task, last agent message, progress notes, changed files (`git status`, plus commits since base for worktrees), remaining work, the old job's directory (R3) and its resume line. If the old prompt opened with a hand-off, the new prompt keeps the original task text without nesting. `handoffFrom` on the same connector resumes the native session without a summary. The job records `handoffFrom`.
-- **Claude Code to worker.** `handoff` prepends the summary and `"read the transcript at the path for detail; it is read-only"`. The path must exist and is never copied. The job records `handoffFrom: claude`.
-- **Worker to Claude Code.** `agent_result` with `handoff: true` returns about 2 KB with state, work done, files changed, open questions and the native resume line.
+- **Orchestrator to worker.** The orchestrator is the client driving the jobs (Claude Code, agy, Codex or another MCP client). `handoff` prepends a `## Hand-off from the orchestrator` section with the summary and `"read the transcript at the path for detail; it is read-only"`. The path must exist and is never copied. The job records `handoffFrom: orchestrator`; job records from before the claude connector hold `claude` for the same thing, and status reports them as `orchestrator`. A failover records the old job ID instead.
+- **Worker to orchestrator.** `agent_result` with `handoff: true` returns about 2 KB with state, work done, files changed, open questions and the native resume line.
 
 Wake holds inhibit sleep while jobs run. Windows Modern Standby can also hold the display. Set `wakeHold: false` to disable.
 
@@ -269,7 +269,7 @@ Every mode but `full` also allows `mcp__agent_bridge__ask_orchestrator` and `mcp
 
 - **Isolation.** Workers load only the worker bridge (`--strict-mcp-config` with a per-job MCP config), so the `agents` server and the user's other MCP servers are absent. User hooks are disabled with `--settings '{"disableAllHooks":true}'`. Launches pass `--permission-prompts none`, so a call that would prompt is denied and the model continues.
 - **Capabilities.** `steering: next-turn` (a steer becomes the next stdin user line), `approvals: none` (`on-request` is rejected), `resume: true`. Approvals through `--permission-prompt-tool` are future work.
-- **Models.** `opus`, `sonnet`, `haiku` or a `claude-*` ID. The default is `sonnet`. `effort` accepts `low`, `medium`, `high`, `xhigh` and `max`. `transport` is not used.
+- **Models.** Any CLI model alias (`opus`, `sonnet`, `haiku`, `opusplan`, `sonnet[1m]`, ...) or full model ID: one token of letters, digits and `._:[]@-` that starts with a letter or digit. The CLI rejects unknown models. The default is `sonnet`. `effort` accepts `low`, `medium`, `high`, `xhigh` and `max`. `transport` is not used.
 - **Quota.** `claude_usage` runs the zero-token `claude -p /usage` probe. Live `rate_limit_event` updates refresh the 5-hour and weekly windows during a job. Only a `rejected` status pauses the plan-wide `claude` scope (every model shares one pool). Warning statuses do not pause. A usage-limit result with no known reset becomes a plain error, not a pause.
 
 ## Update a live installation

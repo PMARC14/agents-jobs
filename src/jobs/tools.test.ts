@@ -98,3 +98,63 @@ test('registered tools execute the manager and return JSON results', async () =>
     f.cleanup();
   }
 });
+
+test('each connector gets a launch schema without the options it does not support', async () => {
+  const f = fixture();
+  const { CodexConnector } = await import('../connectors/codex/codex.js');
+  const { AgyConnector } = await import('../connectors/agy/agy.js');
+  const { ClaudeConnector } = await import('../connectors/claude/claude.js');
+  const managers = [new CodexConnector(), new AgyConnector(), new ClaudeConnector()].map(connector => new JobManager(connector, f.config));
+  try {
+    const launch: Record<string, JobTool> = {};
+    const all: Record<string, JobTool[]> = {};
+    for (const manager of managers) {
+      const prefix = manager.connector.id;
+      all[prefix] = [];
+      registerJobTools(all[prefix], prefix, manager);
+      launch[prefix] = all[prefix][0];
+    }
+    const props = (prefix: string) => (toJSONSchema(launch[prefix].zodSchema, { io: 'input' }) as any).properties;
+    const codex = props('codex');
+    const agy = props('agy');
+    const claude = props('claude');
+    assert.deepEqual(codex.effort.enum, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+    assert.deepEqual(codex.transport.enum, ['exec', 'app-server']);
+    assert.deepEqual(codex.approvals.enum, ['never', 'on-request']);
+    assert.match(codex.transport.description, /default.*app-server/);
+    assert.match(codex.approvals.description, /Codex native approvals/);
+    assert.deepEqual(agy.effort.enum, ['low', 'medium', 'high', 'xhigh', 'max']);
+    assert.deepEqual(agy.transport.enum, ['exec']);
+    assert.deepEqual(agy.approvals.enum, ['never', 'on-request']);
+    assert.doesNotMatch(agy.transport.description, /app-server/);
+    assert.match(agy.approvals.description, /experimental/);
+    assert.deepEqual(claude.effort.enum, ['low', 'medium', 'high', 'xhigh', 'max']);
+    assert.deepEqual(claude.transport.enum, ['exec']);
+    assert.deepEqual(claude.approvals.enum, ['never']);
+    assert.doesNotMatch(JSON.stringify(claude.approvals), /on-request|Codex|agy/);
+    assert.doesNotMatch(JSON.stringify(claude.transport), /app-server/);
+    for (const prefix of ['codex', 'agy', 'claude']) assert.ok(props(prefix).wait, `${prefix} keeps wait`);
+    // The schema is enforced, not only advertised.
+    assert.throws(() => launch.agy.zodSchema.parse({ prompt: 'p', cwd: f.home, effort: 'ultra' }));
+    assert.throws(() => launch.agy.zodSchema.parse({ prompt: 'p', cwd: f.home, transport: 'app-server' }));
+    assert.throws(() => launch.claude.zodSchema.parse({ prompt: 'p', cwd: f.home, approvals: 'on-request' }));
+    assert.equal(launch.codex.zodSchema.parse({ prompt: 'p', cwd: f.home, effort: 'ultra', transport: 'app-server', approvals: 'on-request' }).effort, 'ultra');
+    // Only the launch tool differs; shared tools keep one schema and the broad, connector-dependent effort.
+    const shared = (prefix: string) => all[prefix].slice(1).map(tool => JSON.stringify(toJSONSchema(tool.zodSchema, { io: 'input' })));
+    assert.deepEqual(shared('agy'), shared('codex'));
+    assert.deepEqual(shared('claude'), shared('codex'));
+    for (const name of ['agent_message', 'agent_resume']) {
+      const tool = all.codex.find(t => t.name === name)!;
+      const effort = (toJSONSchema(tool.zodSchema, { io: 'input' }) as any).properties.effort;
+      assert.ok(effort.enum.includes('ultra'));
+      assert.match(effort.description, /connector/i);
+    }
+    // No tool text names Claude Code as the only orchestrator.
+    for (const tool of all.codex) assert.doesNotMatch(`${tool.description} ${JSON.stringify(toJSONSchema(tool.zodSchema, { io: 'input' }))}`, /Claude Code/);
+    assert.match(JSON.stringify(props('codex').handoff), /orchestrator/);
+    assert.doesNotMatch(JSON.stringify(props('codex').handoff), /handoffFrom: claude/);
+  } finally {
+    await Promise.all(managers.map(manager => manager.dispose()));
+    f.cleanup();
+  }
+});

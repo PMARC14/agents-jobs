@@ -77,13 +77,20 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
           'debug_log',
         ].sort()
       );
-      for (const suffix of ['agent', 'usage']) {
-        for (const other of ['agy', 'claude'])
-          assert.deepEqual(
-            tools.find(tool => tool.name === `codex_${suffix}`)!.inputSchema,
-            tools.find(tool => tool.name === `${other}_${suffix}`)!.inputSchema
-          );
-      }
+      // Only the usage tools and the shared agent_* tools have one schema; each launch tool is built per connector.
+      for (const other of ['agy', 'claude'])
+        assert.deepEqual(
+          tools.find(tool => tool.name === 'codex_usage')!.inputSchema,
+          tools.find(tool => tool.name === `${other}_usage`)!.inputSchema
+        );
+      const launchProps = (prefix: string) => (tools.find(tool => tool.name === `${prefix}_agent`)!.inputSchema as any).properties;
+      assert.deepEqual(launchProps('codex').transport.enum, ['exec', 'app-server']);
+      assert.deepEqual(launchProps('codex').effort.enum.slice(-1), ['ultra']);
+      assert.deepEqual(launchProps('agy').transport.enum, ['exec']);
+      assert.ok(!launchProps('agy').effort.enum.includes('ultra'));
+      assert.deepEqual(launchProps('claude').approvals.enum, ['never']);
+      assert.ok(!launchProps('claude').effort.enum.includes('ultra'));
+      for (const prefix of ['codex', 'agy', 'claude']) assert.ok(launchProps(prefix).wait, `${prefix}_agent keeps wait`);
       for (const prefix of ['codex', 'agy']) {
         const result = await client.callTool({
           name: `${prefix}_agent`,
@@ -100,10 +107,9 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
           name: 'agy_agent',
           arguments: { cwd: f.home, prompt: 'fake', [option]: value },
         });
-        assert.match(
-          JSON.stringify(unsupported.content),
-          new RegExp(`agy does not support ${option}: ${value}`)
-        );
+        // The per-connector schema already excludes the value; the server-side check stays as a second line.
+        assert.equal(unsupported.isError, true);
+        assert.match(JSON.stringify(unsupported.content), new RegExp(`${option}|does not support ${option}: ${value}`));
       }
     } finally {
       await client.close();
