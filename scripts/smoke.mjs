@@ -659,6 +659,65 @@ async function checkClaudeSteer(client, ctx, lightModel, report) {
   }
 }
 
+// Resume runs `claude --resume <session>` in a new process; the follow-up must remember the first turn.
+async function checkClaudeResume(client, ctx, lightModel, report) {
+  const beforeIds = new Set(listJobIds(ctx.tempHome));
+  let trackedId;
+  let resumedId;
+  const token = 'PINEAPPLE-7421';
+  try {
+    const base = { cwd: ctx.workDir, mode: 'read', ...(lightModel ? { model: lightModel } : {}), effort: 'low' };
+    const first = await callToolJson(
+      client,
+      'claude_agent',
+      { ...base, prompt: `Remember the code word ${token}. Reply with the single word noted.` },
+      ctx.stepTimeoutMs,
+      p => {
+        trackedId ??= extractJobIdFromProgress(p);
+      }
+    );
+    trackedId ??= first.jobId;
+    if (first.state !== 'completed') throw new Error(`first turn ended with state=${first.state}`);
+    const firstMeta = readJsonSafe(recordPath(ctx.tempHome, first.jobId));
+    if (!firstMeta?.sessionId) throw new Error('first job recorded no sessionId');
+
+    const second = await callToolJson(
+      client,
+      'agent_resume',
+      { jobId: first.jobId, message: 'What was the code word? Reply with just the code word.' },
+      ctx.stepTimeoutMs,
+      p => {
+        resumedId ??= extractJobIdFromProgress(p);
+      }
+    );
+    resumedId ??= second.jobId;
+    if (!second.jobId || second.jobId === first.jobId) {
+      throw new Error(`resume did not start a new job: ${JSON.stringify(second.jobId)}`);
+    }
+    if (second.state !== 'completed') {
+      throw new Error(`resumed job ended with state=${second.state} (${second.error ?? second.reason ?? 'no error'})`);
+    }
+    if (!String(second.final ?? '').includes(token)) {
+      throw new Error(`resumed turn did not remember the first turn: ${JSON.stringify(singleLine(second.final).slice(0, 80))}`);
+    }
+    const secondMeta = readJsonSafe(recordPath(ctx.tempHome, second.jobId));
+    const sessionNote =
+      secondMeta?.sessionId === firstMeta.sessionId
+        ? `same sessionId ${firstMeta.sessionId}`
+        : `sessionId ${firstMeta.sessionId} -> ${secondMeta?.sessionId}`;
+    report(
+      'claude/resume',
+      'PASS',
+      `job ${first.jobId} resumed as ${second.jobId} (${sessionNote}), final=${JSON.stringify(singleLine(second.final).slice(0, 40))}`
+    );
+  } catch (error) {
+    const jobId = resolveNewJobId(ctx.tempHome, beforeIds, trackedId);
+    await safeStopJob(client, resumedId);
+    await safeStopJob(client, jobId);
+    report('claude/resume', 'FAIL', error.message, resumedId ?? jobId);
+  }
+}
+
 async function checkCodexSteer(client, ctx, lightModel, report) {
   const beforeIds = new Set(listJobIds(ctx.tempHome));
   let trackedId;
@@ -746,6 +805,7 @@ function skipConnector(id, reason, full, report) {
   if (id === 'codex' || id === 'claude') {
     report(`${id}/steer`, 'SKIP', full ? reason : 'requires --full');
   }
+  if (id === 'claude') report('claude/resume', 'SKIP', full ? reason : 'requires --full');
 }
 
 async function run() {
@@ -828,8 +888,14 @@ async function run() {
         else await checkCodexSteer(client, ctx, lightModel, report);
       }
       if (id === 'claude') {
-        if (!options.full) report('claude/steer', 'SKIP', 'requires --full');
-        else await checkClaudeSteer(client, ctx, lightModel, report);
+        if (!options.full) {
+          report('claude/steer', 'SKIP', 'requires --full');
+          report('claude/resume', 'SKIP', 'requires --full');
+        }
+        else {
+          await checkClaudeSteer(client, ctx, lightModel, report);
+          await checkClaudeResume(client, ctx, lightModel, report);
+        }
       }
     }
   } finally {
