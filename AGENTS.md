@@ -1,6 +1,6 @@
 # Repository instructions
 
-`agents-jobs` is a TypeScript ESM MCP server for Codex and agy background workers. Shared behavior lives in `src/jobs`; adapters live in `src/connectors`.
+`agents-jobs` is a TypeScript ESM MCP server for Codex, agy and Claude background workers. Shared behavior lives in `src/jobs`; adapters live in `src/connectors`.
 
 - Use two-space indentation, single quotes and `.js` import extensions.
 - Add a connector folder and an entry in `src/connectors/index.ts`. Keep the `agent_*` management tool schemas shared; each `<p>_agent` launch schema is built per connector from its `unsupportedOptions` (`src/jobs/tools.ts`).

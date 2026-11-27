@@ -109,6 +109,61 @@ test('health separates ready, signed-out and missing-CLI connectors with next st
   }
 });
 
+test('health is degraded when one enabled connector is launchable and another is missing', async t => {
+  const f = fixture();
+  try {
+    const codex = connectors.find(entry => entry.id === 'codex')!;
+    const agy = connectors.find(entry => entry.id === 'agy')!;
+    t.mock.method(codex.connector, 'detect', async () => ({ available: true, exe: 'fake' }));
+    t.mock.method(agy.connector, 'detect', async () => ({
+      available: false,
+      state: 'cli_missing' as const,
+      reason: 'Antigravity CLI not found',
+    }));
+    t.mock.method(codex.connector, 'models', async () => []);
+    t.mock.method(agy.connector, 'models', async () => []);
+    const status = await buildHealthStatus([codex, agy], readConfig({ AGENTS_JOBS_HOME: f.home }));
+    assert.equal(status.status, 'degraded');
+    assert.equal(status.issues.length, 1);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('health ignores disabled connectors and is unhealthy only when none is launchable', async t => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      join(f.home, 'config.json'),
+      JSON.stringify({ connectors: { agy: { enabled: false } } })
+    );
+    const codex = connectors.find(entry => entry.id === 'codex')!;
+    const agy = connectors.find(entry => entry.id === 'agy')!;
+    t.mock.method(agy.connector, 'detect', async () => ({
+      available: false,
+      state: 'cli_missing' as const,
+      reason: 'Antigravity CLI not found',
+    }));
+    t.mock.method(codex.connector, 'models', async () => []);
+    t.mock.method(agy.connector, 'models', async () => []);
+    const detect = t.mock.method(codex.connector, 'detect', async () => ({ available: true, exe: 'fake' }));
+    const config = readConfig({ AGENTS_JOBS_HOME: f.home });
+    const ok = await buildHealthStatus([codex, agy], config);
+    assert.equal(ok.status, 'healthy');
+    assert.deepEqual(ok.issues, []);
+    detect.mock.mockImplementation(async () => ({
+      available: false,
+      state: 'cli_missing' as const,
+      reason: 'Codex CLI not found',
+    }));
+    const none = await buildHealthStatus([codex, agy], config);
+    assert.equal(none.status, 'unhealthy');
+    assert.equal(none.issues.length, 1);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('health marks a ready connector launchable unless its jobs are disabled', async t => {
   const f = fixture();
   try {
