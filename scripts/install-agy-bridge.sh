@@ -88,17 +88,6 @@ try {
   const nodePath = resolveNodePath(process.execPath, nvmSymlink);
   const entry = { command: nodePath, args: [bridge], timeoutSeconds: 86500 };
   const orchestratorEntry = { command: nodePath, args: [orchestrator], timeoutSeconds: 86500 };
-  const isLegacyPath = value => typeof value === "string" && /(?:^|\/)(?:Git\/agent-jobs|\.agent-jobs)(?:\/|$)/i.test(value.replace(/\\/g, "/")); // Cleanup: remove pre-rename entries pointing into Git/agent-jobs or .agent-jobs.
-  const isLegacyBridgeEntry = server => object(server) && (isLegacyPath(server.command) || (Array.isArray(server.args) && server.args.some(isLegacyPath)));
-  let removedLegacy = false;
-  if (config.mcpServers) {
-    for (const [key, server] of Object.entries(config.mcpServers)) {
-      if (isLegacyBridgeEntry(server)) {
-        delete config.mcpServers[key];
-        removedLegacy = true;
-      }
-    }
-  }
   let targetLabel = withOrchestrator ? "agent_bridge and agents" : "agent_bridge";
   // Only an `agents` entry that runs this checkout's dist/index.js belongs to this installer.
   const sameFile = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
@@ -117,11 +106,11 @@ try {
         removed.push("agents");
       } else console.log("Kept an agents entry that does not run this checkout's dist/index.js");
     }
-    if (!removed.length && !removedLegacy) {
+    if (!removed.length) {
       console.log("agent_bridge and agents are already absent");
       return;
     }
-    targetLabel = removed.length ? removed.join(" and ") : "legacy entries";
+    targetLabel = removed.join(" and ");
   } else {
     config.mcpServers ??= {};
     if (withOrchestrator && !ownsAgents) {
@@ -131,7 +120,7 @@ try {
     const bridgeUnchanged = JSON.stringify(config.mcpServers.agent_bridge) === JSON.stringify(entry);
     const orchestratorUnchanged =
       !withOrchestrator || JSON.stringify(config.mcpServers.agents) === JSON.stringify(orchestratorEntry);
-    if (!removedLegacy && bridgeUnchanged && orchestratorUnchanged) {
+    if (bridgeUnchanged && orchestratorUnchanged) {
       console.log(`${targetLabel} ${withOrchestrator ? "are" : "is"} already installed`);
       return;
     }

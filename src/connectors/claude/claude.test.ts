@@ -96,7 +96,7 @@ test('claude: env keeps auth and config vars, drops nested-session markers, and 
       CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', ANTHROPIC_VERTEX_PROJECT_ID: 'p', CLOUD_ML_REGION: 'r',
       AWS_REGION: 'us-east-1', AWS_PROFILE: 'prof', CLAUDE_CODE_GIT_BASH_PATH: 'C:/bash.exe',
       CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SSE_PORT: '1234', CLAUDE_CODE_SESSION_ID: 's',
-      CLAUDE_CODE_CHILD_SESSION: '1', GH_TOKEN: 'ghp_planted',
+      CLAUDE_CODE_CHILD_SESSION: '1', GH_TOKEN: 'ghp_planted', IS_SANDBOX: '1',
     };
     const saved = Object.fromEntries(Object.keys(planted).map(name => [name, process.env[name]]));
     Object.assign(process.env, planted);
@@ -110,7 +110,7 @@ test('claude: env keeps auth and config vars, drops nested-session markers, and 
       assert.equal(env.AGENTS_JOBS_HOME, home);
       for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CONFIG_DIR',
         'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION',
-        'AWS_REGION', 'AWS_PROFILE', 'CLAUDE_CODE_GIT_BASH_PATH'])
+        'AWS_REGION', 'AWS_PROFILE', 'CLAUDE_CODE_GIT_BASH_PATH', 'IS_SANDBOX'])
         assert.equal(env[name], planted[name], name);
       for (const name of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_SESSION_ID',
         'CLAUDE_CODE_CHILD_SESSION', 'GH_TOKEN'])
@@ -129,8 +129,11 @@ test('claude: normalizeOptions defaults to sonnet and validates the model and ef
   assert.deepEqual(connector.normalizeOptions({ model: 'opus', effort: 'max' }), { model: 'opus', effort: 'max' });
   assert.equal(connector.normalizeOptions({ model: 'claude-opus-5-5' }).model, 'claude-opus-5-5');
   // Any CLI alias, suffix or full ID passes; the CLI rejects unknown models.
-  for (const model of ['opusplan', 'sonnet[1m]', 'opus[1m]', 'best', 'claude-sonnet-4-5@20250929', 'anthropic.claude-3:0', 'gpt-6-astra'])
+  for (const model of ['opusplan', 'sonnet[1m]', 'opus[1m]', 'best', 'claude-sonnet-4-5@20250929', 'anthropic.claude-3:0'])
     assert.equal(connector.normalizeOptions({ model }).model, model);
+  // Other vendors' models are rejected with a clear message.
+  for (const model of ['gpt-6-astra', 'GPT-6.2-sol', 'gemini-4-neon', 'Gemini-4-hydrogen-medium'])
+    assert.throws(() => connector.normalizeOptions({ model }), new RegExp(`claude cannot run ${model.replace(/\./g, '\\.')}; omit model or use opus/sonnet/haiku or a claude-\\* id`), model);
   // Anything that could be read as a flag, or is not one plain token, is rejected.
   for (const model of ['', '-p', '--dangerously-skip-permissions', 'two words', 'a;b', 'opus\n', '$(x)', '[1m]', '.hidden'])
     assert.throws(() => connector.normalizeOptions({ model }), /claude does not support model: .*alias|claude does not support model/, model);

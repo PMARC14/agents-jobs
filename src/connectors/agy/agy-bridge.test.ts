@@ -117,7 +117,7 @@ test('global bridge installer is idempotent, backs up originals and preserves ot
   }
 });
 
-test('global bridge installer removes legacy bridge entries on install and uninstall', () => {
+test('global bridge installer leaves unrelated servers alone, even under pre-rename-looking paths', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy installer legacy '));
   const config = join(dir, 'mcp_config.json');
   const oldRepo = ['agent', 'jobs'].join('-');
@@ -127,29 +127,21 @@ test('global bridge installer removes legacy bridge entries on install and unins
       encoding: 'utf8',
       windowsHide: true,
     });
-  const seed = () =>
-    writeFileSync(
-      config,
-      JSON.stringify({
-        mcpServers: {
-          other: { command: 'user-command' },
-          old_repo: { command: 'node', args: [`C:\\Users\\test\\Git\\${oldRepo}\\dist\\bridge\\agent-bridge.js`] },
-          old_home: { command: `C:/Users/test/.${oldRepo}/bridge/agent-bridge.js`, args: [] },
-        },
-      })
-    );
+  const servers = {
+    other: { command: 'user-command' },
+    old_repo: { command: 'node', args: [`C:\\Users\\test\\Git\\${oldRepo}\\dist\\bridge\\agent-bridge.js`] },
+    old_home: { command: `C:/Users/test/.${oldRepo}/bridge/agent-bridge.js`, args: [] },
+  };
+  const seed = () => writeFileSync(config, JSON.stringify({ mcpServers: servers }));
   try {
     seed();
     assert.equal(run().status, 0);
-    const installed = JSON.parse(readFileSync(config, 'utf8'));
-    assert.deepEqual(Object.keys(installed.mcpServers).sort(), ['agent_bridge', 'other']);
-    assert.equal(
-      installed.mcpServers.agent_bridge.args[0],
-      fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url))
-    );
+    const { agent_bridge: bridge, ...rest } = JSON.parse(readFileSync(config, 'utf8')).mcpServers;
+    assert.deepEqual(rest, servers);
+    assert.equal(bridge.args[0], fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url)));
     seed();
     assert.equal(run('--uninstall').status, 0);
-    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')).mcpServers, { other: { command: 'user-command' } });
+    assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')).mcpServers, servers);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

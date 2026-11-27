@@ -3,6 +3,8 @@ export const DEFAULT_MODEL = 'sonnet';
 export const MODEL_ALIASES = ['opus', 'sonnet', 'haiku'] as const;
 /** One plain token starting with a letter or digit: aliases, `[1m]` suffixes, full and provider model IDs. */
 export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:[\]@-]*$/;
+/** Other vendors' model IDs: `claude` cannot run these, so reject them before launch. */
+export const FOREIGN_MODEL_PATTERN = /^(gpt|gemini)-/i;
 
 /**
  * Auth and config variables a `claude` worker needs, which `workerEnv` would otherwise strip with its
@@ -18,6 +20,7 @@ export const CLAUDE_ENV_PASSTHROUGH = [
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_GIT_BASH_PATH',
   'CLAUDE_CONFIG_DIR',
+  'IS_SANDBOX', // lets `--dangerously-skip-permissions` run as root in a container
   'CLOUD_ML_REGION',
   'VERTEX_REGION_*',
   'AWS_ACCESS_KEY_ID',

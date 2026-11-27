@@ -12,7 +12,7 @@ import { BRIDGE_PREAMBLE } from '../codex/codexBridge.js';
 import { buildClaudeArgs, bridgeMcpConfig, claudeUserLine, createClaudeStdinPlan } from './claudeCommandBuilder.js';
 import { isClaudeNoise, parseClaudeLine } from './claudeParse.js';
 import { getClaudeUsage, homeOf, recordRateLimit, type UsageRunner } from './claudeUsage.js';
-import { CLAUDE_ENV_PASSTHROUGH, CLAUDE_EXE, DEFAULT_MODEL, MODEL_ALIASES, MODEL_PATTERN } from './constants.js';
+import { CLAUDE_ENV_PASSTHROUGH, CLAUDE_EXE, DEFAULT_MODEL, FOREIGN_MODEL_PATTERN, MODEL_ALIASES, MODEL_PATTERN } from './constants.js';
 
 /** Probe text from a signed-out CLI. Narrow on purpose: an unrelated failure must not read as signed out. */
 const UNAUTHENTICATED = /\bnot logged in\b|\bnot signed in\b|\binvalid api key\b|\bplease run \/login\b/i;
@@ -65,6 +65,8 @@ export class ClaudeConnector implements Connector {
       throw new Error(
         `claude does not support model: ${model}. Use an alias such as ${MODEL_ALIASES.join(', ')} (optionally with a suffix like [1m]) or a full model ID.`
       );
+    if (FOREIGN_MODEL_PATTERN.test(model))
+      throw new Error(`claude cannot run ${model}; omit model or use opus/sonnet/haiku or a claude-* id`);
     if (effort === 'ultra') throw new Error('claude does not support effort: ultra');
     return { model, effort };
   }
