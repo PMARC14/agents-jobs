@@ -12,7 +12,7 @@ import { BRIDGE_PREAMBLE } from '../codex/codexBridge.js';
 import { buildClaudeArgs, bridgeMcpConfig, claudeUserLine, createClaudeStdinPlan } from './claudeCommandBuilder.js';
 import { isClaudeNoise, parseClaudeLine } from './claudeParse.js';
 import { getClaudeUsage, homeOf, recordRateLimit, type UsageRunner } from './claudeUsage.js';
-import { CLAUDE_EXE, DEFAULT_MODEL, MODEL_ALIASES } from './constants.js';
+import { CLAUDE_ENV_PASSTHROUGH, CLAUDE_EXE, DEFAULT_MODEL, MODEL_ALIASES } from './constants.js';
 
 /** Probe text from a signed-out CLI. Narrow on purpose: an unrelated failure must not read as signed out. */
 const UNAUTHENTICATED = /\bnot logged in\b|\bnot signed in\b|\binvalid api key\b|\bplease run \/login\b/i;
@@ -207,7 +207,7 @@ export class ClaudeConnector implements Connector {
       }),
       stdin: claudeUserLine(`${BRIDGE_PREAMBLE}\n\n${job.prompt}`),
       stdinPlan: createClaudeStdinPlan(),
-      env: workerEnv(process.env, { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: home }),
+      env: workerEnv(process.env, { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: home }, undefined, CLAUDE_ENV_PASSTHROUGH),
     };
   }
 

@@ -5,7 +5,7 @@ import { spawnCommand } from '../../server/processSpawner.js';
 import { atomicWrite } from '../../jobs/store.js';
 import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { workerEnv } from '../../jobs/worker-env.js';
-import { CLAUDE_EXE } from './constants.js';
+import { CLAUDE_ENV_PASSTHROUGH, CLAUDE_EXE } from './constants.js';
 import {
   parseClaudeUsageText,
   rateLimitToParsed,
@@ -28,15 +28,21 @@ export const CLAUDE_USAGE_ARGS = [
   'json',
   '--settings',
   JSON.stringify({ disableAllHooks: true, hooks: {} }),
+  // Without --mcp-config this loads no MCP servers, so the probe stays fast and spawns no grandchildren.
+  '--strict-mcp-config',
 ];
 
-/** Spawns claude directly (no shell), stdin ignored, without CLAUDE*, ANTHROPIC_* or other inherited secrets. */
+/** The probe's environment: claude auth/config variables pass, nested-session markers and other secrets do not. */
+export const claudeUsageEnv = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
+  workerEnv(base, { MSYS_NO_PATHCONV: '1', AGENTS_JOBS_PROBE: '1' }, undefined, CLAUDE_ENV_PASSTHROUGH);
+
+/** Spawns claude directly (no shell), stdin ignored, with the claude auth/config variables but without nested-session markers or other inherited secrets. */
 const runClaudeUsage: UsageRunner = timeoutMs =>
   new Promise((resolveRun, reject) => {
     const child = spawnCommand(CLAUDE_EXE, CLAUDE_USAGE_ARGS, {
       stdio: ['ignore', 'pipe', 'pipe'],
       // AGENTS_JOBS_PROBE makes the `agents` server loaded from the user's MCP config a zero-tool stub.
-      env: workerEnv(process.env, { MSYS_NO_PATHCONV: '1', AGENTS_JOBS_PROBE: '1' }),
+      env: claudeUsageEnv(),
     });
     let out = '';
     let err = '';

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { observe } from '../../jobs/scheduling.js';
-import { CLAUDE_USAGE_ARGS, getClaudeUsage, recordRateLimit } from './claudeUsage.js';
+import { CLAUDE_USAGE_ARGS, claudeUsageEnv, getClaudeUsage, recordRateLimit } from './claudeUsage.js';
 import type { RateLimitInfo } from './claudeParse.js';
 
 const fixture = (name: string) =>
@@ -27,6 +27,21 @@ test('claude usage: the probe args start no model turn and run no hooks', () => 
   assert.deepEqual(CLAUDE_USAGE_ARGS.slice(0, 5), ['-p', '/usage', '--no-session-persistence', '--output-format', 'json']);
   const settings = CLAUDE_USAGE_ARGS[CLAUDE_USAGE_ARGS.indexOf('--settings') + 1];
   assert.deepEqual(JSON.parse(settings), { disableAllHooks: true, hooks: {} });
+  assert.ok(CLAUDE_USAGE_ARGS.includes('--strict-mcp-config'));
+  assert.ok(!CLAUDE_USAGE_ARGS.includes('--mcp-config'));
+});
+
+test('claude usage: the probe env keeps auth and config vars and drops nested-session markers', () => {
+  const env = claudeUsageEnv({
+    ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'http://gw', CLAUDE_CONFIG_DIR: 'x', CLAUDE_CODE_USE_VERTEX: '1',
+    CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SSE_PORT: '1', GH_TOKEN: 'g',
+  });
+  assert.equal(env.ANTHROPIC_API_KEY, 'k');
+  assert.equal(env.ANTHROPIC_BASE_URL, 'http://gw');
+  assert.equal(env.CLAUDE_CONFIG_DIR, 'x');
+  assert.equal(env.CLAUDE_CODE_USE_VERTEX, '1');
+  assert.equal(env.AGENTS_JOBS_PROBE, '1');
+  for (const name of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'GH_TOKEN']) assert.equal(env[name], undefined, name);
 });
 
 test('claude usage: the JSON wrapper is unwrapped and cached in the scheduler shape', () =>

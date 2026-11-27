@@ -91,7 +91,8 @@ function configAllow(home: string): string[] {
 export function workerEnv(
   base: NodeJS.ProcessEnv,
   extra: Record<string, string>,
-  allow?: string[]
+  allow?: string[],
+  passthrough: readonly string[] = []
 ): NodeJS.ProcessEnv {
   const caseInsensitive = process.platform === 'win32';
   const normalize = (name: string) => (caseInsensitive ? name.toLowerCase() : name);
@@ -99,6 +100,13 @@ export function workerEnv(
   const allowedNames = new Set<string>(DEFAULT_ALLOW.map(normalize));
   const allowedPrefixes = DEFAULT_ALLOW_PREFIXES.map(normalize);
   const deniedPrefixes = DENIED_PREFIXES.map(normalize);
+  // A connector's own auth and config variables beat the denied prefixes. An entry ending in `*` is a prefix.
+  const passNames = new Set<string>();
+  const passPrefixes: string[] = [];
+  for (const entry of passthrough) {
+    if (entry.endsWith('*')) passPrefixes.push(normalize(entry.slice(0, -1)));
+    else passNames.add(normalize(entry));
+  }
 
   const addNames = (names: readonly string[]) => {
     for (const raw of names) {
@@ -124,6 +132,10 @@ export function workerEnv(
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined) continue;
     const normalized = normalize(key);
+    if (passNames.has(normalized) || passPrefixes.some(prefix => normalized.startsWith(prefix))) {
+      result[key] = value;
+      continue;
+    }
     if (deniedPrefixes.some(prefix => normalized.startsWith(prefix))) continue;
     if (
       allowedNames.has(normalized) ||

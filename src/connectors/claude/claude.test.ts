@@ -89,12 +89,17 @@ test('claude: build passes the worktree git dir as an added directory', () =>
     assert.equal(flag(make(home).build(job).args, '--add-dir'), join(home, '.git'));
   }));
 
-test('claude: env strips CLAUDE vars and sets AGENT_JOB_ID', () =>
+test('claude: env keeps auth and config vars, drops nested-session markers, and sets AGENT_JOB_ID', () =>
   withJob(home => {
-    const saved = { code: process.env.CLAUDECODE, key: process.env.ANTHROPIC_API_KEY, cfg: process.env.CLAUDE_CONFIG_DIR };
-    process.env.CLAUDECODE = '1';
-    process.env.ANTHROPIC_API_KEY = 'secret';
-    process.env.CLAUDE_CONFIG_DIR = 'x';
+    const planted: Record<string, string> = {
+      ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't', ANTHROPIC_BASE_URL: 'http://gw', CLAUDE_CONFIG_DIR: 'x',
+      CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', ANTHROPIC_VERTEX_PROJECT_ID: 'p', CLOUD_ML_REGION: 'r',
+      AWS_REGION: 'us-east-1', AWS_PROFILE: 'prof', CLAUDE_CODE_GIT_BASH_PATH: 'C:/bash.exe',
+      CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SSE_PORT: '1234', CLAUDE_CODE_SESSION_ID: 's',
+      CLAUDE_CODE_CHILD_SESSION: '1', GH_TOKEN: 'ghp_planted',
+    };
+    const saved = Object.fromEntries(Object.keys(planted).map(name => [name, process.env[name]]));
+    Object.assign(process.env, planted);
     try {
       const job: JobSpec = {
         id: 'job-1', connector: 'claude', prompt: 'p', cwd: home, mode: 'read', timeoutMin: 30,
@@ -103,11 +108,15 @@ test('claude: env strips CLAUDE vars and sets AGENT_JOB_ID', () =>
       const { env } = make(home).build(job);
       assert.equal(env.AGENT_JOB_ID, 'job-1');
       assert.equal(env.AGENTS_JOBS_HOME, home);
-      assert.equal(env.CLAUDECODE, undefined);
-      assert.equal(env.ANTHROPIC_API_KEY, undefined);
-      assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
+      for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CONFIG_DIR',
+        'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION',
+        'AWS_REGION', 'AWS_PROFILE', 'CLAUDE_CODE_GIT_BASH_PATH'])
+        assert.equal(env[name], planted[name], name);
+      for (const name of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_SESSION_ID',
+        'CLAUDE_CODE_CHILD_SESSION', 'GH_TOKEN'])
+        assert.equal(env[name], undefined, name);
     } finally {
-      for (const [name, value] of [['CLAUDECODE', saved.code], ['ANTHROPIC_API_KEY', saved.key], ['CLAUDE_CONFIG_DIR', saved.cfg]] as const) {
+      for (const [name, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
       }

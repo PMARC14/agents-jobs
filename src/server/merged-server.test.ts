@@ -78,10 +78,11 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
         ].sort()
       );
       for (const suffix of ['agent', 'usage']) {
-        assert.deepEqual(
-          tools.find(tool => tool.name === `codex_${suffix}`)!.inputSchema,
-          tools.find(tool => tool.name === `agy_${suffix}`)!.inputSchema
-        );
+        for (const other of ['agy', 'claude'])
+          assert.deepEqual(
+            tools.find(tool => tool.name === `codex_${suffix}`)!.inputSchema,
+            tools.find(tool => tool.name === `${other}_${suffix}`)!.inputSchema
+          );
       }
       for (const prefix of ['codex', 'agy']) {
         const result = await client.callTool({
