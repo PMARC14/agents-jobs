@@ -96,7 +96,7 @@ export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   originalCwd?: string;
   /** Advisory scheduling record: category, model, pools, commitments and snapshot references. */
   usage?: JobUsage;
-  /** Job this one continues from another connector, or `claude` for a Claude Code hand-off. */
+  /** Job this one continues from another connector, or `orchestrator` for a hand-off from the launching client (records before the claude connector used `claude`; read both through `handoffSource`). */
   handoffFrom?: string;
   /** Set at settle when a worktree job changed the main checkout; a warning, not a failure. */
   worktreeEscape?: { changed: string[]; headMoved: boolean };

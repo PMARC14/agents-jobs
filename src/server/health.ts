@@ -43,10 +43,10 @@ export async function buildHealthStatus(
       const capabilities = connector.capabilitiesFor?.({ transport: settings?.defaultTransport ?? connector.defaultTransport }) ?? connector.capabilities;
       try {
         const detected = await connector.detect({ explicit: true });
-        if (!detected.available)
+        const jobsEnabled = settings?.enabled !== false;
+        if (!detected.available && jobsEnabled)
           issues.push(`${entry.id}: ${detected.reason ?? 'CLI unavailable'}`);
         const described = describeState(entry.id, detected.available, detected.state, detected.reason);
-        const jobsEnabled = settings?.enabled !== false;
         return [
           entry.id,
           {
@@ -65,7 +65,7 @@ export async function buildHealthStatus(
         ] as const;
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        issues.push(`${entry.id}: ${reason}`);
+        if (settings?.enabled !== false) issues.push(`${entry.id}: ${reason}`);
         return [
           entry.id,
           {
@@ -83,8 +83,14 @@ export async function buildHealthStatus(
     })
   );
   const reports = Object.fromEntries(checks);
+  const enabled = checks.map(([, report]) => report).filter(report => report.jobsEnabled);
+  if (!enabled.length) issues.push('no connector enabled');
+  const launchable = enabled.filter(report => report.launchable).length;
+  // An enabled connector whose CLI is missing counts as not in use. Any other non-ready enabled connector degrades.
+  const broken = enabled.some(report => report.state !== 'ready' && report.state !== 'cli_missing');
+  const status = launchable === 0 ? 'unhealthy' : broken ? 'degraded' : 'healthy';
   return {
-    status: issues.length ? 'unhealthy' : 'healthy',
+    status,
     summary: Object.entries(reports).map(([id, report]) => {
       const r = report as { state: string; message: string; nextStep?: string };
       return r.state === 'ready' ? `${id}: ready` : `${id}: ${r.state}: ${r.message}${r.nextStep ? ` ${r.nextStep}` : ''}`;
@@ -99,7 +105,7 @@ export async function buildHealthStatus(
 export const healthTool: UnifiedTool = {
   name: 'health',
   description:
-    'Check each connector: ready, needs_login, cli_missing (connector off) or cli_unusable, with the next step, plus model IDs and job configuration.',
+    'Check each enabled connector: ready, needs_login, cli_missing (connector off) or cli_unusable, with the next step, plus model IDs and job configuration. status is healthy (something is launchable and every installed enabled connector is ready; missing CLIs do not count), degraded (something is launchable but an installed enabled connector needs login, is unusable or errored) or unhealthy (none launchable).',
   zodSchema: z.object({ verbose: z.boolean().default(false) }),
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   execute: async () => {

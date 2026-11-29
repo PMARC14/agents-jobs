@@ -18,7 +18,8 @@ export function createUsageTool(entry: ConnectorEntry): UnifiedTool {
       let scheduling: unknown;
       try {
         const home = readConfig().home;
-        const pools = readPools(home).filter(pool => entry.id === 'codex' ? pool.name === 'codex' : pool.name.startsWith(`${entry.id}-`)).map(pool => pool.name);
+        // A connector's pools are named after it (`claude`, `codex`) or prefixed with it (`agy-gemini`).
+        const pools = readPools(home).filter(pool => pool.name === entry.id || pool.name.startsWith(`${entry.id}-`)).map(pool => pool.name);
         scheduling = advisory(home, new JobStore(home).list(), pools);
       } catch { /* Advisory only; the raw usage still returns. */ }
       return JSON.stringify(scheduling && usage && typeof usage === 'object' && !Array.isArray(usage) ? { ...usage, scheduling } : usage, null, 2);

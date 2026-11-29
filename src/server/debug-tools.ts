@@ -265,7 +265,7 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
 export const selftestTool: UnifiedTool = {
   name: 'selftest',
   description:
-    'Validate this server task transport end-to-end against Claude Code 2.1.319 schemas using isolated in-process fake jobs. Starts no CLI or model.',
+    'Validate this server task transport end-to-end against the MCP Tasks wire schemas (as sent by Claude Code 2.1.319+) using isolated in-process fake jobs. Starts no CLI or model.',
   zodSchema: z.object({}),
   execute: async () =>
     JSON.stringify(
