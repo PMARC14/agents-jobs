@@ -6,8 +6,12 @@ import { JobManager } from './manager.js';
 import { fixture, fakeConnector } from './test-helpers.js';
 
 test('claude registers claude_agent and claude_usage with a capitalized title', async () => {
+  const { connectors, validateOptions } = await import('../connectors/index.js');
+  const { createUsageTool } = await import('../server/usage.js');
+  const entry = connectors.find(candidate => candidate.id === 'claude');
+  assert.ok(entry, 'claude is registered');
   const f = fixture();
-  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const manager = new JobManager(entry.connector, f.config);
   try {
     const tools: JobTool[] = [];
     registerJobTools(tools, 'claude', manager);
@@ -15,10 +19,6 @@ test('claude registers claude_agent and claude_usage with a capitalized title', 
     assert.equal(tools[0].title, 'Claude agent');
     assert.match(tools[0].description, /^Launch a background Claude agent/);
     assert.ok(tools.every(tool => !tool.description.includes('codex_')));
-    const { connectors, validateOptions } = await import('../connectors/index.js');
-    const { createUsageTool } = await import('../server/usage.js');
-    const entry = connectors.find(candidate => candidate.id === 'claude')!;
-    assert.ok(entry, 'claude is registered');
     assert.equal(entry.prefix, 'claude');
     assert.equal(createUsageTool(entry).name, 'claude_usage');
     assert.throws(() => validateOptions(entry, { approvals: 'on-request' }), /claude does not support approvals/);
@@ -33,6 +33,7 @@ test('claude registers claude_agent and claude_usage with a capitalized title', 
 test('portable registration exposes prefixed tools with bounded schemas and explicit full mode', async () => {
   const f = fixture();
   const manager = new JobManager(fakeConnector(f.script), f.config);
+  const agyManager = new JobManager(fakeConnector(f.script, 'agy'), f.config);
   try {
     const tools: JobTool[] = [];
     registerJobTools(tools, 'codex', manager);
@@ -59,7 +60,7 @@ test('portable registration exposes prefixed tools with bounded schemas and expl
       assert.ok(JSON.stringify(toJSONSchema(tool.zodSchema, { io: 'input' })).includes('object'));
     for (const tool of tools.slice(1)) assert.equal(tool.title, `Agent: ${tool.name.slice('agent_'.length)}`);
     const agy: JobTool[] = [];
-    registerJobTools(agy, 'agy', manager);
+    registerJobTools(agy, 'agy', agyManager);
     assert.deepEqual(agy.map(t => t.name), tools.map(t => t.name.replace('codex_', 'agy_')));
     assert.match(agy[0].description, /^Launch a background agy agent/);
     assert.ok(agy.every(t => !t.description.includes('codex_')));
@@ -78,6 +79,7 @@ test('portable registration exposes prefixed tools with bounded schemas and expl
       /exactly one/
     );
   } finally {
+    await agyManager.dispose();
     await manager.dispose();
     f.cleanup();
   }

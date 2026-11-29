@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFil
 import { homedir } from 'os';
 import { join, resolve } from 'path';
 import { spawnCommand } from '../../server/processSpawner.js';
-import { workerEnv } from '../../jobs/worker-env.js';
+import { probeEnv } from '../../jobs/worker-env.js';
 import { AGY_ENV_PASSTHROUGH } from './constants.js';
 
 // ---------------------------------------------------------------------------
@@ -124,8 +124,8 @@ export type UsageRunner = (timeoutMs: number) => Promise<string>;
  * The probe's environment: the worker allowlist plus agy's own auth variables. AGENTS_JOBS_PROBE makes
  * the `agents` server agy loads from its global MCP config a zero-tool stub.
  */
-export const agyUsageEnv = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
-  workerEnv(base, { AGENTS_JOBS_PROBE: '1' }, undefined, AGY_ENV_PASSTHROUGH);
+export const agyUsageEnv = (base = process.env): NodeJS.ProcessEnv =>
+  probeEnv(AGY_ENV_PASSTHROUGH, base);
 
 /** Spawns agy directly (no shell). Starts no model turn; takes about a second. */
 const runAgyUsage: UsageRunner = timeoutMs =>

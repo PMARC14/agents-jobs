@@ -31,10 +31,6 @@ function supported<const T extends readonly [string, ...string[]]>(all: T, unsup
   return (values.length ? values : [all[0]]) as [T[number], ...T[number][]];
 }
 
-/** Display name of a connector prefix in titles and descriptions. */
-export const connectorLabel = (prefix: string): string =>
-  prefix === 'codex' ? 'Codex' : prefix === 'claude' ? 'Claude' : prefix;
-
 export function registerJobTools(
   registry: { push(...tools: JobTool[]): unknown; some(predicate: (tool: { name: string }) => boolean): boolean },
   prefix: string,
@@ -52,7 +48,8 @@ export function registerJobTools(
     .describe(
       'Job ID returned by agent or agent_retry. Jobs persist across client reconnects.'
     );
-  const label = connectorLabel(prefix);
+  const { connector } = manager;
+  const { label } = connector;
   const add = (
     name: string,
     description: string,
@@ -87,7 +84,6 @@ export function registerJobTools(
       },
     });
   };
-  const connector = manager.connector;
   const unsupported = connector.unsupportedOptions ?? {};
   const transports = supported(['exec', 'app-server'] as const, unsupported.transport);
   const approvalValues = supported(['never', 'on-request'] as const, unsupported.approvals);

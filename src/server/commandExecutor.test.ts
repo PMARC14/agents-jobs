@@ -40,6 +40,7 @@ test('spawns hidden with no shell and ignores stdin without input', async t => {
   fakeSpawn(t, (child, options) => {
     assert.equal(options.windowsHide, true);
     assert.equal(options.shell, false);
+    assert.equal(options.env, process.env);
     assert.equal((options.stdio as string[])[0], 'ignore');
     child.stdout?.emit('data', Buffer.from('hello\n'));
     child.emit('close', 0, null);

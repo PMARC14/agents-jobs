@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createUsageTool } from './usage.js';
 import type { ConnectorEntry } from '../connectors/index.js';
+import { CodexConnector } from '../connectors/codex/codex.js';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, meta } from '../jobs/test-helpers.js';
@@ -34,7 +35,13 @@ test('usage scheduling reports active pool counts without estimating costs', asy
     const store = new JobStore(f.home);
     store.create(meta(f.home, { id: 'active', state: 'running', usage: { pools: ['codex'] } }), 'task');
     store.create(meta(f.home, { id: 'paused', state: 'paused', usage: { pools: ['codex'] } }), 'task');
-    const entry = { id: 'codex', prefix: 'codex', async usage() { return { available: true }; } } as unknown as ConnectorEntry;
+    const entry: ConnectorEntry = {
+      id: 'codex',
+      prefix: 'codex',
+      connector: new CodexConnector(),
+      unsupported: {},
+      async usage() { return { available: true }; },
+    };
     const report = JSON.parse(await createUsageTool(entry).execute({}) as string);
     assert.deepEqual(report.scheduling.windows.map((w: any) => w.activeJobs), [1, 1]);
     assert.deepEqual(Object.keys(report.scheduling.windows[0]).sort(), ['activeJobs', 'observed', 'pool', 'window']);

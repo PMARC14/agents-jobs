@@ -260,6 +260,11 @@ test('a third connector adds only launch/usage; shared management routes and ret
     await assert.rejects(registry.find(tool => tool.name === 'agent_retry')!.execute({ jobId: job.id, connector: 'agy' }), /agy does not support effort: ultra/);
     assert.equal(JSON.parse(await status.execute({})).some((job: any) => job.connector === 'third'), true);
     assert.equal(JSON.parse(await registry.find(tool => tool.name === 'agent_list')!.execute({})).some((job: any) => job.connector === 'third'), true);
+    const retired = meta(f.home, { id: 'retired-job', connector: 'constructor', state: 'completed' });
+    first.store.create(retired, 'old job');
+    assert.ok(JSON.parse(await registry.find(tool => tool.name === 'agent_list')!.execute({}))
+      .some((job: any) => job.jobId === retired.id && job.connector === retired.connector));
+    await assert.rejects(status.execute({ jobId: retired.id }), { reason: 'unknown_connector' });
   } finally { jobManagers.codex = originalCodex; delete jobManagers.third; connectors.pop(); await third.dispose(); await first.dispose(); f.cleanup(); }
 });
 

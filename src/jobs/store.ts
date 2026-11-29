@@ -271,13 +271,23 @@ export class JobStore {
     return { text, offset, nextOffset: Math.min(offset + text.length, total), total, path };
   }
 
-  tail(id: string, name: 'stdout' | 'stderr' | 'reasoning' | 'notes', count: number): string {
+  tail(id: string, name: 'stdout' | 'stderr' | 'reasoning' | 'notes', count: number, completeLines = false): string {
     const fd = openSync(this.path(id, name), 'r');
     try {
       const size = fstatSync(fd).size;
-      const buffer = Buffer.alloc(Math.min(size, 65536));
-      const length = readSync(fd, buffer, 0, buffer.length, Math.max(0, size - buffer.length));
-      return buffer.subarray(0, length).toString('utf8').split(/\r?\n/).slice(-count).join('\n');
+      const start = Math.max(0, size - 65536);
+      // A preceding byte distinguishes a full first line from a clipped one.
+      const offset = completeLines && start > 0 ? start - 1 : start;
+      const buffer = Buffer.alloc(size - offset);
+      const length = readSync(fd, buffer, 0, buffer.length, offset);
+      let bytes = buffer.subarray(0, length);
+      if (completeLines && start > 0) {
+        const newline = bytes.indexOf(0x0a);
+        if (newline === -1) return '';
+        bytes = bytes.subarray(newline + 1);
+      }
+      if (completeLines) bytes = bytes.subarray(0, bytes.lastIndexOf(0x0a) + 1);
+      return bytes.toString('utf8').split(/\r?\n/).slice(-count).join('\n');
     } finally {
       closeSync(fd);
     }
