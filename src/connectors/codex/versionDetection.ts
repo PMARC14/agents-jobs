@@ -1,6 +1,8 @@
 import { Logger } from '../../server/logger.js';
 import { executeCommand } from '../../server/commandExecutor.js';
 import { usageIntervals } from '../../jobs/config.js';
+import { CODEX_PATH_ENV, describeUnresolvedBinary, resolveBinary } from './binaryResolver.js';
+import { codexUsageEnv } from './codexUsage.js';
 
 /**
  * Codex CLI version detection.
@@ -37,6 +39,7 @@ const MINIMUM_CODEX_VERSION_STRING = '0.95.0';
 
 // Version cache for performance optimization
 let cachedVersion: CodexVersion | null = null;
+let cachedCommand: string | undefined;
 let cacheTimestamp = 0;
 // The installed CLI does not change under a running server; every uncached lookup spawns it, so
 // the check repeats at most on the usage interval (15 min, configurable) and only when asked.
@@ -106,18 +109,23 @@ function meetsMinVersion(
 
 /**
  * Get installed Codex CLI version (with caching)
- * @param bypassCache If true, forces fresh version check
  * @returns Promise<CodexVersion> Version information
  */
-export async function getCodexVersion(bypassCache: boolean = false): Promise<CodexVersion> {
+export function resolveCodexBinary() {
+  return resolveBinary('codex', CODEX_PATH_ENV);
+}
+
+export async function getCodexVersion(resolution = resolveCodexBinary()): Promise<CodexVersion> {
   // Return cached version if valid
-  if (!bypassCache && cachedVersion && Date.now() - cacheTimestamp < versionCacheTtl()) {
+  if (resolution.resolved && cachedVersion && cachedCommand === resolution.command && Date.now() - cacheTimestamp < versionCacheTtl()) {
     Logger.debug(`Using cached Codex version: ${cachedVersion.raw}`);
     return cachedVersion;
   }
 
   try {
-    const versionOutput = await executeCommand('codex', ['--version'], undefined, 5000);
+    if (!resolution.resolved)
+      throw new Error(describeUnresolvedBinary('codex', resolution, CODEX_PATH_ENV));
+    const versionOutput = await executeCommand(resolution.command, ['--version'], undefined, 5000, codexUsageEnv());
 
     // Codex CLI prints "codex-cli 0.145.0"; older builds printed "codex 0.59.0".
     // The optional `-cli` suffix matters — without it only the bare-number
@@ -143,6 +151,7 @@ export async function getCodexVersion(bypassCache: boolean = false): Promise<Cod
 
     // Cache the version
     cachedVersion = version;
+    cachedCommand = resolution.command;
     cacheTimestamp = Date.now();
 
     return version;
@@ -172,9 +181,7 @@ export interface MinimumVersionCheck {
  * to run because it could not read a version string. A genuinely broken
  * installation surfaces through the binary resolution and spawn paths instead.
  */
-export async function checkMinimumCodexVersion(): Promise<MinimumVersionCheck> {
-  const version = await getCodexVersion();
-
+export function checkMinimumCodexVersion(version: CodexVersion): MinimumVersionCheck {
   if (!version.isValid) {
     Logger.debug('Codex CLI version could not be determined; skipping minimum version check');
     return { ok: true, version };

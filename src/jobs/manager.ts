@@ -13,7 +13,9 @@ import type {
   JobSpec,
   JobState,
   Owner,
+  UsagePoolLookup,
 } from './connector.js';
+import { stdoutActivity } from './activity.js';
 import { readConfig, type JobsConfig } from './config.js';
 import { workerEnv } from './worker-env.js';
 import { JobError } from './errors.js';
@@ -147,7 +149,8 @@ export class JobManager {
   private readonly kill: typeof killTree;
   private readonly treeAlive: typeof processTreeAlive;
   private readonly resolveVerifyShell: typeof verifyShell;
-  private readonly connectorFor: (id: string) => Connector | undefined;
+  readonly connectorFor: (id: string) => Connector | undefined;
+  private readonly usagePools: UsagePoolLookup;
   private cleanupTried = new Map<string, number>();
   private readonly watchShutdown = new AbortController();
 
@@ -155,12 +158,19 @@ export class JobManager {
     readonly connector: Connector,
     config = readConfig(),
     private logger = quiet,
-    deps: { killTree?: typeof killTree; verifyShell?: typeof verifyShell; processTreeAlive?: typeof processTreeAlive; connectorFor?: (id: string) => Connector | undefined } = {}
+    deps: {
+      killTree?: typeof killTree;
+      verifyShell?: typeof verifyShell;
+      processTreeAlive?: typeof processTreeAlive;
+      connectorFor?: (id: string) => Connector | undefined;
+      usagePools?: UsagePoolLookup;
+    } = {}
   ) {
     this.kill = deps.killTree ?? killTree;
     this.treeAlive = deps.processTreeAlive ?? processTreeAlive;
     this.resolveVerifyShell = deps.verifyShell ?? verifyShell;
-    this.connectorFor = deps.connectorFor ?? (id => id === connector.id ? connector : undefined);
+    this.connectorFor = id => id === this.connector.id ? this.connector : deps.connectorFor?.(id);
+    this.usagePools = deps.usagePools ?? new Map();
     this.config = config;
     this.store = new JobStore(config.home);
     this.hold = new WakeHold(config.home, logger);
@@ -512,12 +522,12 @@ export class JobManager {
             approvals: options.approvals ?? original.approvals ?? 'never',
             followUpOf,
           };
-          meta.usage = stampUsage(this.config.home, meta, options.category);
+          meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
           this.store.create(meta, prompt);
           // A follow-up supersedes a paused job's automatic retry, like requeue does.
           if (original.state === 'paused') this.supersede(original, id);
         } else {
-          meta.usage = stampUsage(this.config.home, meta, options.category);
+          meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
           this.store.create(meta, prompt);
         }
       };
@@ -525,7 +535,7 @@ export class JobManager {
       // Promotion is asynchronous; returning queued also covers spawn-in-progress.
       void this.pump().catch(error => this.logger.warn('Job queue error', error));
       let schedule: ReturnType<typeof advisory> | undefined;
-      try { schedule = advisory(this.config.home, this.store.list(), meta.usage?.pools ?? [], meta); }
+      try { schedule = advisory(this.config.home, this.usagePools, this.store.list(), meta.usage?.pools ?? [], meta); }
       catch (error) { this.logger.warn('Scheduling advisory failed', error); }
       return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort, capabilities: this.capabilities(meta), warning: [worktree?.warning, this.launchWarning(meta)].filter(Boolean).join(' ') || undefined, ...(schedule ? { advisory: schedule } : {}) };
     });
@@ -627,7 +637,9 @@ export class JobManager {
     if (!message.trim()) throw new Error('Steer message must not be blank');
     if (job.awaitingInput) { await this.respond(jobId, { answer: message }); return { delivered: 'answer' as const }; }
     const active = this.active.get(jobId);
-    if (this.capabilities(job).steering === 'none')
+    const capabilities = this.capabilities(job);
+    if (!capabilities) throw new JobError('unknown_connector', `Unknown connector ${job.connector} for job ${jobId}`);
+    if (capabilities.steering === 'none')
       throw new Error(`this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server`);
     if (!active) throw new JobInputClosedError('Job input has closed; use agent_message after it stops');
     if (!active.process.steer)
@@ -637,7 +649,7 @@ export class JobManager {
     appendFileSync(join(this.store.dir(jobId), 'steer.log'), JSON.stringify({ timestamp: new Date().toISOString(), message }) + '\n');
     active.job.steers = (active.job.steers ?? 0) + 1;
     this.store.save(active.job, this.owner);
-    return { delivered, ...(this.capabilities(job).steering === 'next-turn' ? { message: 'Message queued for the next turn.' } : {}) };
+    return { delivered, ...(capabilities.steering === 'next-turn' ? { message: 'Message queued for the next turn.' } : {}) };
   }
 
   async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
@@ -904,7 +916,7 @@ export class JobManager {
           if (job.worktree && !job.worktree.removed && busyWorktrees.has(job.worktree.path)) continue;
           if (job.worktree && !job.worktree.removed) busyWorktrees.add(job.worktree.path);
           // Reserve before spawning, under the same lock used by both forks.
-          if (job.usage) job.usage = stampUsage(this.config.home, job, job.usage.category);
+          if (job.usage) job.usage = stampUsage(this.config.home, this.usagePools, job, job.usage.category);
           job.reserved = true;
           job.manualRequeue = false;
           this.store.save(job, this.owner);
@@ -1025,8 +1037,7 @@ export class JobManager {
         })().catch(error => this.logger.warn('Failed checking process cleanup', error));
       };
       // Connectors build their own allowlisted env; anything else gets the same filter.
-      const commandEnv = 'env' in command ? (command as { env?: NodeJS.ProcessEnv }).env : undefined;
-      const env = commandEnv ?? workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []);
+      const env = command.env ?? workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []);
       const process = startProcess({
         ...command,
         env,
@@ -1353,8 +1364,8 @@ export class JobManager {
   }
 
   capabilities(job: Pick<JobMeta, 'connector' | 'transport'>) {
-    const connector = this.connectorFor(job.connector) ?? this.connector;
-    return connector.capabilitiesFor?.(job) ?? connector.capabilities;
+    const connector = this.connectorFor(job.connector);
+    return connector?.capabilitiesFor?.(job) ?? connector?.capabilities;
   }
 
   private launchWarning(job: JobMeta) {
@@ -1374,11 +1385,7 @@ export class JobManager {
     const job = this.store.get(jobId);
     const exit = this.store.readExit(jobId);
     const finishedAt = (terminal(job) ? exit?.finishedAt : undefined) ?? job.finishedAt;
-    let activity = job.progressNote ?? this.publicEvents(jobId).trim().split(/\r?\n/).pop() ?? '';
-    try {
-      const event = JSON.parse(activity);
-      activity = event.item?.text ?? event.message ?? event.type ?? activity;
-    } catch { /* Plain activity text. */ }
+    const activity = job.progressNote ?? stdoutActivity(this.connectorFor(job.connector), this.store, jobId);
     return {
       ...(verbose ? { ...withoutId(job), stderr: this.tail(jobId, 'stderr'), events: this.publicEvents(jobId) } : {}),
       ...(job.handoffFrom ? { handoffFrom: handoffSource(job.handoffFrom)!.kind === 'orchestrator' ? ORCHESTRATOR : job.handoffFrom } : {}),
@@ -1387,7 +1394,7 @@ export class JobManager {
       elapsedSec: ((finishedAt ?? Date.now()) - (job.startedAt ?? job.createdAt)) / 1000,
       awaitingInput: job.awaitingInput, pendingApproval: job.pendingApproval,
       worktree: job.worktree?.path,
-      lastActivity: String(activity).replace(/\s+/g, ' ').slice(0, 200),
+      lastActivity: activity.replace(/\s+/g, ' ').slice(0, 200),
     };
   }
 
@@ -1607,7 +1614,7 @@ export class JobManager {
       const targetConnector = this.connectorFor(agent);
       Object.assign(meta, targetConnector?.normalizeOptions?.({ model: this.selectModel(meta.model, agent), effort: meta.effort }));
       // Stamp after normalization so the usage key carries the target connector's model and effort.
-      meta.usage = stampUsage(this.config.home, meta, original.usage?.category);
+      meta.usage = stampUsage(this.config.home, this.usagePools, meta, original.usage?.category);
       targetConnector?.validateLaunch?.(meta);
       meta.manualRequeue = true;
       meta.requeuedFrom = original.id;

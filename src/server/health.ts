@@ -6,19 +6,14 @@ import type { UnifiedTool } from './registry.js';
 
 export type ConnectorState = 'ready' | 'needs_login' | 'cli_missing' | 'cli_unusable' | 'error';
 
-const LOGIN_STEP: Record<string, string> = {
-  codex: 'Run `codex login`, then call health again.',
-  agy: 'Run `agy` once interactively to sign in, then call health again.',
-};
-
 /** Turns a detection result into one explicit state with the next step for the user. */
-export function describeState(id: string, available: boolean, detected: ConnectorDetectState | undefined, reason?: string) {
+export function describeState({ id, loginHint }: Pick<Connector, 'id' | 'loginHint'>, available: boolean, detected: ConnectorDetectState | undefined, reason?: string) {
   const state: ConnectorState = available ? 'ready' : (detected ?? 'error');
   const nextStep =
     state === 'ready'
       ? undefined
       : state === 'needs_login'
-        ? (LOGIN_STEP[id] ?? 'Sign in to the CLI, then call health again.')
+        ? (loginHint ?? 'Sign in to the CLI, then call health again.')
         : state === 'cli_missing'
           ? `Install the ${id} CLI and restart this MCP server; ${id} jobs are off until then.`
           : state === 'cli_unusable'
@@ -46,7 +41,7 @@ export async function buildHealthStatus(
         const jobsEnabled = settings?.enabled !== false;
         if (!detected.available && jobsEnabled)
           issues.push(`${entry.id}: ${detected.reason ?? 'CLI unavailable'}`);
-        const described = describeState(entry.id, detected.available, detected.state, detected.reason);
+        const described = describeState(connector, detected.available, detected.state, detected.reason);
         return [
           entry.id,
           {
@@ -71,7 +66,7 @@ export async function buildHealthStatus(
           {
             capabilities,
             available: false,
-            ...describeState(entry.id, false, undefined, reason),
+            ...describeState(connector, false, undefined, reason),
             installed: false,
             authenticated: null,
             launchable: false,

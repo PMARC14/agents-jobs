@@ -19,7 +19,6 @@ import {
 import type { JobManager } from '../jobs/manager.js';
 import type { JobMeta } from '../jobs/connector.js';
 import { atomicWrite } from '../jobs/store.js';
-import { connectorLabel } from '../jobs/tools.js';
 import { toolRegistry, executeTool } from './registry.js';
 import { progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
 import { clientAgentTaskMeta, clientWireId } from './client-schemas.js';
@@ -145,10 +144,10 @@ export function registerMcpTasks(
             managers as JobManager,
         }
       : (managers as Record<string, JobManager>);
-  const managerFor = (record: EventTask) => {
-    const manager = Object.values(table).find(manager => manager.connector.id === record.connector);
+  const managerFor = (connector: string) => {
+    const manager = Object.values(table).find(manager => manager.connector.id === connector);
     if (!manager)
-      throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${record.connector}`);
+      throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${connector}`, { reason: 'unknown_connector' });
     return manager;
   };
   const directory = join(Object.values(table)[0].store.home, 'tasks');
@@ -174,7 +173,7 @@ export function registerMcpTasks(
         record.taskId === id &&
         Object.values(table).some(manager => manager.connector.id === record.connector)
       ) {
-        managerFor(record).store.get(record.jobId);
+        managerFor(record.connector).store.get(record.jobId);
         return record;
       }
     } catch {
@@ -223,7 +222,7 @@ export function registerMcpTasks(
       .catch(error => trafficLog.error('notifications/tasks/status', error));
   };
   const ensureWatch = (record: EventTask) => {
-    const manager = managerFor(record);
+    const manager = managerFor(record.connector);
     let active = watches.get(record.taskId);
     if (active || record.status !== 'working' || closed) return active;
     const controller = new AbortController();
@@ -303,18 +302,18 @@ export function registerMcpTasks(
   };
   const get = async (id: string) => {
     const record = load(id);
-    await managerFor(record).initialize?.();
+    await managerFor(record.connector).initialize?.();
     return refresh(record);
   };
   const agentMeta = (record: EventTask, job: JobMeta) => {
-    const prefix = Object.keys(table).find(key => table[key].connector.id === record.connector)!;
+    const prefix = Object.keys(table).find(key => table[key].connector.id === job.connector)!;
     return {
       'com.anthropic/agent-task': clientAgentTaskMeta.parse({
         kind: `${prefix}-agent`,
         taskId: record.taskId,
         ...(clientWireId.safeParse(job.sessionId).success ? { sessionId: job.sessionId } : {}),
         modelImmediateResponse:
-          `${connectorLabel(prefix)} agent "${(job.label ?? 'job').slice(0, 80)}" (${(job.model ?? 'default').slice(0, 80)}, ${job.effort ?? 'default'}, ${job.mode}) is job ${job.id}. Task ${record.taskId} returns its next stop, pause, question or approval to you. Answer questions and approvals with agent_answer using jobId ${job.id}; use agent_message to steer or resume stopped jobs.`
+          `${table[prefix].connector.label} agent "${(job.label ?? 'job').slice(0, 80)}" (${(job.model ?? 'default').slice(0, 80)}, ${job.effort ?? 'default'}, ${job.mode}) is job ${job.id}. Task ${record.taskId} returns its next stop, pause, question or approval to you. Answer questions and approvals with agent_answer using jobId ${job.id}; use agent_message to steer or resume stopped jobs.`
             .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ')
             .slice(0, 20000),
       }),
@@ -389,7 +388,7 @@ export function registerMcpTasks(
       return modern(request.params) ? projection(record) : base(record);
     }
     try {
-      await managerFor(record).cancel(record.jobId);
+      await managerFor(record.connector).cancel(record.jobId);
     } catch (error) {
       active.cancelling = false;
       throw error;
@@ -426,9 +425,7 @@ export function registerMcpTasks(
       let manager = table[callPrefix ?? Object.keys(table)[0]];
       if (!callPrefix && args?.jobId) {
         // The store throws JobError unknown_job or invalid_arguments; the request wrapper maps it.
-        const connector = manager.store.get(String(args.jobId)).connector;
-        manager = Object.values(table).find(candidate => candidate.connector.id === connector)!;
-        if (!manager) throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${connector}`, { reason: 'unknown_connector' });
+        manager = managerFor(manager.store.get(String(args.jobId)).connector);
       }
       const tool = registry.find(tool => tool.name === name)!;
       const parsed = tool.zodSchema.safeParse(args);
@@ -452,13 +449,13 @@ export function registerMcpTasks(
         context.delivered !== 'resume-after-stop';
       const jobId = context.resumedJobId ?? context.jobId ?? validated.jobId;
       const job = manager.store.get(jobId);
-      manager = Object.values(table).find(candidate => candidate.connector.id === job.connector) ?? manager;
+      manager = managerFor(job.connector);
       const taskId =
         acknowledgement || name === 'agent_answer' || existsSync(path(jobId)) ? randomUUID() : jobId;
       const record: EventTask = {
         taskId,
         jobId,
-        connector: manager.connector.id,
+        connector: job.connector,
         createdAt: Date.now(),
         updatedAt: Date.now(),
         modern: modern({ _meta: requestMeta }),

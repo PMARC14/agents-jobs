@@ -59,6 +59,8 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 
 Management tools look up `jobId` in the shared store and dispatch to its connector. Connector prefixes apply only to launch and usage. Recent/live list entries contain `jobId`, `connector`, `label`, `state`, `model` and elapsed or finished time. Single-job status adds `reason`, `effort`, elapsed seconds, latest `seq`, `capabilities`, pending input, worktree path and one activity line of at most 200 characters.
 
+Each connector supplies the display name for its launch tool and MCP task. Status and follow use the same stdout activity summary, with a connector-specific summary when available.
+
 Results and file pages cap text at 20,000 characters. Stopped jobs without final text include bounded diagnostics.
 
 **Errors.** A failed call returns `isError: true` with `structuredContent.error` holding `code`, `message`, `step` (the tool name) and, when known, a stable `reason`:
@@ -76,7 +78,7 @@ Other failures have `code` -32603 and no `reason`. Unknown tools and task-augmen
 
 `health` skips connectors disabled in `config.json` when it builds `issues` and `status`. Top-level `status` is `healthy` when at least one connector is launchable and every installed enabled connector is `ready`, `degraded` when at least one is launchable and an installed enabled connector is `needs_login`, `cli_unusable` or `error`, and `unhealthy` when none is launchable. An enabled connector with `cli_missing` counts as not in use: it stays in `summary` and `issues` but does not change `status`. If every connector is disabled, `issues` says `no connector enabled`.
 
-`health` includes a top-level `summary` with one line per connector. Each connector reports `state`, `message`, `installed`, `authenticated` (`null` when unknown) and `launchable` (ready and enabled). For any state except `ready`, follow `nextStep`.
+`health` includes a top-level `summary` with one line per connector. Each connector reports `state`, `message`, `installed`, `authenticated` (`null` when unknown) and `launchable` (ready and enabled). For any state except `ready`, follow `nextStep`. For `needs_login`, that step uses the connector's sign-in instructions when available.
 
 | State | Meaning |
 | --- | --- |
@@ -210,7 +212,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 
 - **Default wait.** `defaultWait` (`AGENTS_JOBS_WAIT` overrides; unset waits) sets what an omitted `wait` means on launch and advancing tools. See [Non-blocking calls](#non-blocking-calls).
 - **Launch cap.** `maxLaunchesPerHour` (default 40; `AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR` overrides; `0` disables) counts machine-wide job creations in a rolling 60-minute window: launches, retries, resumes and follow-ups on every connector. A launch over the cap fails fast with the count, the cap and when the oldest counted launch ages out. Management calls, idempotent duplicates and expired-question answers are exempt.
-- **Worker environment.** Workers, `verify` commands and the CLI calls the server makes itself (usage probes, `--version`, `agy models`) receive an allowlisted environment, not the server's: OS, temp, locale, proxy, Node and nvm variables. Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` are stripped. Each connector then adds only its own CLI's auth and config variables (`*` is a prefix):
+- **Worker environment.** Workers, `verify` commands, usage probes, `--version` and `agy models` receive an allowlisted environment with OS, temp, locale, proxy, Node and nvm variables. Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` are stripped. Each connector declares the auth and config variables it passes to its CLI (`*` is a prefix).
   - `codex`: `CODEX_*`, `OPENAI_*`.
   - `agy`: `GEMINI_*`, `GOOGLE_*`, `AGY_*`.
   - `claude`: `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`, `CLAUDE_CONFIG_DIR`, `IS_SANDBOX`, `CLOUD_ML_REGION`, `VERTEX_REGION_*` and the `AWS_*` credential, region and profile variables. Nested-session markers such as `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_SSE_PORT` stay stripped.
@@ -230,7 +232,7 @@ Usage probes share a machine cache and failure backoff. Failed snapshots honor t
 
 ## Scheduling
 
-Quota snapshots advise launch decisions. Usage percentages and priorities never block or delay a launch. Pools come from `pools` in `<home>/models.json` (model patterns and windows). Observed usage comes from shared connector caches (`codex`, `agy-<group>`). Pools without a cache read as unavailable. Actual CLI usage-limit errors follow the quota pause rules in [Store and configuration](#store-and-configuration).
+Quota snapshots advise launch decisions. Usage percentages and priorities never block or delay a launch. Pools come from `pools` in `<home>/models.json` (model patterns and windows). Each connector declares which pools read from its shared usage cache and how to find their windows. A window without a snapshot reads as unavailable. Actual CLI usage-limit errors follow the quota pause rules in [Store and configuration](#store-and-configuration).
 
 - At launch, the job records its category label, resolved model and effort, and pools. Settling releases it from the active count.
 - Launch responses include `advisory`, and `<p>_usage` includes `scheduling`. Each pool window reports observed usage, snapshot age, reset information and the count of other active jobs (`queued` or `running`). `<p>_usage` counts all active jobs.
@@ -277,6 +279,8 @@ Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final che
 ## Claude connector
 
 `claude_agent` spawns `claude -p` with `--input-format stream-json --output-format stream-json --verbose`. The server writes user lines to stdin, parses `system/init`, `assistant`, `rate_limit_event` and `result` events, and resumes with `--resume <session_id>`. Run `claude_usage` or `health` to check readiness.
+
+Claude activity shows assistant text, `tool: <name>`, `thinking` or the result text. Init and rate-limit events retain the previous activity when it is in the recent stdout tail.
 
 | Mode | Flags |
 | --- | --- |

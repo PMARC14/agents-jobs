@@ -1,5 +1,6 @@
 import type { JobMeta } from './connector.js';
 import type { JobManager } from './manager.js';
+import { stdoutActivity } from './activity.js';
 
 export type JobEvent = 'stopped' | 'paused' | 'question' | 'approval';
 export interface AnsweredInput { qid?: string; approvalId?: string | number }
@@ -42,19 +43,9 @@ export interface WatchOptions {
 /** A paused job whose quota reset time is known is retried by the queue without any action. */
 export const autoRetries = (job: JobMeta) => job.state === 'paused' && job.reason !== 'question_expired' && !job.pauseCleared && !!job.resetAt;
 
-export function progressMessage(manager: JobManager, job: JobMeta, showReasoning = false): string {
+export function progressMessage(manager: Pick<JobManager, 'store'> & Partial<Pick<JobManager, 'connectorFor'>>, job: JobMeta, showReasoning = false): string {
   // Match agent_status's stdout window, without reading the whole log or probing processes.
-  const line = manager.store.tail(job.id, 'stdout', 20).slice(-10000).trim().split(/\r?\n/).pop();
-  let summary = line ?? '';
-  try {
-    const event = JSON.parse(summary);
-    const text =
-      (event.item?.type === 'reasoning' ? 'reasoning' : undefined) ?? event.item?.text ?? event.item?.summary ?? event.summary ?? event.message ?? event.type;
-    if (typeof text === 'string') summary = text;
-  } catch {
-    // A truncated JSON event may contain raw reasoning.
-    if (summary.endsWith('"}}')) summary = '';
-  }
+  let summary = stdoutActivity(manager.connectorFor?.(job.connector), manager.store, job.id);
   if (showReasoning) {
     try {
       const reasoning = manager.store.tail(job.id, 'reasoning', 100).trim();

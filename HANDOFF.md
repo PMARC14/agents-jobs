@@ -36,11 +36,11 @@
 
 Spot-checked items are marked ✓.
 
-2. **Self-describing connectors (M):** connector ids, pools, login hints, labels and agy hook logic are hard-coded in `manager.ts`, `scheduling.ts`, `health.ts`, `tools.ts` and `config.ts`. Move them behind `Connector` (label, login hint, pools and scope, env passthrough, activity summary). `watch.ts` and `manager.ts` read Codex-shaped `event.message`, so a Claude job's `lastActivity` reads `[object Object]`.
 3. **One `JobManager` (L):** today there is one manager per connector over one store, with N pump loops and N wake holds. Cross-connector retry leaves the new job unowned until another pump claims it.
 4. **Non-blocking default (M):** for clients without Tasks, default to `wait: false` and keep `agent_follow` as the only blocking wait. 2025-11-25 `task: {}` calls bypass `wait`.
 5. **Mode contract (M):** Claude `write` has no shell and no OS sandbox. Claude `read` still allows Agent, WebFetch and WebSearch, and user allow rules merge in. Codex workers keep the user's other MCP servers. Document per-connector mode capabilities, or align them.
 6. **Quota sources (M):**
+   - Connectors declare the cache source and window lookup for their pools.
    - Derive default pools from connectors, with `models.json` as an override; standalone installs get empty advisories today.
    - Add a locked merge for live `rate_limit_event` writes (`claudeUsage.ts:130` writes without the usage-cache lock or clearing the failure file).
    - Delete the unused `Connector.usagePercent` ✓ and the `~/.claude/usage/agy.json` side effect.

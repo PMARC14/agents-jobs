@@ -1,11 +1,12 @@
-import type { ConnectorEntry } from '../connectors/index.js';
+import { usagePools, type ConnectorEntry } from '../connectors/index.js';
 import { readConfig } from '../jobs/config.js';
-import { advisory, readPools } from '../jobs/scheduling.js';
+import type { UsagePoolLookup } from '../jobs/connector.js';
+import { advisory } from '../jobs/scheduling.js';
 import { JobStore } from '../jobs/store.js';
 import { usageSchema } from './schemas.js';
 import type { UnifiedTool } from './registry.js';
 
-export function createUsageTool(entry: ConnectorEntry): UnifiedTool {
+export function createUsageTool(entry: ConnectorEntry, pools: UsagePoolLookup = usagePools): UnifiedTool {
   return {
     name: `${entry.prefix}_usage`,
     description: `Read ${entry.id} quota and reset times through its shared usage cache.`,
@@ -18,9 +19,8 @@ export function createUsageTool(entry: ConnectorEntry): UnifiedTool {
       let scheduling: unknown;
       try {
         const home = readConfig().home;
-        // A connector's pools are named after it (`claude`, `codex`) or prefixed with it (`agy-gemini`).
-        const pools = readPools(home).filter(pool => pool.name === entry.id || pool.name.startsWith(`${entry.id}-`)).map(pool => pool.name);
-        scheduling = advisory(home, new JobStore(home).list(), pools);
+        const names = Array.from(pools).filter(([, source]) => source.connectorId === entry.id).map(([name]) => name);
+        scheduling = advisory(home, pools, new JobStore(home).list(), names);
       } catch { /* Advisory only; the raw usage still returns. */ }
       return JSON.stringify(scheduling && usage && typeof usage === 'object' && !Array.isArray(usage) ? { ...usage, scheduling } : usage, null, 2);
     },

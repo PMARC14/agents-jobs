@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { spawnCommand } from '../../server/processSpawner.js';
 import { atomicWrite } from '../../jobs/store.js';
 import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
-import { workerEnv } from '../../jobs/worker-env.js';
+import { probeEnv } from '../../jobs/worker-env.js';
 import { CLAUDE_ENV_PASSTHROUGH, CLAUDE_EXE } from './constants.js';
 import {
   parseClaudeUsageText,
@@ -33,8 +33,8 @@ export const CLAUDE_USAGE_ARGS = [
 ];
 
 /** The probe's environment: claude auth/config variables pass, nested-session markers and other secrets do not. */
-export const claudeUsageEnv = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
-  workerEnv(base, { MSYS_NO_PATHCONV: '1', AGENTS_JOBS_PROBE: '1' }, undefined, CLAUDE_ENV_PASSTHROUGH);
+export const claudeUsageEnv = (base = process.env): NodeJS.ProcessEnv =>
+  probeEnv(CLAUDE_ENV_PASSTHROUGH, base, { MSYS_NO_PATHCONV: '1' });
 
 /** Spawns claude directly (no shell), stdin ignored, with the claude auth/config variables but without nested-session markers or other inherited secrets. */
 const runClaudeUsage: UsageRunner = timeoutMs =>
