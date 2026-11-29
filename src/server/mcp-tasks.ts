@@ -425,16 +425,17 @@ export function registerMcpTasks(
       if (!callPrefix && args?.jobId) {
         let connector: string;
         try { connector = manager.store.get(args.jobId).connector; }
-        catch { throw new McpError(ErrorCode.InvalidParams, `Unknown jobId: ${args.jobId}`); }
+        catch { throw new McpError(ErrorCode.InvalidParams, `Unknown jobId: ${args.jobId}`, { reason: 'unknown_job' }); }
         manager = Object.values(table).find(candidate => candidate.connector.id === connector)!;
-        if (!manager) throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${connector}`);
+        if (!manager) throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${connector}`, { reason: 'unknown_connector' });
       }
       const tool = registry.find(tool => tool.name === name)!;
       const parsed = tool.zodSchema.safeParse(args);
       if (!parsed.success)
         throw new McpError(
           ErrorCode.InvalidParams,
-          `Invalid arguments for ${name}: ${parsed.error.message}`
+          `Invalid arguments for ${name}: ${parsed.error.message}`,
+          { reason: 'invalid_arguments' }
         );
       await manager.initialize?.();
       const validated = parsed.data;

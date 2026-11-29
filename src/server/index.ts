@@ -27,6 +27,7 @@ import {
 import { ProgressReporter } from './progress.js';
 import { executeJobWatch, needsJobWatch } from './job-watch-progress.js';
 import { registerMcpTasks, TaskStdioTransport, taskCapabilities } from './mcp-tasks.js';
+import { toMcpError, toolErrorResult } from './errors.js';
 
 const capabilities = {
   tools: {},
@@ -134,7 +135,9 @@ server.setRequestHandler(
     const toolName: string = request.params.name;
 
     if (request.params.task !== undefined) {
-      return mcpTasks.call(toolName, request.params.arguments || {}, request.params._meta);
+      return mcpTasks.call(toolName, request.params.arguments || {}, request.params._meta).catch(error => {
+        throw toMcpError(error);
+      });
     }
 
     if (toolExists(toolName)) {
@@ -207,24 +210,7 @@ server.setRequestHandler(
         Logger.error(`Error in tool '${toolName}':`, error);
         trafficLog.error(`tools/call ${toolName}`, error);
 
-        const errorMessage = error instanceof Error ? error.message : String(error);
-
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Error executing ${toolName}: ${errorMessage}`,
-            },
-          ],
-          isError: true,
-          structuredContent: {
-            error: {
-              code: -32603,
-              message: `tools/call ${toolName}: ${errorMessage}`,
-              step: toolName,
-            },
-          },
-        };
+        return toolErrorResult(toolName, error);
       }
     } else {
       throw new Error(`Unknown tool: ${request.params.name}`);

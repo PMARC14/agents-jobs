@@ -52,5 +52,4 @@ Spot-checked items are marked ✓.
    - Make `agent_retry.connector` an enum.
    - Merge `agent_resume` into `agent_message`.
 9. **Cross-process control (M):** a restarted client can't stop or approve its own jobs (owner-PID checks). `agent_collect` holds the global lock during long git calls; use per-worktree locks.
-10. **Structured errors (S):** every failure is `-32603`. Pass `JobMessageError.reason` through, and use `jobId` everywhere (`agent_status` returns `id`).
 11. **Before Claude approvals (M):** extract one approval-channel abstraction, then delete dead layers: `eventDelivered`, `bridgeConfig`, legacy `codexCli`/`agyCli` health keys, and the `answer-<qid>` hardlink.

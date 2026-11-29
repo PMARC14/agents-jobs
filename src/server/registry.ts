@@ -2,6 +2,7 @@ import { Tool, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js'; // E
 
 import { ToolArguments } from './types.js';
 import { type ZodType, ZodError, toJSONSchema } from 'zod';
+import { JobError } from '../jobs/errors.js';
 
 export interface StructuredToolResult {
   text: string;
@@ -69,7 +70,7 @@ export async function executeTool(
 ): Promise<ToolExecuteResult> {
   const tool = toolRegistry.find(t => t.name === toolName);
   if (!tool) {
-    throw new Error(`Unknown tool: ${toolName}`);
+    throw new JobError('unknown_tool', `Unknown tool: ${toolName}`);
   }
   try {
     const validatedArgs = tool.zodSchema.parse(args);
@@ -79,7 +80,7 @@ export async function executeTool(
       const issues = error.issues
         .map(issue => `${issue.path.join('.')}: ${issue.message}`)
         .join(', ');
-      throw new Error(`Invalid arguments for ${toolName}: ${issues}`);
+      throw new JobError('invalid_arguments', `Invalid arguments for ${toolName}: ${issues}`);
     }
     throw error;
   }
