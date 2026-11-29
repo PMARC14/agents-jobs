@@ -5,6 +5,31 @@ import { registerJobTools, type JobTool } from './tools.js';
 import { JobManager } from './manager.js';
 import { fixture, fakeConnector } from './test-helpers.js';
 
+test('claude registers claude_agent and claude_usage with a capitalized title', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    const tools: JobTool[] = [];
+    registerJobTools(tools, 'claude', manager);
+    assert.equal(tools[0].name, 'claude_agent');
+    assert.equal(tools[0].title, 'Claude agent');
+    assert.match(tools[0].description, /^Launch a background Claude agent/);
+    assert.ok(tools.every(tool => !tool.description.includes('codex_')));
+    const { connectors, validateOptions } = await import('../connectors/index.js');
+    const { createUsageTool } = await import('../server/usage.js');
+    const entry = connectors.find(candidate => candidate.id === 'claude')!;
+    assert.ok(entry, 'claude is registered');
+    assert.equal(entry.prefix, 'claude');
+    assert.equal(createUsageTool(entry).name, 'claude_usage');
+    assert.throws(() => validateOptions(entry, { approvals: 'on-request' }), /claude does not support approvals/);
+    assert.throws(() => validateOptions(entry, { effort: 'ultra' }), /claude does not support effort/);
+    assert.throws(() => validateOptions(entry, { transport: 'app-server' }), /claude does not support transport/);
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
 test('portable registration exposes prefixed tools with bounded schemas and explicit full mode', async () => {
   const f = fixture();
   const manager = new JobManager(fakeConnector(f.script), f.config);

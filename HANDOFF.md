@@ -1,6 +1,6 @@
 # Agents-jobs handoff
 
-`main` (#13–#18, 2026-11-23) is built and installed from `C:/Users/pmadd/Git/agents-jobs`. `npm run lint` passes, `npm test` passes (562/562, `--test-concurrency=4`), and `node scripts/smoke.mjs --full --require codex,agy` passes 12/12 on Codex 0.171.0 and agy 1.5.15. See the [server reference](docs/agents-jobs.md) for current behavior.
+`main` (#13–#22, 2026-11-28) includes fnm installers, the agy read-mode file map, Argon retirement and on-demand CI; this branch adds the `claude` connector. See the [server reference](docs/agents-jobs.md) for current behavior.
 
 ## State
 
@@ -11,6 +11,7 @@
   - New jobs are capped at 40 per hour (`maxLaunchesPerHour`).
 - **Review fixes:** 15 findings from a whole-repo Neon review are fixed with regression tests. They include MCP logs on stdout, Codex `needs_login` detection, and agy steering that now resumes after a stop instead of failing with "input has closed".
 - **agy orchestration:** `install-agy-bridge.sh --with-orchestrator` registers `agents` in agy, and it is installed on this PC. A worker session (`AGENT_JOB_ID` set) or headless probe (`AGENTS_JOBS_PROBE=1`) gets a zero-tool stub, and the approval hook gates `agents` calls.
+- **Claude connector:** `claude_agent` and `claude_usage` run `claude -p` stream-json workers. `read` uses `dontAsk` with edit and shell tools disallowed (plan mode denied the bridge tools). `node scripts/smoke.mjs --full --require claude` passes 7/7 (health, usage, models, plain, question, stop, steer) on haiku/low. Design: [spec](docs/superpowers/specs/2026-11-24-claude-connector-design.md).
 
 ## Remaining gates
 
@@ -22,9 +23,14 @@
 
 ## Next work
 
-1. Add a Claude connector: `claude -p` headless workers with stream-json, session resume and a permission mode per job mode, so agy can delegate to Claude. Notes are in the agy parity review (`briefs/agy-parity-review-2026-11-22.md` in the handoff folder).
-2. Prune agy conversations with their jobs. agy 1.5.15 no longer prunes conversations beyond the newest 500, so terminal-job retention should also delete `~/.gemini/antigravity-cli/conversations/<session>.db` and `brain/<session>/`.
-3. Set Codex workers' MCP override `mcp_servers.agents.enabled=false` as a second guard, if Codex supports that key.
-4. Add a read-only patch viewer, role presets and a PR feedback loop.
-5. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search. With `approvals: "on-request"`, read jobs ask before each PowerShell listing (`Get-ChildItem` is not auto-allowed).
-6. `mcp-tasks.test.ts` "agy: sibling retry and resume tasks preserve their job mapping" calls the codex connector and fails on machines without Codex. Make it independent of an installed Codex.
+1. Claude approvals (PR 2): support `approvals: on-request` through `--permission-prompt-tool`.
+2. Multi-agent routing: send the `claude` categories in `models.json` to `claude_agent` for agy orchestrators.
+3. Findings from the agy orchestrator test (gate 2):
+   - `agy_agent` blocks agy's turn because agy has no MCP Tasks. Add a non-blocking `wait: false` launch option.
+   - Make tool schemas per connector. `agy_agent` advertises Codex-only `transport: app-server` and effort `ultra`.
+   - Make tool-schema wording orchestrator-neutral (it says "Hand-off from Claude Code").
+4. Prune agy conversations with their jobs. agy 1.5.15 no longer prunes conversations beyond the newest 500, so terminal-job retention should also delete `~/.gemini/antigravity-cli/conversations/<session>.db` and `brain/<session>/`.
+5. Set Codex workers' MCP override `mcp_servers.agents.enabled=false` as a second guard, if Codex supports that key.
+6. Add a read-only patch viewer, role presets and a PR feedback loop.
+7. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
+8. `mcp-tasks.test.ts` "agy: sibling retry and resume tasks preserve their job mapping" calls the codex connector and fails on machines without Codex. Make it independent of an installed Codex.

@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { JobManager } from './manager.js';
-import { advisory, observe, stampUsage } from './scheduling.js';
+import { advisory, observe, poolsFor, stampUsage } from './scheduling.js';
 
 const POOLS = { pools: { codex: { models: ['gpt-6-*'], windows: ['5h', 'weekly'] } } };
 const day = () => Math.floor(Date.now() / 1000) + 86400;
@@ -84,5 +84,31 @@ test('stampUsage never throws on malformed pools or snapshot caches', () => {
     assert.deepEqual(stampUsage(f.home, { connector: 'codex', model: 'gpt-6-sol' }, 'x').pools, ['codex']);
     writeFileSync(join(f.home, 'models.json'), 'invalid');
     assert.deepEqual(stampUsage(f.home, { connector: 'codex' }, 'x'), { category: 'x', model: undefined, effort: undefined, pools: [] });
+  } finally { f.cleanup(); }
+});
+
+test('poolsFor prefers the job connector\'s pools over pattern matches elsewhere', () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.home, 'models.json'), JSON.stringify({ pools: {
+      'agy-claude-gpt': { models: ['claude-*'], windows: ['5h'] },
+      claude: { models: ['opus', 'sonnet', 'haiku', 'claude-*'], windows: ['5h', 'weekly'] },
+    } }));
+    assert.deepEqual(poolsFor(f.home, 'claude', 'claude-sonnet-5-5').map(p => p.name), ['claude']);
+    assert.deepEqual(poolsFor(f.home, 'agy', 'claude-opus-5-5-high').map(p => p.name), ['agy-claude-gpt']);
+  } finally { f.cleanup(); }
+});
+
+test('observe reads the claude cache', () => {
+  const f = fixture();
+  try {
+    const now = Date.now();
+    mkdirSync(join(f.home, 'cache'), { recursive: true });
+    writeFileSync(join(f.home, 'cache', 'claude-usage.json'), JSON.stringify({ takenAt: now, parsed: {
+      fiveHour: { usedPercent: 28, resetsAt: Math.floor(now / 1000) + 3600 },
+      weekly: { usedPercent: 66, resetsAt: Math.floor(now / 1000) + 8 * 3600 },
+    } }));
+    assert.equal(observe(f.home, 'claude', '5h', now).usedPercent, 28);
+    assert.equal(observe(f.home, 'claude', 'weekly', now).usedPercent, 66);
   } finally { f.cleanup(); }
 });

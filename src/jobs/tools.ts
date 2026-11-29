@@ -14,6 +14,10 @@ export interface JobTool {
 
 const sharedSchemas = new Map<string, ToolSchema>();
 
+/** Display name of a connector prefix in titles and descriptions. */
+export const connectorLabel = (prefix: string): string =>
+  prefix === 'codex' ? 'Codex' : prefix === 'claude' ? 'Claude' : prefix;
+
 export function registerJobTools(
   registry: { push(...tools: JobTool[]): unknown; some(predicate: (tool: { name: string }) => boolean): boolean },
   prefix: string,
@@ -31,6 +35,7 @@ export function registerJobTools(
     .describe(
       'Job ID returned by agent or agent_retry. Jobs persist across client reconnects.'
     );
+  const label = connectorLabel(prefix);
   const add = (
     name: string,
     description: string,
@@ -47,7 +52,7 @@ export function registerJobTools(
     schema = sharedSchemas.get(name)!;
     registry.push({
       name: name === 'agent' ? `${prefix}_agent` : name,
-      title: name === 'agent' ? `${prefix === 'codex' ? 'Codex' : prefix} agent` : `Agent: ${name.slice('agent_'.length)}`,
+      title: name === 'agent' ? `${label} agent` : `Agent: ${name.slice('agent_'.length)}`,
       description,
       zodSchema: schema,
       execute: async (args, onProgress, signal) => {
@@ -62,7 +67,7 @@ export function registerJobTools(
   };
   add(
     'agent',
-    `Launch a background ${prefix === 'codex' ? 'Codex' : prefix} agent. Returns an MCP task when supported; otherwise waits until it stops, pauses, or needs input. Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${prefix === 'codex' ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
+    `Launch a background ${label} agent. Returns an MCP task when supported; otherwise waits until it stops, pauses, or needs input. Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${prefix === 'codex' ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
     z
       .object({
         prompt: z
