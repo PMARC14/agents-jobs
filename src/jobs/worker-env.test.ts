@@ -12,19 +12,25 @@ import type { JobSpec } from './connector.js';
 import { ClaudeConnector } from '../connectors/claude/claude.js';
 import { agyUsageEnv } from '../connectors/agy/agyUsage.js';
 import { codexUsageEnv } from '../connectors/codex/codexUsage.js';
+import { cliEnv } from '../server/commandExecutor.js';
 
 const VENDOR_VARS = {
   OPENAI_API_KEY: 'sk-openai-planted',
+  OPENAI_BASE_URL: 'https://planted.example/v1',
   CODEX_API_KEY: 'codex-planted',
   CODEX_HOME: '/planted/codex-home',
+  CODEX_CA_CERTIFICATE: '/planted/ca.pem',
   GEMINI_API_KEY: 'gem-planted',
   AGY_ADC_AUTH: '1',
+  GOOGLE_API_KEY: 'google-planted',
   GOOGLE_APPLICATION_CREDENTIALS: '/planted/adc.json',
   GOOGLE_CLOUD_PROJECT: 'planted-project',
+  GOOGLE_CLOUD_LOCATION: 'planted-region',
+  GOOGLE_GENAI_USE_VERTEXAI: 'true',
 } as const;
 type VendorVar = keyof typeof VENDOR_VARS;
-const CODEX_VARS: VendorVar[] = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME'];
-const AGY_VARS: VendorVar[] = ['GEMINI_API_KEY', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT'];
+const CODEX_VARS = (Object.keys(VENDOR_VARS) as VendorVar[]).filter(name => /^(CODEX|OPENAI)_/.test(name));
+const AGY_VARS = (Object.keys(VENDOR_VARS) as VendorVar[]).filter(name => /^(GEMINI|GOOGLE|AGY)_/.test(name));
 
 /** Sets the vendor credential variables on process.env for the callback, then restores them. */
 async function withVendorVars<T>(run: () => T | Promise<T>): Promise<T> {
@@ -330,6 +336,12 @@ test('each connector gets only its own vendor credentials', async () => {
       assertOnly(codexUsageEnv(), CODEX_VARS, 'codex usage probe');
       assert.equal(agyUsageEnv().AGENTS_JOBS_PROBE, '1');
       assert.equal(codexUsageEnv().AGENTS_JOBS_PROBE, '1');
+      // Version and model-list calls get the same per-CLI split; other commands keep the server env.
+      assertOnly(cliEnv('agy'), AGY_VARS, 'agy helper call');
+      assertOnly(cliEnv('codex'), CODEX_VARS, 'codex helper call');
+      assertOnly(cliEnv('claude'), [], 'claude helper call');
+      assert.equal(cliEnv('agy').AGENTS_JOBS_PROBE, '1');
+      assert.equal(cliEnv('git'), process.env);
     });
   } finally {
     f.cleanup();

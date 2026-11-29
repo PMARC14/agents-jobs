@@ -197,12 +197,12 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 
 - **Default wait.** `defaultWait` (`AGENTS_JOBS_WAIT` overrides; unset waits) sets what an omitted `wait` means on launch and advancing tools. See [Non-blocking calls](#non-blocking-calls).
 - **Launch cap.** `maxLaunchesPerHour` (default 40; `AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR` overrides; `0` disables) counts machine-wide job creations in a rolling 60-minute window: launches, retries, resumes and follow-ups on every connector. A launch over the cap fails fast with the count, the cap and when the oldest counted launch ages out. Management calls, idempotent duplicates and expired-question answers are exempt.
-- **Worker environment.** Workers, usage probes and `verify` commands receive an allowlisted environment, not the server's: OS, temp, locale, proxy, Node and nvm variables. Each connector adds only its own CLI's auth and config variables, to its workers and its `/usage` probe:
-  - `codex`: `CODEX_HOME`, `CODEX_API_KEY`, `OPENAI_API_KEY`.
-  - `agy`: `GEMINI_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`.
+- **Worker environment.** Workers, `verify` commands and the CLI calls the server makes itself (usage probes, `--version`, `agy models`) receive an allowlisted environment, not the server's: OS, temp, locale, proxy, Node and nvm variables. Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` are stripped. Each connector then adds only its own CLI's auth and config variables (`*` is a prefix):
+  - `codex`: `CODEX_*`, `OPENAI_*`.
+  - `agy`: `GEMINI_*`, `GOOGLE_*`, `AGY_*`.
   - `claude`: `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`, `CLAUDE_CONFIG_DIR`, `IS_SANDBOX`, `CLOUD_ML_REGION`, `VERTEX_REGION_*` and the `AWS_*` credential, region and profile variables. Nested-session markers such as `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_SSE_PORT` stay stripped.
 
-  `verify` commands get no vendor credentials. Otherwise, names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` never pass. Add names for every worker and `verify` command with `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.
+  `verify` commands get no vendor credentials. To add names for every worker, probe and `verify` command, use `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.
 
 Disabled or missing CLIs keep their tools listed and return clear launch errors while the other connectors operate. Configuration loads at startup. `AGENTS_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation. Other servers can read output and answer persisted questions.
 

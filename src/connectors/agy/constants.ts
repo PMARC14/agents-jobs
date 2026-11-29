@@ -77,10 +77,5 @@ export const CLI = {
   },
 } as const;
 
-/** Auth variables an `agy` worker or usage probe needs; no other worker or `verify` command gets them. */
-export const AGY_ENV_PASSTHROUGH = [
-  'GEMINI_API_KEY',
-  'AGY_ADC_AUTH',
-  'GOOGLE_APPLICATION_CREDENTIALS',
-  'GOOGLE_CLOUD_PROJECT',
-] as const;
+/** Auth and config variables (a trailing `*` is a prefix) an `agy` worker, probe or helper call needs; no other worker or `verify` command gets them. */
+export const AGY_ENV_PASSTHROUGH = ['GEMINI_*', 'GOOGLE_*', 'AGY_*'] as const; // GEMINI_API_KEY, AGY_ADC_AUTH, GOOGLE_CLOUD_PROJECT, Vertex settings, ...
