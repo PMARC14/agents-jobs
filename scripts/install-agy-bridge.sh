@@ -24,19 +24,38 @@ if [[ "$mode" == "install" && ( ! -f "$bridge" || ( "$with_orchestrator" == "1" 
 fi
 config="${AGY_MCP_CONFIG_PATH:-}"
 nvm_symlink="${NVM_SYMLINK:-}"
+fnm_dir="${FNM_DIR:-}"
 if command -v cygpath >/dev/null 2>&1; then
   bridge="$(cygpath -w "$bridge")"
   orchestrator="$(cygpath -w "$orchestrator")"
   if [[ -n "$config" ]]; then config="$(cygpath -w "$config")"; fi
   if [[ -n "$nvm_symlink" ]]; then nvm_symlink="$(cygpath -w "$nvm_symlink")"; fi
+  if [[ -n "$fnm_dir" ]]; then fnm_dir="$(cygpath -w "$fnm_dir")"; fi
 fi
 
-node --input-type=commonjs - "$mode" "$with_orchestrator" "$bridge" "$orchestrator" "$config" "$nvm_symlink" <<'NODE'
+node --input-type=commonjs - "$mode" "$with_orchestrator" "$bridge" "$orchestrator" "$config" "$nvm_symlink" "$fnm_dir" <<'NODE'
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
-function resolveNodePath(execPath, nvmSymlink) {
+function fnmStableNodePath(execPath, fnmDir) {
+  // fnm runs node from a per-shell fnm_multishells link that disappears with the shell.
+  // Prefer the aliases/default link (follows `fnm default`), else the real version path.
+  if (!fnmDir) return null;
+  const versionsDir = path.resolve(fnmDir, "node-versions") + path.sep;
+  const underFnm = /[\\/]fnm_multishells[\\/]/i.test(execPath) || path.resolve(execPath).toLowerCase().startsWith(versionsDir.toLowerCase());
+  if (!underFnm) return null;
+  const candidates = [path.join(fnmDir, "aliases", "default", "node.exe"), path.join(fnmDir, "aliases", "default", "bin", "node")];
+  for (const candidate of candidates) {
+    try {
+      if (fs.statSync(candidate).isFile()) return path.resolve(candidate);
+    } catch {}
+  }
+  try { return fs.realpathSync(execPath); } catch { return null; }
+}
+function resolveNodePath(execPath, nvmSymlink, fnmDir) {
+  const fnmPath = fnmStableNodePath(execPath, fnmDir);
+  if (fnmPath) return fnmPath;
   const exe = path.basename(execPath);
   const versionDir = path.dirname(execPath);
   const nvmDir = path.dirname(versionDir);
@@ -57,7 +76,7 @@ function resolveNodePath(execPath, nvmSymlink) {
   return execPath;
 }
 function main() {
-const [, , mode, withOrchestratorArg, bridgeArg, orchestratorArg, override, nvmSymlink] = process.argv;
+const [, , mode, withOrchestratorArg, bridgeArg, orchestratorArg, override, nvmSymlink, fnmDir] = process.argv;
 const withOrchestrator = withOrchestratorArg === "1";
 const bridge = path.resolve(bridgeArg);
 const orchestrator = path.resolve(orchestratorArg);
@@ -85,7 +104,7 @@ try {
   const config = original ? JSON.parse(original.toString("utf8").replace(/^\uFEFF/, "").trim() || "{}") : {};
   const object = value => value && typeof value === "object" && !Array.isArray(value);
   if (!object(config) || (config.mcpServers !== undefined && !object(config.mcpServers))) throw new Error("Invalid MCP config object; no changes made");
-  const nodePath = resolveNodePath(process.execPath, nvmSymlink);
+  const nodePath = resolveNodePath(process.execPath, nvmSymlink, fnmDir);
   const entry = { command: nodePath, args: [bridge], timeoutSeconds: 86500 };
   const orchestratorEntry = { command: nodePath, args: [orchestrator], timeoutSeconds: 86500 };
   const isLegacyPath = value => typeof value === "string" && /(?:^|\/)(?:Git\/agent-jobs|\.agent-jobs)(?:\/|$)/i.test(value.replace(/\\/g, "/")); // Cleanup: remove pre-rename entries pointing into Git/agent-jobs or .agent-jobs.
