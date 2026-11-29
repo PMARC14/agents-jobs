@@ -21,19 +21,38 @@ fi
 config="${AGY_HOOKS_CONFIG_PATH:-}"
 shim="${AGY_HOOKS_SHIM_PATH:-}"
 nvm_symlink="${NVM_SYMLINK:-}"
+fnm_dir="${FNM_DIR:-}"
 if command -v cygpath >/dev/null 2>&1; then
   entry="$(cygpath -w "$entry")"
   if [[ -n "$config" ]]; then config="$(cygpath -w "$config")"; fi
   if [[ -n "$shim" ]]; then shim="$(cygpath -w "$shim")"; fi
   if [[ -n "$nvm_symlink" ]]; then nvm_symlink="$(cygpath -w "$nvm_symlink")"; fi
+  if [[ -n "$fnm_dir" ]]; then fnm_dir="$(cygpath -w "$fnm_dir")"; fi
 fi
 
-node --input-type=commonjs - "$mode" "$entry" "$config" "$shim" "$nvm_symlink" <<'NODE'
+node --input-type=commonjs - "$mode" "$entry" "$config" "$shim" "$nvm_symlink" "$fnm_dir" <<'NODE'
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-function resolveNodePath(execPath, nvmSymlink) {
+function fnmStableNodePath(execPath, fnmDir) {
+  // fnm runs node from a per-shell fnm_multishells link that disappears with the shell.
+  // Prefer the aliases/default link (follows `fnm default`), else the real version path.
+  if (!fnmDir) return null;
+  const versionsDir = path.resolve(fnmDir, 'node-versions') + path.sep;
+  const underFnm = /[\\/]fnm_multishells[\\/]/i.test(execPath) || path.resolve(execPath).toLowerCase().startsWith(versionsDir.toLowerCase());
+  if (!underFnm) return null;
+  const candidates = [path.join(fnmDir, 'aliases', 'default', 'node.exe'), path.join(fnmDir, 'aliases', 'default', 'bin', 'node')];
+  for (const candidate of candidates) {
+    try {
+      if (fs.statSync(candidate).isFile()) return path.resolve(candidate);
+    } catch {}
+  }
+  try { return fs.realpathSync(execPath); } catch { return null; }
+}
+function resolveNodePath(execPath, nvmSymlink, fnmDir) {
+  const fnmPath = fnmStableNodePath(execPath, fnmDir);
+  if (fnmPath) return fnmPath;
   const exe = path.basename(execPath);
   const versionDir = path.dirname(execPath);
   const nvmDir = path.dirname(versionDir);
@@ -54,7 +73,7 @@ function resolveNodePath(execPath, nvmSymlink) {
   return execPath;
 }
 function main() {
-const [, , mode, entryArg, override, shimArg, nvmSymlink] = process.argv;
+const [, , mode, entryArg, override, shimArg, nvmSymlink, fnmDir] = process.argv;
 const entry = path.resolve(entryArg);
 const configPath = path.resolve(override || path.join(os.homedir(), '.gemini', 'config', 'hooks.json'));
 const shimPath = path.resolve(shimArg || path.join(os.homedir(), '.agents-jobs', 'hooks', 'agy-pretool.mjs'));
@@ -104,7 +123,7 @@ try {
   // agy runs Windows hooks through cmd /c and mangles quoted paths, so register a launcher by a
   // path relative to hooks.json (its working directory): no quotes, and no spaces from the home.
   const windows = process.platform === 'win32';
-  const nodePath = resolveNodePath(process.execPath, nvmSymlink);
+  const nodePath = resolveNodePath(process.execPath, nvmSymlink, fnmDir);
   const launcherPath = shimPath.replace(/\.mjs$/, '.cmd');
   const launcherSource = [
     '@echo off',
