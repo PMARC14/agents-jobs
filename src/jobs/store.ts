@@ -275,7 +275,8 @@ export class JobStore {
     const fd = openSync(this.path(id, name), 'r');
     try {
       const size = fstatSync(fd).size;
-      const start = Math.max(0, size - 65536);
+      // Activity scans need room for whole events: one Claude tool result can exceed 64 KiB.
+      const start = Math.max(0, size - (completeLines ? 262144 : 65536));
       // A preceding byte distinguishes a full first line from a clipped one.
       const offset = completeLines && start > 0 ? start - 1 : start;
       const buffer = Buffer.alloc(size - offset);

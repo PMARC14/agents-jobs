@@ -101,6 +101,17 @@ test('poolsFor prefers the job connector\'s pools over pattern matches elsewhere
   } finally { f.cleanup(); }
 });
 
+test('poolsFor counts configured pools named for the connector as its own', () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.home, 'models.json'), JSON.stringify({ pools: {
+      'agy-claude-gpt': { models: ['claude-*'], windows: ['5h'] },
+      'claude-team': { models: ['claude-*'], windows: ['5h'] },
+    } }));
+    assert.deepEqual(poolsFor(f.home, sources, 'claude', 'claude-sonnet-5-5').map(p => p.name), ['claude-team']);
+  } finally { f.cleanup(); }
+});
+
 test('observe reads the claude cache', () => {
   const f = fixture();
   try {
