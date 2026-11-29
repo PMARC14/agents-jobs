@@ -36,6 +36,10 @@ test('Codex dated local-clock resets parse, including a date already past', () =
   const after = new Date(2026, 10, 29, 9, 0);
   assert.equal(usageReset(message, after), after.getTime() + 60000);
   assert.equal(usageReset('try again at Foo 29th, 2026 1:41 AM', before), undefined);
+  assert.equal(usageReset('try again at Novemberish 29th, 2026 1:41 AM', before), undefined);
+  assert.equal(usageReset('try again at Feb 29, 2027 1:41 AM', before), undefined);
+  assert.equal(usageReset('try again at December 1st, 2026 9:00 AM', before), new Date(2026, 11, 1, 9, 0).getTime());
+  assert.equal(usageReset('try again at Sept. 3, 2027 9:00 PM', before), new Date(2027, 8, 3, 21, 0).getTime());
 });
 
 test('quota pause model scoping is shared by connectors', () => {

@@ -385,16 +385,15 @@ async function collectionSnapshot(group: Awaited<ReturnType<typeof gitGroup>>, p
 export interface MainCheckoutState { v?: 2; head: string; entries: Record<string, string> }
 
 const CLEAN = 'clean';
-/** Files above this size, or past the per-snapshot hashing budget, stamp by size and mtime instead. */
+/** Files above this size stamp by size and mtime; the rule depends on the file alone, so stamps stay comparable. */
 const HASH_FILE_LIMIT = 8 * 1024 * 1024;
-const HASH_BUDGET = 64 * 1024 * 1024;
 
 /**
  * SHA-256 of a file's bytes (or link target), read asynchronously so the caller's time bound can fire.
  * `gone` when missing, `outside` when a link or junction in a parent folder leads out of the checkout,
- * `unreadable:<code>` on other errors, and `size:<bytes>:<mtime>` past the size limit or budget.
+ * `unreadable:<code>` on other errors, and `size:<bytes>:<mtime>` above the size limit.
  */
-async function contentStamp(realRoot: string, file: string, budget: { left: number }): Promise<string> {
+async function contentStamp(realRoot: string, file: string): Promise<string> {
   const fold = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path);
   try {
     const parent = fold(await realpath(dirname(file)));
@@ -403,8 +402,7 @@ async function contentStamp(realRoot: string, file: string, budget: { left: numb
     const entry = await lstat(file);
     if (entry.isSymbolicLink()) return createHash('sha256').update(`link:${await readlink(file)}`).digest('hex');
     if (!entry.isFile()) return 'directory';
-    if (entry.size > HASH_FILE_LIMIT || entry.size > budget.left) return `size:${entry.size}:${entry.mtimeMs}`;
-    budget.left -= entry.size;
+    if (entry.size > HASH_FILE_LIMIT) return `size:${entry.size}:${entry.mtimeMs}`;
     return createHash('sha256').update(await readFile(file)).digest('hex');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -424,21 +422,20 @@ export async function mainCheckoutState(
 ): Promise<MainCheckoutState & { v: 2 }> {
   const group = await gitGroup(root, home);
   const head = await group.text(root, 'rev-parse', 'HEAD').catch(() => '');
-  const raw = (await group.buffer(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all')).toString('utf8').split(' ');
+  const raw = (await group.buffer(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all')).toString('utf8').split('\0');
   const realRoot = await realpath(root);
-  const budget = { left: HASH_BUDGET };
   const entries: Record<string, string> = Object.create(null);
   for (let i = 0; i < raw.length; i++) {
     const item = raw[i];
     if (item.length < 4) continue;
     const code = item.slice(0, 2);
     const path = item.slice(3);
-    // The original path follows a rename or copy.
-    const source = code[0] === 'R' || code[0] === 'C' ? `${raw[++i]}>` : '';
-    entries[path] = `${code}:${source}${await contentStamp(realRoot, join(root, path), budget)}`;
+    // The original path follows a rename or copy, staged or not (either status column).
+    const source = /[RC]/.test(code) ? `${raw[++i]}>` : '';
+    entries[path] = `${code}:${source}${await contentStamp(realRoot, join(root, path))}`;
   }
   for (const path of alsoStamp)
-    entries[path] ??= `${CLEAN}:${await contentStamp(realRoot, join(root, path), budget)}`;
+    entries[path] ??= `${CLEAN}:${await contentStamp(realRoot, join(root, path))}`;
   return { v: 2, head, entries };
 }
 
