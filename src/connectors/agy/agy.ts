@@ -101,7 +101,7 @@ export class AgyConnector implements Connector {
   }
 
   quotaPauseScope(model = this.defaultModel): string {
-    return /argon/i.test(model) ? 'argon' : /claude|gpt/i.test(model) ? '3p' : 'gem';
+    return /claude|gpt/i.test(model) ? '3p' : 'gem';
   }
 
   validateLaunch(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'>) {
@@ -210,8 +210,8 @@ export class AgyConnector implements Connector {
 
   /**
    * Returns the max used percent across the 5-hour and weekly windows of the
-   * model group matching the job's model. Argon jobs use Argon; Claude/GPT use 3p;
-   * others default to Gemini.
+   * model group matching the job's model. Claude/GPT jobs use 3p;
+   * others (Gemini, including Carbon) use the Gemini group.
    * Returns undefined on any error.
    */
   async usagePercent(model?: string): Promise<number | undefined> {
@@ -224,11 +224,7 @@ export class AgyConnector implements Connector {
       if (!quota?.available) return undefined;
       const scope = this.quotaPauseScope(model);
       let group: UsageGroup | undefined;
-      if (scope === 'argon') {
-        group =
-          quota.groups.find(g => g.short === 'argon') ??
-          quota.groups.find(g => /argon/i.test(g.name));
-      } else if (scope === '3p') {
+      if (scope === '3p') {
         group =
           quota.groups.find(g => g.short === '3p') ??
           quota.groups.find(g => /claude|gpt/i.test(g.name));

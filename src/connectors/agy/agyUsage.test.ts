@@ -35,10 +35,6 @@ const usageJson = JSON.stringify({
             bucket('3p-5h', '5h', 1, '2026-10-31T20:48:01Z'),
           ],
         },
-        {
-          name: 'Gemini 4 Argon',
-          buckets: [bucket('gemini-argon-wtu-weekly', 'weekly', 0.0045, '2026-11-01T00:38:09Z')],
-        },
       ],
     },
   },
@@ -57,9 +53,8 @@ test('parses /usage into used percentages, resets and a meter line', () => {
   assert.equal(q.groups[0].fiveHour?.usedPercent, 2);
   assert.equal(q.groups[0].weekly?.usedPercent, 25);
   assert.equal(q.groups[0].fiveHour?.resetIn, 'in 2h 39m');
-  assert.equal(q.groups[2].fiveHour, undefined);
-  assert.equal(q.groups[2].weekly?.usedPercent, 100);
-  assert.equal(q.summary, 'agy gem 5h 2% · wk 25% · 3p 5h 0% · wk 0% · argon wk 100%');
+  assert.equal(q.groups.length, 2);
+  assert.equal(q.summary, 'agy gem 5h 2% · wk 25% · 3p 5h 0% · wk 0%');
 });
 
 test('failures are reported as unavailable', async () => {
@@ -112,7 +107,7 @@ test('shared cache caps refresh requests and writes status file only when its di
     assert.equal(cached.snapshotAgeSec, 1);
     const file = JSON.parse(readFileSync(join(claudeUsageDir, 'agy.json'), 'utf8'));
     assert.equal(file.taken_at, Math.floor(NOW / 1000));
-    assert.equal(file.groups.length, 3);
+    assert.equal(file.groups.length, 2);
     await fetchAgyQuota({ ...options, now: NOW + 900000 });
     assert.equal(calls, 2);
   } finally {
