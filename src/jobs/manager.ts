@@ -43,8 +43,9 @@ import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
 import { advisory, finishUsage, stampUsage } from './scheduling.js';
 import { expiredQuestion } from './question-expiry.js';
+import { createPosixShellResolver } from './shell.js';
 import { readAnswerFile } from './question-claim.js';
-import { changedFiles, claudeToWorkerHandoff, failoverHandoff, stripHandoff, workerToClaudeHandoff, type JobHandoffInput } from './handoff.js';
+import { changedFiles, orchestratorToWorkerHandoff, failoverHandoff, handoffSource, ORCHESTRATOR, stripHandoff, workerToOrchestratorHandoff, type JobHandoffInput } from './handoff.js';
 
 /** Above agy's own 10-minute silent-thinking window (agy 1.5.10+), so a long think is not reported or killed as a stall first. */
 export const DEFAULT_STALL_TIMEOUT_MIN = 15;
@@ -87,7 +88,7 @@ export interface StartOptions {
   idempotencyKey?: string;
   /** Recorded category label. */
   category?: string;
-  /** Hand-off from Claude Code: summary text and an optional read-only transcript path. */
+  /** Hand-off from the orchestrator: summary text and an optional read-only transcript path. */
   handoff?: { summary: string; transcriptPath?: string };
   /** Continue a stopped job: a different connector gets a hand-off summary, the same one its native session. */
   handoffFrom?: string;
@@ -95,8 +96,9 @@ export interface StartOptions {
 
 const sleep = (ms: number) => new Promise(resolveResult => setTimeout(resolveResult, ms));
 let gitBash: Promise<string | undefined> | undefined;
+const posixShell = createPosixShellResolver();
 async function verifyShell(): Promise<string> {
-  if (process.platform !== 'win32') return 'bash';
+  if (process.platform !== 'win32') return posixShell();
   const override = process.env.AGENTS_JOBS_BASH || process.env.CLAUDE_CODE_GIT_BASH_PATH;
   if (override) {
     if (!win32.isAbsolute(override)) throw new Error('Git Bash override must be an absolute path');
@@ -405,8 +407,8 @@ export class JobManager {
     let resumeSession = options.resumeSession;
     if (options.handoff && options.handoffFrom) throw new Error('Provide handoff or handoffFrom, not both');
     if (options.handoff) {
-      prompt = claudeToWorkerHandoff(options.handoff) + prompt;
-      handoffFrom = 'claude';
+      prompt = orchestratorToWorkerHandoff(options.handoff) + prompt;
+      handoffFrom = ORCHESTRATOR;
     } else if (options.handoffFrom && !followUpOf) {
       const from = this.store.get(options.handoffFrom);
       if (!terminal(from) && from.state !== 'paused') throw new Error('handoffFrom must name a stopped, paused or failed job');
@@ -783,7 +785,7 @@ export class JobManager {
 
   private async promote(): Promise<void> {
     if (this.config.connectors[this.connector.id]?.enabled === false) return;
-    // Idle servers (the common case in every Claude Code session) only scan metadata: nothing is
+    // Idle servers (the common case in every orchestrator session) only scan metadata: nothing is
     // spawned, detect() is not called and the shared lock is not taken unless a job needs work.
     const peek = this.store.list();
     if (!peek.some(job => !terminal(job) || job.reserved)) return;
@@ -1272,11 +1274,11 @@ export class JobManager {
     return failoverHandoff(await this.handoffInput(job));
   }
 
-  /** Compact hand-off (about 2 KB) for Claude Code to continue a worker's job. */
+  /** Compact hand-off (about 2 KB) for the orchestrator to continue a worker's job. */
   async handoffResult(jobId: string) {
     await this.initialize();
     const job = this.store.get(jobId);
-    return { jobId, state: job.state, handoff: workerToClaudeHandoff({ ...(await this.handoffInput(job)), question: job.awaitingInput?.question }) };
+    return { jobId, state: job.state, handoff: workerToOrchestratorHandoff({ ...(await this.handoffInput(job)), question: job.awaitingInput?.question }) };
   }
 
   private get collectWindows() { return join(this.config.home, 'collect-windows.json'); }
@@ -1394,6 +1396,7 @@ export class JobManager {
     } catch { /* Plain activity text. */ }
     return {
       ...(verbose ? { ...job, stderr: this.tail(jobId, 'stderr'), events: this.publicEvents(jobId) } : {}),
+      ...(job.handoffFrom ? { handoffFrom: handoffSource(job.handoffFrom)!.kind === 'orchestrator' ? ORCHESTRATOR : job.handoffFrom } : {}),
       id: job.id, connector: job.connector, label: job.label, state: job.state, reason: job.reason,
       model: job.model, effort: job.effort, finishedAt, supersededBy: job.supersededBy, seq: job.seq ?? 0, capabilities: this.capabilities(job),
       elapsedSec: ((finishedAt ?? Date.now()) - (job.startedAt ?? job.createdAt)) / 1000,
