@@ -322,6 +322,15 @@ test('main checkout check compares content: a dirty-looking file that leaves sta
   }
 });
 
+test('escape diff treats Object.prototype names as paths and never trusts unread stamps', () => {
+  // A baseline read back with JSON.parse inherits Object.prototype.
+  const before = JSON.parse(JSON.stringify({ v: 2, head: 'h', entries: { 'a.txt': ' M:outside', 'b.txt': ' M:unreadable:EBUSY' } }));
+  const after = { v: 2 as const, head: 'h', entries: Object.assign(Object.create(null), {
+    toString: '??:abc', 'a.txt': 'clean:outside', 'b.txt': 'clean:unreadable:EBUSY',
+  }) };
+  assert.deepEqual(diffMainCheckout(before, after).changed, ['a.txt', 'b.txt', 'toString']);
+});
+
 test('a baseline from an older version compares only HEAD', async () => {
   const f = fixture();
   try {

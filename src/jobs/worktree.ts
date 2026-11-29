@@ -448,13 +448,19 @@ export function diffMainCheckout(before: MainCheckoutState, after: MainCheckoutS
   const headMoved = before.head !== after.head;
   if (before.v !== 2 || after.v !== 2) return { changed: [], headMoved };
   const content = (entry: string) => entry.slice(entry.indexOf(':') + 1);
+  // Baselines are read back with JSON.parse: look up own keys only, so `toString` is a path, not a method.
+  const own = (entries: Record<string, string>, path: string) =>
+    Object.hasOwn(entries, path) && typeof entries[path] === 'string' ? entries[path] : undefined;
+  // Only a stamp made from the bytes proves content unchanged; `outside` and `unreadable:` never read them.
+  const read = (stamp: string) => stamp !== 'outside' && !stamp.startsWith('unreadable:');
   const changed = [...new Set([...Object.keys(before.entries), ...Object.keys(after.entries)])]
     .filter(path => {
-      const was = before.entries[path];
-      const now = after.entries[path];
+      const was = own(before.entries, path);
+      const now = own(after.entries, path);
       if (was === now) return false;
       // Only an unstaged modification (` M`) can be a stale-index artifact; staged work that vanished is a change.
-      if (was?.startsWith(' M:') && now?.startsWith(`${CLEAN}:`)) return content(was) !== content(now);
+      if (was?.startsWith(' M:') && now?.startsWith(`${CLEAN}:`) && read(content(was)))
+        return content(was) !== content(now);
       return true;
     })
     .sort();
