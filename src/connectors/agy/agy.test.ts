@@ -104,7 +104,7 @@ test('resume, worktree dirs and explicit models', () => {
   assert.equal(args[1], 'claude-opus-5-5-high');
   assert.deepEqual(at(args, '--conversation'), ['--conversation', 'conv-1']);
   assert.deepEqual(at(args, '--add-dir'), ['--add-dir', '/repo/.git/worktrees/job']);
-  assert.equal(connector.reviewModel, 'gemini-4-argon-high');
+  assert.equal(connector.reviewModel, 'gemini-4-carbon-high');
   assert.doesNotMatch(connector.defaultModel, /^claude-/);
 });
 
@@ -545,7 +545,7 @@ test('detect does not check isUnauthenticated when usage.ok is true even if raw 
   assert.equal(res.available, true);
 });
 
-test('usagePercent picks group matching the job model: Argon, Claude/GPT, or Gemini', async () => {
+test('usagePercent picks group matching the job model: Claude/GPT, or Gemini (including Carbon)', async () => {
   const usageJson = JSON.stringify({
     status: 'SUCCESS',
     command: {
@@ -571,16 +571,6 @@ test('usagePercent picks group matching the job model: Argon, Claude/GPT, or Gem
               },
             ],
           },
-          {
-            name: 'Gemini 4 Argon',
-            buckets: [
-              {
-                window: 'weekly',
-                remaining_fraction: 0.1,
-                reset_time: '2026-11-08T00:00:00Z',
-              },
-            ],
-          },
         ],
       },
     },
@@ -595,8 +585,8 @@ test('usagePercent picks group matching the job model: Argon, Claude/GPT, or Gem
   // Claude / GPT (3p): 100 - 40 = 60%
   assert.equal(await c.usagePercent('claude-3-7-sonnet'), 60);
   assert.equal(await c.usagePercent('gpt-4o'), 60);
-  // Argon: 100 - 10 = 90%
-  assert.equal(await c.usagePercent('gemini-4-argon'), 90);
+  // Carbon shares the Gemini group: 20%
+  assert.equal(await c.usagePercent('gemini-4-carbon'), 20);
 });
 
 test('detect caches --version across invocations within the usage interval', async () => {

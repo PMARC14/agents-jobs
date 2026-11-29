@@ -65,9 +65,9 @@ test('known models and defaults include Hydrogen effort variants', () => {
     'gemini-4-neon-medium',
     'gemini-4-neon-high',
     'gemini-4-neon-xhigh',
-    'gemini-4-argon-low',
-    'gemini-4-argon-medium',
-    'gemini-4-argon-high',
+    'gemini-4-carbon-low',
+    'gemini-4-carbon-medium',
+    'gemini-4-carbon-high',
     'gemini-4-hydrogen-low',
     'gemini-4-hydrogen-medium',
     'gemini-4-hydrogen-high',
@@ -83,7 +83,7 @@ test('known models and defaults include Hydrogen effort variants', () => {
   ];
   assert.deepEqual(Object.values(MODELS), expected);
   assert.equal(DEFAULT_MODEL, 'gemini-4-hydrogen-medium');
-  assert.equal(REVIEW_MODEL, 'gemini-4-argon-high');
+  assert.equal(REVIEW_MODEL, 'gemini-4-carbon-high');
 });
 
 test('retired and unknown model ids still parse', () => {

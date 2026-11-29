@@ -286,16 +286,16 @@ test('full mode omits --settings permission rules when --dangerously-skip-permis
 
 test('the builder passes the connector-resolved model and effort unchanged', async () => {
   const model = (args: string[]) => args[args.indexOf('--model') + 1];
-  const withEffort = await builder.build('hi', { model: 'gemini-4-argon', effort: 'medium' });
-  assert.equal(model(withEffort.args), 'gemini-4-argon');
+  const withEffort = await builder.build('hi', { model: 'gemini-4-carbon', effort: 'medium' });
+  assert.equal(model(withEffort.args), 'gemini-4-carbon');
   assert.equal(withEffort.args[withEffort.args.indexOf('--effort') + 1], 'medium');
   assert.equal(
-    model((await builder.build('hi', { model: 'gemini-4-argon', effort: 'low' })).args),
-    'gemini-4-argon'
+    model((await builder.build('hi', { model: 'gemini-4-carbon', effort: 'low' })).args),
+    'gemini-4-carbon'
   );
   assert.equal(
-    model((await builder.build('hi', { model: 'gemini-4-argon-high' })).args),
-    'gemini-4-argon-high'
+    model((await builder.build('hi', { model: 'gemini-4-carbon-high' })).args),
+    'gemini-4-carbon-high'
   );
 });
 
