@@ -41,8 +41,8 @@ export async function executeJobWatch(
     const implicit = manager && !name.endsWith('agent_follow');
     if (implicit) await manager.initialize();
     const previous =
-      implicit && name.endsWith('agent_answer')
-        ? manager.store.get(String((args as any).jobId))
+      implicit && name.endsWith('agent_answer') && typeof (args as any).jobId === 'string'
+        ? manager.store.get((args as any).jobId)
         : undefined;
     const result = await executeTool(name, args, onProgress, options.signal);
     if (!implicit) return result;

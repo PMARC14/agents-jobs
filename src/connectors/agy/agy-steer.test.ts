@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { AgyConnector } from './agy.js';
-import { JobManager, JobMessageError } from '../../jobs/manager.js';
+import { JobManager, JobError } from '../../jobs/manager.js';
 import { fixture, until } from '../../jobs/test-helpers.js';
 
 const usageHomes: string[] = [];
@@ -553,7 +553,7 @@ test('Goal C: agent_message when input already closed at the very end waits for 
   }
 });
 
-test('Goal C: agent_message rejects unknown job and sessionless stopped job with typed JobMessageError reasons', async () => {
+test('Goal C: agent_message rejects unknown job and sessionless stopped job with typed JobError reasons', async () => {
   const f = fixture();
   const stdinClosedFlag = join(f.home, 'no-session-closed');
   const allowExit = join(f.home, 'no-session-exit');
@@ -594,7 +594,7 @@ test('Goal C: agent_message rejects unknown job and sessionless stopped job with
   try {
     await assert.rejects(
       manager.message('does-not-exist', 'hello'),
-      (error: unknown) => error instanceof JobMessageError && error.reason === 'unknown_job'
+      (error: unknown) => error instanceof JobError && error.reason === 'unknown_job'
     );
     const job = await manager.start({ prompt: 'work', cwd: f.home, mode: 'write' });
     await until(() => {
@@ -609,7 +609,7 @@ test('Goal C: agent_message rejects unknown job and sessionless stopped job with
     setTimeout(() => writeFileSync(allowExit, '1'), 80);
     await assert.rejects(
       msgPromise,
-      (error: unknown) => error instanceof JobMessageError && error.reason === 'no_session'
+      (error: unknown) => error instanceof JobError && error.reason === 'no_session'
     );
   } finally {
     await manager.dispose();

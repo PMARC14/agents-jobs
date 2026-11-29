@@ -57,9 +57,22 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 | `selftest` | Check every prefix with isolated fake jobs over stdio. |
 | `debug_log` | Read the bounded, redacted server traffic log. |
 
-Management tools look up `jobId` in the shared store and dispatch to its connector. Unknown IDs return an error. Connector prefixes apply only to launch and usage. Recent/live list entries contain `id`, `connector`, `label`, `state`, `model` and elapsed or finished time. Single-job status adds `reason`, `effort`, elapsed seconds, latest `seq`, `capabilities`, pending input, worktree path and one activity line of at most 200 characters.
+Management tools look up `jobId` in the shared store and dispatch to its connector. Connector prefixes apply only to launch and usage. Recent/live list entries contain `jobId`, `connector`, `label`, `state`, `model` and elapsed or finished time. Single-job status adds `reason`, `effort`, elapsed seconds, latest `seq`, `capabilities`, pending input, worktree path and one activity line of at most 200 characters.
 
 Results and file pages cap text at 20,000 characters. Stopped jobs without final text include bounded diagnostics.
+
+**Errors.** A failed call returns `isError: true` with `structuredContent.error` holding `code`, `message`, `step` (the tool name) and, when known, a stable `reason`:
+
+| `reason` | `code` | Cause |
+|---|---|---|
+| `invalid_arguments` | -32602 | Arguments fail the tool schema, or a `jobId` is malformed. |
+| `unknown_tool` | -32602 | No such tool. |
+| `unknown_job` | -32602 | No job has this `jobId`. |
+| `unknown_connector` | -32602 | The job or `agent_retry.connector` names no loaded connector. |
+| `still_reserved`, `not_resumable` | -32603 | `agent_message` on a job that is still running, queued or cleaning up. |
+| `no_session` | -32603 | `agent_message` on a job with no session to resume. |
+
+Other failures have `code` -32603 and no `reason`. Unknown tools and task-augmented calls fail as JSON-RPC errors with the same `code` and `data.reason`.
 
 `health` skips connectors disabled in `config.json` when it builds `issues` and `status`. Top-level `status` is `healthy` when at least one connector is launchable and every installed enabled connector is `ready`, `degraded` when at least one is launchable and an installed enabled connector is `needs_login`, `cli_unusable` or `error`, and `unhealthy` when none is launchable. An enabled connector with `cli_missing` counts as not in use: it stays in `summary` and `issues` but does not change `status`. If every connector is disabled, `issues` says `no connector enabled`.
 

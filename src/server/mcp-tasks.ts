@@ -419,22 +419,24 @@ export function registerMcpTasks(
   return {
     async call(name: string, args: any, requestMeta?: Record<string, unknown>) {
       const callPrefix = Object.keys(table).find(id => name === `${id}_agent`);
+      if (!registry.some(tool => tool.name === name))
+        throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`, { reason: 'unknown_tool' });
       if (!supportsTask(prefix, name))
         throw new McpError(ErrorCode.InvalidParams, `Tool ${name} does not support tasks`);
       let manager = table[callPrefix ?? Object.keys(table)[0]];
       if (!callPrefix && args?.jobId) {
-        let connector: string;
-        try { connector = manager.store.get(args.jobId).connector; }
-        catch { throw new McpError(ErrorCode.InvalidParams, `Unknown jobId: ${args.jobId}`); }
+        // The store throws JobError unknown_job or invalid_arguments; the request wrapper maps it.
+        const connector = manager.store.get(String(args.jobId)).connector;
         manager = Object.values(table).find(candidate => candidate.connector.id === connector)!;
-        if (!manager) throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${connector}`);
+        if (!manager) throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${connector}`, { reason: 'unknown_connector' });
       }
       const tool = registry.find(tool => tool.name === name)!;
       const parsed = tool.zodSchema.safeParse(args);
       if (!parsed.success)
         throw new McpError(
           ErrorCode.InvalidParams,
-          `Invalid arguments for ${name}: ${parsed.error.message}`
+          `Invalid arguments for ${name}: ${parsed.error.message}`,
+          { reason: 'invalid_arguments' }
         );
       await manager.initialize?.();
       const validated = parsed.data;

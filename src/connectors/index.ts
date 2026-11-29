@@ -1,4 +1,5 @@
 import { JobManager } from '../jobs/manager.js';
+import { JobError } from '../jobs/errors.js';
 import type { Connector } from '../jobs/connector.js';
 import { Logger } from '../server/logger.js';
 import { CodexConnector } from './codex/codex.js';
@@ -44,11 +45,10 @@ export function validateOptions(entry: ConnectorEntry, args: Record<string, unkn
 }
 export function managerForJob(jobId?: string) {
   if (!jobId) return Object.values(jobManagers)[0];
-  let connector: string;
-  try { connector = Object.values(jobManagers)[0].store.get(jobId).connector; }
-  catch { throw new Error(`Unknown jobId: ${jobId}`); }
+  // The store throws JobError unknown_job or invalid_arguments; other failures stay internal.
+  const connector = Object.values(jobManagers)[0].store.get(jobId).connector;
   const manager = jobManagers[connector];
-  if (!manager) throw new Error(`Unknown connector ${connector} for job ${jobId}`);
+  if (!manager) throw new JobError('unknown_connector', `Unknown connector ${connector} for job ${jobId}`);
   return manager;
 }
 export function managerForTool(name: string, args?: { jobId?: string }) {
