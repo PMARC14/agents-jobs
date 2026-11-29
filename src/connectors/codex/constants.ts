@@ -11,3 +11,6 @@ export const MODELS = {
   GPT5_6_LUNA: 'gpt-5.6-luna', // Older fast, efficient model
   GPT5_5: 'gpt-5.5', // Legacy; Codex steers callers to gpt-5.6-sol
 } as const;
+
+/** Auth and config variables a `codex` worker or usage probe needs; no other worker or `verify` command gets them. */
+export const CODEX_ENV_PASSTHROUGH = ['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY'] as const;
