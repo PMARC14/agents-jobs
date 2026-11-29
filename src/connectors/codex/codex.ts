@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { codexBridge } from './codexBridge.js';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
 import { resolveBinary, describeUnresolvedBinary, CODEX_PATH_ENV } from './binaryResolver.js';
-import { MODELS } from './constants.js';
+import { CODEX_ENV_PASSTHROUGH, MODELS } from './constants.js';
 import { getCodexVersion, checkMinimumCodexVersion } from './versionDetection.js';
 import { runCommand } from '../../jobs/proc.js';
 import {
@@ -232,7 +232,12 @@ export class CodexConnector implements Connector {
   build(job: JobSpec) {
     // AGENTS_JOBS_HOME lets workerEnv read the configured extra names.
     // AGENT_JOB_ID makes any `agents` server a worker starts come up as the zero-tool stub.
-    const env = workerEnv(process.env, { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))), AGENT_JOB_ID: job.id });
+    const env = workerEnv(
+      process.env,
+      { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))), AGENT_JOB_ID: job.id },
+      undefined,
+      CODEX_ENV_PASSTHROUGH
+    );
     if (job.transport === 'app-server')
       return { ...buildAppServer(job, this.resolve().command, this.bridgeConfig(job)), env };
     const bridge = this.bridgeConfig(job);
