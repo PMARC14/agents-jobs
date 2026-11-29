@@ -9,6 +9,49 @@ import { fixture, fakeConnector } from './test-helpers.js';
 import { AgyConnector } from '../connectors/agy/agy.js';
 import { CodexConnector } from '../connectors/codex/codex.js';
 import type { JobSpec } from './connector.js';
+import { ClaudeConnector } from '../connectors/claude/claude.js';
+import { agyUsageEnv } from '../connectors/agy/agyUsage.js';
+import { codexUsageEnv } from '../connectors/codex/codexUsage.js';
+import { cliEnv } from '../server/commandExecutor.js';
+
+const VENDOR_VARS = {
+  OPENAI_API_KEY: 'sk-openai-planted',
+  OPENAI_BASE_URL: 'https://planted.example/v1',
+  CODEX_API_KEY: 'codex-planted',
+  CODEX_HOME: '/planted/codex-home',
+  CODEX_CA_CERTIFICATE: '/planted/ca.pem',
+  GEMINI_API_KEY: 'gem-planted',
+  AGY_ADC_AUTH: '1',
+  GOOGLE_API_KEY: 'google-planted',
+  GOOGLE_APPLICATION_CREDENTIALS: '/planted/adc.json',
+  GOOGLE_CLOUD_PROJECT: 'planted-project',
+  GOOGLE_CLOUD_LOCATION: 'planted-region',
+  GOOGLE_GENAI_USE_VERTEXAI: 'true',
+} as const;
+type VendorVar = keyof typeof VENDOR_VARS;
+const CODEX_VARS = (Object.keys(VENDOR_VARS) as VendorVar[]).filter(name => /^(CODEX|OPENAI)_/.test(name));
+const AGY_VARS = (Object.keys(VENDOR_VARS) as VendorVar[]).filter(name => /^(GEMINI|GOOGLE|AGY)_/.test(name));
+
+/** Sets the vendor credential variables on process.env for the callback, then restores them. */
+async function withVendorVars<T>(run: () => T | Promise<T>): Promise<T> {
+  const previous = Object.fromEntries(Object.keys(VENDOR_VARS).map(name => [name, process.env[name]]));
+  Object.assign(process.env, VENDOR_VARS);
+  try {
+    return await run();
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+function assertOnly(env: NodeJS.ProcessEnv, kept: VendorVar[], who: string) {
+  for (const name of Object.keys(VENDOR_VARS) as VendorVar[]) {
+    if (kept.includes(name)) assert.equal(env[name], VENDOR_VARS[name], `${who} keeps ${name}`);
+    else assert.equal(env[name], undefined, `${who} drops ${name}`);
+  }
+}
 
 test('workerEnv keeps default allowlist and prefixes and drops host secrets and denied vars', () => {
   const pathKey = process.platform === 'win32' ? 'Path' : 'PATH';
@@ -47,10 +90,10 @@ test('workerEnv keeps default allowlist and prefixes and drops host secrets and 
   assert.equal(env.XDG_CONFIG_HOME, '/home/user/.config');
   assert.equal(env.http_proxy, 'http://proxy:8080');
   assert.equal(env.HTTPS_PROXY, 'https://proxy:8443');
-  assert.equal(env.OPENAI_API_KEY, 'sk-openai');
-  assert.equal(env.GEMINI_API_KEY, 'gem-key');
 
   for (const dropped of [
+    'OPENAI_API_KEY',
+    'GEMINI_API_KEY',
     'GH_TOKEN',
     'AWS_SECRET_ACCESS_KEY',
     'ANTHROPIC_API_KEY',
@@ -260,6 +303,69 @@ test('verify command does not see a planted host secret', async () => {
     else process.env.PLANTED_VERIFY_SECRET = prevSecret;
     if (prevGh === undefined) delete process.env.GH_TOKEN;
     else process.env.GH_TOKEN = prevGh;
+    f.cleanup();
+  }
+});
+
+test('each connector gets only its own vendor credentials', async () => {
+  const f = fixture();
+  try {
+    await withVendorVars(() => {
+      const job: JobSpec = {
+        id: 'creds-job',
+        connector: 'agy',
+        prompt: 'hi',
+        cwd: f.home,
+        mode: 'read',
+        timeoutMin: 10,
+        finalPath: join(f.home, 'jobs', 'creds-job', 'final.txt'),
+      };
+      const agy = new AgyConnector({ mcpConfigPath: join(f.home, 'absent-mcp.json') });
+      assertOnly(agy.build(job).env, AGY_VARS, 'agy worker');
+      const codex = new CodexConnector(undefined, () => ({
+        resolved: true,
+        command: '/fake/codex.exe',
+        source: 'explicit-path' as const,
+        searchedPaths: [],
+      }));
+      for (const transport of ['exec', 'app-server'] as const)
+        assertOnly(codex.build({ ...job, connector: 'codex', transport }).env, CODEX_VARS, `codex ${transport} worker`);
+      const claude = new ClaudeConnector({ bridgeEntry: f.script });
+      assertOnly(claude.build({ ...job, connector: 'claude' }).env!, [], 'claude worker');
+      assertOnly(agyUsageEnv(), AGY_VARS, 'agy usage probe');
+      assertOnly(codexUsageEnv(), CODEX_VARS, 'codex usage probe');
+      assert.equal(agyUsageEnv().AGENTS_JOBS_PROBE, '1');
+      assert.equal(codexUsageEnv().AGENTS_JOBS_PROBE, '1');
+      // Version and model-list calls get the same per-CLI split; other commands keep the server env.
+      assertOnly(cliEnv('agy'), AGY_VARS, 'agy helper call');
+      assertOnly(cliEnv('codex'), CODEX_VARS, 'codex helper call');
+      assertOnly(cliEnv('claude'), [], 'claude helper call');
+      assert.equal(cliEnv('agy').AGENTS_JOBS_PROBE, '1');
+      assert.equal(cliEnv('git'), process.env);
+    });
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('verify command sees no vendor credentials', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await withVendorVars(async () => {
+      const job = await manager.start({
+        prompt: 'test',
+        cwd: f.home,
+        mode: 'write',
+        verify: 'printf "o=[%s] g=[%s] c=[%s]\\n" "${OPENAI_API_KEY:-}" "${GEMINI_API_KEY:-}" "${CODEX_HOME:-}"',
+        verifyTimeoutMin: 1,
+      });
+      const result = await manager.watch(job.jobId, 20);
+      assert.equal(result.verify?.passed, true);
+      assert.match((await manager.read(job.jobId, 'verify')).text, /o=\[\] g=\[\] c=\[\]/);
+    });
+  } finally {
+    await manager.dispose();
     f.cleanup();
   }
 });

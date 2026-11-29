@@ -4,6 +4,8 @@ import { existsSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFil
 import { homedir } from 'os';
 import { join, resolve } from 'path';
 import { spawnCommand } from '../../server/processSpawner.js';
+import { workerEnv } from '../../jobs/worker-env.js';
+import { AGY_ENV_PASSTHROUGH } from './constants.js';
 
 // ---------------------------------------------------------------------------
 // Official quota: `agy -p /usage --output-format json`
@@ -118,13 +120,19 @@ export function parseAgyQuota(raw: string, now = Date.now()): AgyQuota {
 
 export type UsageRunner = (timeoutMs: number) => Promise<string>;
 
+/**
+ * The probe's environment: the worker allowlist plus agy's own auth variables. AGENTS_JOBS_PROBE makes
+ * the `agents` server agy loads from its global MCP config a zero-tool stub.
+ */
+export const agyUsageEnv = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
+  workerEnv(base, { AGENTS_JOBS_PROBE: '1' }, undefined, AGY_ENV_PASSTHROUGH);
+
 /** Spawns agy directly (no shell). Starts no model turn; takes about a second. */
 const runAgyUsage: UsageRunner = timeoutMs =>
   new Promise((resolveRun, reject) => {
-    // AGENTS_JOBS_PROBE makes the `agents` server agy loads from its global MCP config a zero-tool stub.
     const child = spawnCommand('agy', ['-p', '/usage', '--output-format', 'json'], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, AGENTS_JOBS_PROBE: '1' },
+      env: agyUsageEnv(),
     });
     let out = '';
     let err = '';
