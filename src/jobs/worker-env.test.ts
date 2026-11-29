@@ -66,6 +66,24 @@ test('workerEnv keeps default allowlist and prefixes and drops host secrets and 
   }
 });
 
+test('workerEnv passthrough names and prefixes beat the denied prefixes, and only for the caller that passes them', () => {
+  const base: NodeJS.ProcessEnv = {
+    PATH: '/bin', ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'u', CLAUDE_CONFIG_DIR: 'c', CLAUDE_CODE_USE_BEDROCK: '1',
+    CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SSE_PORT: '9', GIT_DIR: '/g', GH_TOKEN: 't',
+  };
+  const passthrough = ['ANTHROPIC_*', 'CLAUDE_CODE_USE_*', 'CLAUDE_CONFIG_DIR'];
+  const env = workerEnv(base, {}, [], passthrough);
+  assert.equal(env.ANTHROPIC_API_KEY, 'k');
+  assert.equal(env.ANTHROPIC_BASE_URL, 'u');
+  assert.equal(env.CLAUDE_CONFIG_DIR, 'c');
+  assert.equal(env.CLAUDE_CODE_USE_BEDROCK, '1');
+  for (const name of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'GIT_DIR', 'GH_TOKEN'])
+    assert.equal(env[name], undefined, name);
+  const plain = workerEnv(base, {}, []);
+  for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_USE_BEDROCK'])
+    assert.equal(plain[name], undefined, name);
+});
+
 test('workerEnv matches case-insensitively on Windows while preserving key spelling', () => {
   if (process.platform !== 'win32') return;
   const env = workerEnv(

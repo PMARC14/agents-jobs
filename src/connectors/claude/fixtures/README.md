@@ -1,0 +1,5 @@
+Fixtures for the claude connector parser (Claude Code 2.1.331, captured 2026-11-24).
+
+- claude-turn.ndjson is one stream-json turn: system/init, assistant, rate_limit_event (allowed), result/success. Real shapes, with the init line trimmed to the keys the parser reads (the real line also has tools, mcp_servers, cwd, and more).
+- claude-rate-limit-rejected.json and claude-rate-limit-warning.json are the live rate_limit_event line with `status` changed to `rejected` / `allowed_warning` (five_hour window carries the status). A real rejection has not been captured yet; replace when one is.
+- claude-usage.txt is the `result` text of `claude -p /usage --no-session-persistence --output-format json`, shortened after the second window line. claude-usage-session-only.txt drops the weekly line.

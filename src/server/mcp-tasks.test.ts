@@ -261,7 +261,7 @@ for (const prefix of ['codex', 'agy']) {
             tools.filter((t: any) => t.execution).map((t: any) => t.name),
             [
               'codex_agent', 'agent_follow', 'agent_message', 'agent_resume',
-              'agent_answer', 'agent_retry', 'agy_agent',
+              'agent_answer', 'agent_retry', 'agy_agent', 'claude_agent',
             ]
           );
         else assert.ok(tools.every((t: any) => t.execution === undefined));

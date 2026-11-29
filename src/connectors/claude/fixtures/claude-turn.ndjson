@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"d767baa7-715b-4e92-9e7c-27f573c81968","model":"claude-haiku-5-5","permissionMode":"plan"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]},"session_id":"d767baa7-715b-4e92-9e7c-27f573c81968"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1795594200,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.1,"resetsAt":1795594200,"status":"allowed"},"seven_day":{"utilization":0.6,"resetsAt":1795626000,"status":"allowed"}}},"uuid":"03b121f3-dbd0-45f6-a5a8-ac2df5614762","session_id":"9c8ac0a3-727b-49a7-ae06-83e44e4bc4b9"}
+{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"d767baa7-715b-4e92-9e7c-27f573c81968"}

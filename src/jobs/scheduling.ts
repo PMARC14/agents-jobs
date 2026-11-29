@@ -45,11 +45,13 @@ export function readPools(home: string): Pool[] {
   }));
 }
 
-/** Pools whose model patterns match; with no model, the connector's own pool. */
+/** First pool whose model patterns match, searching the connector's own pools first; with no model, the connector's own pool. */
 export function poolsFor(home: string, connector: string, model?: string): Pool[] {
   const pools = readPools(home);
   if (!model) return pools.filter(pool => pool.name === connector);
-  const found = pools.find(pool => pool.models.some(pattern => matches(pattern, model)));
+  const own = (pool: Pool) => pool.name === connector || pool.name.startsWith(`${connector}-`);
+  const hits = (pool: Pool) => pool.models.some(pattern => matches(pattern, model));
+  const found = pools.filter(own).find(hits) ?? pools.find(hits);
   return found ? [found] : [];
 }
 
@@ -60,12 +62,12 @@ const windowKey = (window: string) => (window === '5h' ? 'fiveHour' : window ===
 function cachedWindow(home: string, pool: string, window: string): { usedPercent: number; resetsAt: number; takenAt: number } | undefined {
   const key = windowKey(window);
   if (!key) return undefined;
-  const source = pool === 'codex' ? 'codex' : pool.startsWith('agy-') ? 'agy' : undefined;
+  const source = pool === 'codex' ? 'codex' : pool === 'claude' ? 'claude' : pool.startsWith('agy-') ? 'agy' : undefined;
   if (!source) return undefined;
   const snapshot = readJson(join(home, 'cache', `${source}-usage.json`));
   if (!snapshot?.parsed || !Number.isFinite(snapshot.takenAt)) return undefined;
   const parsed = snapshot.parsed;
-  const win = source === 'codex'
+  const win = source !== 'agy'
     ? parsed[key]
     : (Array.isArray(parsed.groups) ? parsed.groups : []).find((group: any) => group?.short === AGY_GROUPS[pool.slice(4)])?.[key];
   if (!win || !Number.isFinite(win.usedPercent) || !Number.isFinite(win.resetsAt)) return undefined;

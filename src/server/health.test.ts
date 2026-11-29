@@ -62,7 +62,8 @@ test('health reports detection, model IDs and effective job configuration with f
       assert.equal(failed.structuredContent.status, 'unhealthy');
       assert.ok(failed.structuredContent.agyCli);
       assert.ok(failed.structuredContent.codexCli);
-      assert.equal((failed.structuredContent.issues as string[]).length, 2);
+      assert.ok((failed.structuredContent.connectors as Record<string, unknown>).claude);
+      assert.equal((failed.structuredContent.issues as string[]).length, 3);
     }
   } finally {
     f.cleanup();
