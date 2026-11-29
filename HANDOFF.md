@@ -52,4 +52,3 @@ Spot-checked items are marked ✓.
    - Merge `agent_resume` into `agent_message`.
 9. **Cross-process control (M):** a restarted client can't stop or approve its own jobs (owner-PID checks). `agent_collect` holds the global lock during long git calls; use per-worktree locks.
 11. **Before Claude approvals (M):** extract one approval-channel abstraction, then delete dead layers: `eventDelivered`, `bridgeConfig`, legacy `codexCli`/`agyCli` health keys, and the `answer-<qid>` hardlink.
-12. **Worktree escape false positive (S):** the main-checkout baseline stores each path's porcelain status code plus size and mtime (`mainCheckoutState`, `src/jobs/worktree.ts:386`). With `core.autocrlf=true`, files written with LF right after a merge show as ` M` until git refreshes its index. When they drop out of `git status`, `checkEscape` reports them as changed by the job. Compare content hashes (`git hash-object`) for every path on either side instead.
