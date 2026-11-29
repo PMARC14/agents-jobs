@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'path';
-import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
+import type { Connector, JobEvent, JobSpec, UsagePoolSource } from '../../jobs/connector.js';
 import { AgyCommandBuilder, AgyEffort } from './agyCommandBuilder.js';
 import { executeCommand } from '../../server/commandExecutor.js';
 import { fetchModels } from './modelList.js';
@@ -12,6 +12,7 @@ import { workerEnv } from '../../jobs/worker-env.js';
 import { agyHooksPath, requireAgyHook } from '../../hooks/agy-registration.js';
 import {
   fetchAgyQuota,
+  agyUsageEnv,
   getAgyUsage,
   isUnauthenticated,
   type UsageGroup,
@@ -21,6 +22,14 @@ import {
 const QUOTA_PATTERN =
   /\b(?:resource[ _]exhausted|resource has been exhausted|quota(?:\s+for\b[^.\n]{0,80})?\s+(?:exceeded|exhausted|reached|depleted|limit)|(?:individual|model|api|daily|hourly|weekly)\s+quota|rate[ _-]?limit(?:ed|s|\s+(?:exceeded|reached|hit))?|usage\s+limit|too\s+many\s+requests|(?:error|code|status|http)[\s:=]+429|429\s+(?:too\s+many\s+requests|rate[ _-]?limit|resource[ _]exhausted|quota))\b/i;
 const DENIED_PATTERN = /no output produced.*auto-denied/i;
+function usagePool(short: string): UsagePoolSource {
+  return {
+    cache: 'agy',
+    window: (parsed, key) => Array.isArray(parsed.groups)
+      ? parsed.groups.find((group: UsageGroup | null) => group?.short === short)?.[key]
+      : undefined,
+  };
+}
 
 // Vendor-neutral reset formats, including minute-precision local clocks.
 export { usageReset as agyUsageReset } from '../../jobs/usage-reset.js';
@@ -36,12 +45,7 @@ function quotaEvent(message: string): JobEvent {
 
 export interface AgyConnectorOptions {
   runUsage?: UsageRunner;
-  executeCommand?: (
-    command: string,
-    args: string[],
-    onProgress?: (newOutput: string) => void,
-    timeoutMs?: number
-  ) => Promise<string>;
+  executeCommand?: typeof executeCommand;
   now?: () => number;
   usageCache?: UsageCacheOptions;
   /** Global config override for isolated tests; agy itself always reads the global path. */
@@ -52,6 +56,12 @@ export interface AgyConnectorOptions {
 
 export class AgyConnector implements Connector {
   readonly id = 'agy';
+  readonly label = 'agy';
+  readonly loginHint = 'Run `agy` once interactively to sign in, then call health again.';
+  readonly usagePools = {
+    'agy-gemini': usagePool('gem'),
+    'agy-claude-gpt': usagePool('3p'),
+  };
   readonly capabilities = { steering: 'next-turn', approvals: 'experimental', resume: true } as const;
   readonly defaultTransport = 'exec' as const;
   readonly unsupportedOptions = {
@@ -76,12 +86,7 @@ export class AgyConnector implements Connector {
   }
   private readonly builder = new AgyCommandBuilder();
   private readonly runUsage?: UsageRunner;
-  private readonly executeCmd: (
-    command: string,
-    args: string[],
-    onProgress?: (newOutput: string) => void,
-    timeoutMs?: number
-  ) => Promise<string>;
+  private readonly executeCmd: typeof executeCommand;
   private readonly now: () => number;
   private readonly usageCache: UsageCacheOptions;
 
@@ -123,7 +128,7 @@ export class AgyConnector implements Connector {
     let version = this.cachedVersion;
     if (!version || now - this.versionTimestamp >= ttl) {
       try {
-        version = (await this.executeCmd(CLI.COMMANDS.AGY, ['--version'], undefined, 5000)).trim();
+        version = (await this.executeCmd(CLI.COMMANDS.AGY, ['--version'], undefined, 5000, agyUsageEnv())).trim();
         this.cachedVersion = version;
         this.versionTimestamp = now;
       } catch {
@@ -248,6 +253,14 @@ export class AgyConnector implements Connector {
     } catch {
       return undefined;
     }
+  }
+
+  activity(event: unknown): string | undefined {
+    const data = event as { event?: unknown; step_update?: { tool_name?: unknown }; result?: { response?: unknown } } | null;
+    const tool = data?.step_update?.tool_name;
+    if (data?.event === 'step_update' && typeof tool === 'string' && tool) return `tool: ${tool}`;
+    const response = data?.result?.response;
+    if (data?.event === 'result' && typeof response === 'string') return response.trim() || undefined;
   }
 
   parse(line: string, stream: 'stdout' | 'stderr'): JobEvent | null {

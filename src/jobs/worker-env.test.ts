@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
 import { workerEnv } from './worker-env.js';
 import { readConfig } from './config.js';
 import { JobManager } from './manager.js';
@@ -12,7 +12,6 @@ import type { JobSpec } from './connector.js';
 import { ClaudeConnector } from '../connectors/claude/claude.js';
 import { agyUsageEnv } from '../connectors/agy/agyUsage.js';
 import { codexUsageEnv } from '../connectors/codex/codexUsage.js';
-import { cliEnv } from '../server/commandExecutor.js';
 
 const VENDOR_VARS = {
   OPENAI_API_KEY: 'sk-openai-planted',
@@ -336,12 +335,6 @@ test('each connector gets only its own vendor credentials', async () => {
       assertOnly(codexUsageEnv(), CODEX_VARS, 'codex usage probe');
       assert.equal(agyUsageEnv().AGENTS_JOBS_PROBE, '1');
       assert.equal(codexUsageEnv().AGENTS_JOBS_PROBE, '1');
-      // Version and model-list calls get the same per-CLI split; other commands keep the server env.
-      assertOnly(cliEnv('agy'), AGY_VARS, 'agy helper call');
-      assertOnly(cliEnv('codex'), CODEX_VARS, 'codex helper call');
-      assertOnly(cliEnv('claude'), [], 'claude helper call');
-      assert.equal(cliEnv('agy').AGENTS_JOBS_PROBE, '1');
-      assert.equal(cliEnv('git'), process.env);
     });
   } finally {
     f.cleanup();
@@ -366,6 +359,65 @@ test('verify command sees no vendor credentials', async () => {
     });
   } finally {
     await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('vendor helper processes receive the connector environment and resolve CLI shims', async () => {
+  const f = fixture();
+  const isWindows = process.platform === 'win32';
+  const pathKey = Object.keys(process.env).find(key => isWindows ? key.toLowerCase() === 'path' : key === 'PATH') ?? 'PATH';
+  const previous = { [pathKey]: process.env[pathKey], CODEX_CLI_PATH: process.env.CODEX_CLI_PATH, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY };
+  const log = join(f.home, 'helper-env.ndjson');
+  try {
+    process.env[pathKey] = f.home;
+    process.env.ANTHROPIC_API_KEY = 'planted-anthropic';
+    for (const name of ['overridden-codex', 'agy', 'claude']) {
+      const exe = join(f.home, name + (isWindows ? '.cmd' : ''));
+      const body = `const args = process.argv.slice(2);
+const names = ${JSON.stringify([...Object.keys(VENDOR_VARS), 'ANTHROPIC_API_KEY', 'AGENTS_JOBS_PROBE', 'MSYS_NO_PATHCONV'])};
+const env = Object.fromEntries(names.map(name => [name, process.env[name]]));
+const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path');
+require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name: ${JSON.stringify(name)}, args, env, pathKey, path: process.env[pathKey] }) + '\\n');
+if (args[0] === 'models') console.log('fake-model\\tFake model');
+else if (args[0] === 'debug') console.log('["fake-model"]');
+else console.log('0.171.0');`;
+      if (isWindows) {
+        writeFileSync(join(f.home, name + '.cjs'), body);
+        writeFileSync(exe, `@"${process.execPath}" "%~dp0${name}.cjs" %*\r\n`);
+      } else {
+        writeFileSync(exe, `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
+      }
+      if (name === 'overridden-codex') process.env.CODEX_CLI_PATH = exe;
+    }
+    await withVendorVars(async () => {
+      const codex = new CodexConnector(undefined, undefined, undefined, { home: f.home, live: async () => undefined });
+      const agy = new AgyConnector({ usageCache: { home: f.home }, runUsage: async () => '' });
+      const claude = new ClaudeConnector({ usageCache: { home: f.home }, runUsage: async () => '' });
+      assert.equal((await codex.detect()).available, true);
+      assert.deepEqual(await codex.models(), ['fake-model']);
+      assert.equal((await agy.detect()).available, true);
+      assert.deepEqual(await agy.models(), ['fake-model']);
+      assert.equal((await claude.detect()).available, true);
+      const calls = readFileSync(log, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+      assert.deepEqual(calls.map(call => [call.name, ...call.args]), [
+        ['overridden-codex', '--version'], ['overridden-codex', 'debug', 'models'],
+        ['agy', '--version'], ['agy', 'models'], ['claude', '--version'],
+      ]);
+      for (const call of calls) {
+        assertOnly(call.env, call.name === 'overridden-codex' ? CODEX_VARS : call.name === 'agy' ? AGY_VARS : [], call.name);
+        assert.equal(call.env.ANTHROPIC_API_KEY, call.name === 'claude' ? 'planted-anthropic' : undefined);
+        assert.equal(call.env.AGENTS_JOBS_PROBE, '1');
+        assert.equal(call.pathKey, pathKey);
+        if (call.name === 'claude') assert.equal(call.env.MSYS_NO_PATHCONV, '1');
+        if (call.name === 'overridden-codex') assert.ok(call.path.split(delimiter).includes(dirname(process.execPath)));
+      }
+    });
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     f.cleanup();
   }
 });

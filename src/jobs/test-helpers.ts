@@ -49,6 +49,7 @@ process.stdin.on('end', () => {
 export function fakeConnector(script: string, id = 'codex', resetAt?: number): Connector {
   return {
     id,
+    label: id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude' : id,
     capabilities: { steering: 'none', approvals: 'none', resume: true },
     async detect() {
       return { available: true, exe: process.execPath };

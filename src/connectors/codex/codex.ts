@@ -3,12 +3,13 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { codexBridge } from './codexBridge.js';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
-import { resolveBinary, describeUnresolvedBinary, CODEX_PATH_ENV } from './binaryResolver.js';
+import { describeUnresolvedBinary, CODEX_PATH_ENV, type BinaryResolution } from './binaryResolver.js';
 import { CODEX_ENV_PASSTHROUGH, MODELS } from './constants.js';
-import { getCodexVersion, checkMinimumCodexVersion } from './versionDetection.js';
-import { runCommand } from '../../jobs/proc.js';
+import { getCodexVersion, checkMinimumCodexVersion, resolveCodexBinary } from './versionDetection.js';
+import { executeCommand } from '../../server/commandExecutor.js';
 import {
   isCodexUnauthenticated,
+  codexUsageEnv,
   readCodexUsage,
   readLiveCodexUsage,
   type CodexUsage,
@@ -29,6 +30,9 @@ interface CodexUsageOptions extends UsageCacheOptions {
 
 export class CodexConnector implements Connector {
   readonly id = 'codex';
+  readonly label = 'Codex';
+  readonly loginHint = 'Run `codex login`, then call health again.';
+  readonly usagePools = { codex: { cache: 'codex' } };
   readonly capabilities = { steering: 'mid-turn', approvals: 'native', resume: true } as const;
 
   capabilitiesFor(job: Pick<JobSpec, 'transport'>) {
@@ -60,8 +64,8 @@ export class CodexConnector implements Connector {
   }
 
   constructor(
-    private run = runCommand,
-    private resolve = () => resolveBinary('codex', CODEX_PATH_ENV),
+    private run = executeCommand,
+    private resolve = resolveCodexBinary,
     private now = () => Date.now(),
     private usageOptions: CodexUsageOptions = {}
   ) {}
@@ -152,8 +156,9 @@ export class CodexConnector implements Connector {
     return { available: !denied, ...(denied ? { reason: NOT_SIGNED_IN_REASON } : {}) };
   }
 
-  protected async versionCheck() {
-    return { version: await getCodexVersion(), minimum: await checkMinimumCodexVersion() };
+  protected async versionCheck(resolution: BinaryResolution) {
+    const version = await getCodexVersion(resolution);
+    return { version, minimum: checkMinimumCodexVersion(version) };
   }
 
   async detect(options?: { explicit?: boolean }) {
@@ -164,7 +169,7 @@ export class CodexConnector implements Connector {
         state: 'cli_missing' as const,
         reason: describeUnresolvedBinary('codex', resolution, CODEX_PATH_ENV),
       };
-    const { version, minimum } = await this.versionCheck();
+    const { version, minimum } = await this.versionCheck(resolution);
     if (!version.isValid || !minimum.ok)
       return {
         available: false,
@@ -192,7 +197,7 @@ export class CodexConnector implements Connector {
       const resolution = this.resolve();
       if (resolution.resolved) {
         const catalog = JSON.parse(
-          await this.run(resolution.command, ['debug', 'models'], undefined, 10000)
+          await this.run(resolution.command, ['debug', 'models'], undefined, 10000, codexUsageEnv())
         );
         const entries = Array.isArray(catalog) ? catalog : catalog.models;
         if (Array.isArray(entries)) {
@@ -257,6 +262,22 @@ export class CodexConnector implements Connector {
     // Advice and debate jobs run outside any repo; Codex refuses those without this.
     args.push('--skip-git-repo-check', '--json', '-o', job.finalPath, '-');
     return { exe: this.resolve().command, args, stdin: bridge.prompt, env };
+  }
+
+  activity(event: unknown): string | undefined {
+    type Item = { type?: unknown; text?: unknown; summary?: unknown };
+    const data = event as {
+      type?: unknown;
+      method?: unknown;
+      item?: Item;
+      params?: { item?: Item; error?: { message?: unknown }; turn?: { error?: { message?: unknown } } };
+      summary?: unknown;
+      message?: unknown;
+    } | null;
+    const item = data?.method === 'item/completed' || data?.method === 'item/started' ? data.params?.item : data?.item;
+    if (item?.type === 'reasoning') return 'reasoning';
+    const fields = [item?.text, item?.summary, data?.summary, data?.message, data?.params?.error?.message, data?.params?.turn?.error?.message];
+    return fields.find((value): value is string => typeof value === 'string' && value.trim().length > 0);
   }
 
   parse(line: string, _stream: 'stdout' | 'stderr'): JobEvent | null {

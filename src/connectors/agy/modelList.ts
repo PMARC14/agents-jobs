@@ -1,4 +1,5 @@
 import { executeCommandDetailed } from '../../server/commandExecutor.js';
+import { agyUsageEnv } from './agyUsage.js';
 import { CLI } from './constants.js';
 
 export interface AgyModel {
@@ -44,6 +45,7 @@ export async function fetchModels(
   timeoutMs = 30000
 ): Promise<AgyModel[]> {
   const result = await executeCommandDetailed(CLI.COMMANDS.AGY, [CLI.SUBCOMMANDS.MODELS], {
+    env: agyUsageEnv(),
     onProgress,
     timeoutMs,
   });

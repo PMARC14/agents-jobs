@@ -11,7 +11,7 @@ import { executeCommand } from '../../server/commandExecutor.js';
 import { BRIDGE_PREAMBLE } from '../codex/codexBridge.js';
 import { buildClaudeArgs, bridgeMcpConfig, claudeUserLine, createClaudeStdinPlan } from './claudeCommandBuilder.js';
 import { isClaudeNoise, parseClaudeLine } from './claudeParse.js';
-import { getClaudeUsage, homeOf, recordRateLimit, type UsageRunner } from './claudeUsage.js';
+import { claudeUsageEnv, getClaudeUsage, homeOf, recordRateLimit, type UsageRunner } from './claudeUsage.js';
 import { CLAUDE_ENV_PASSTHROUGH, CLAUDE_EXE, DEFAULT_MODEL, FOREIGN_MODEL_PATTERN, MODEL_ALIASES, MODEL_PATTERN } from './constants.js';
 
 /** Probe text from a signed-out CLI. Narrow on purpose: an unrelated failure must not read as signed out. */
@@ -19,12 +19,7 @@ const UNAUTHENTICATED = /\bnot logged in\b|\bnot signed in\b|\binvalid api key\b
 export const isClaudeUnauthenticated = (text: string): boolean => UNAUTHENTICATED.test(text);
 
 export interface ClaudeConnectorOptions {
-  executeCmd?: (
-    command: string,
-    args: string[],
-    onProgress?: (newOutput: string) => void,
-    timeoutMs?: number
-  ) => Promise<string>;
+  executeCmd?: typeof executeCommand;
   runUsage?: UsageRunner;
   now?: () => number;
   usageCache?: UsageCacheOptions;
@@ -34,6 +29,9 @@ export interface ClaudeConnectorOptions {
 
 export class ClaudeConnector implements Connector {
   readonly id = 'claude';
+  readonly label = 'Claude';
+  readonly loginHint = 'Run `claude` once interactively and sign in with /login, then call health again.';
+  readonly usagePools = { claude: { cache: 'claude' } };
   readonly capabilities = { steering: 'next-turn', approvals: 'none', resume: true } as const;
   readonly defaultTransport = 'exec' as const;
   readonly unsupportedOptions = {
@@ -85,6 +83,19 @@ export class ClaudeConnector implements Connector {
 
   isNoise(line: string): boolean {
     return isClaudeNoise(line);
+  }
+
+  activity(event: unknown): string | undefined {
+    const data = event as { type?: unknown; subtype?: unknown; result?: unknown; message?: { content?: unknown } } | null;
+    if (data?.type === 'system' && data.subtype === 'thinking_tokens') return 'thinking';
+    if (data?.type === 'result' && typeof data.result === 'string') return data.result;
+    const content = data?.message?.content;
+    if (data?.type !== 'assistant' || !Array.isArray(content)) return undefined;
+    for (const block of content) {
+      if (block?.type === 'text' && typeof block.text === 'string') return block.text;
+      if (block?.type === 'tool_use' && typeof block.name === 'string') return `tool: ${block.name}`;
+      if (block?.type === 'thinking') return 'thinking';
+    }
   }
 
   private snapshot(explicit?: boolean, force?: boolean) {
@@ -143,7 +154,7 @@ export class ClaudeConnector implements Connector {
     let version = this.cachedVersion;
     if (!version || now - this.versionTimestamp >= usageIntervals().intervalMs) {
       try {
-        version = (await this.executeCmd(CLAUDE_EXE, ['--version'], undefined, 5000)).trim() || undefined;
+        version = (await this.executeCmd(CLAUDE_EXE, ['--version'], undefined, 5000, claudeUsageEnv())).trim() || undefined;
         if (version) {
           this.cachedVersion = version;
           this.versionTimestamp = now;

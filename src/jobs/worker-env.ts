@@ -153,3 +153,12 @@ export function workerEnv(
 
   return result;
 }
+
+/** Vendor helper calls and usage probes use the worker allowlist and load zero-tool agents servers. */
+export function probeEnv(
+  passthrough: readonly string[] | undefined,
+  base: NodeJS.ProcessEnv = process.env,
+  extra: Record<string, string> = {}
+): NodeJS.ProcessEnv {
+  return workerEnv(base, { ...extra, AGENTS_JOBS_PROBE: '1' }, undefined, passthrough);
+}

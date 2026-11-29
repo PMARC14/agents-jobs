@@ -1,29 +1,6 @@
-import {
-  resolveBinary,
-  describeUnresolvedBinary,
-  CODEX_PATH_ENV,
-  childEnvWithAugmentedPath,
-} from '../connectors/codex/binaryResolver.js';
 import { StringDecoder } from 'node:string_decoder';
 import { closedPipe, updateStdin, type StdinPlan } from '../jobs/stdin.js';
 import { spawnCommand } from './processSpawner.js';
-import { workerEnv } from '../jobs/worker-env.js';
-import { CODEX_ENV_PASSTHROUGH } from '../connectors/codex/constants.js';
-import { AGY_ENV_PASSTHROUGH } from '../connectors/agy/constants.js';
-import { CLAUDE_ENV_PASSTHROUGH } from '../connectors/claude/constants.js';
-
-/**
- * Environment for a vendor CLI's helper calls (version, model list): the worker allowlist plus that
- * CLI's own variables, with AGENTS_JOBS_PROBE so any `agents` server it loads is a zero-tool stub.
- * Other commands keep the server's environment.
- */
-export function cliEnv(command: string): NodeJS.ProcessEnv {
-  const probe = { AGENTS_JOBS_PROBE: '1' };
-  if (command === 'codex') return workerEnv(childEnvWithAugmentedPath(), probe, undefined, CODEX_ENV_PASSTHROUGH);
-  if (command === 'agy') return workerEnv(process.env, probe, undefined, AGY_ENV_PASSTHROUGH);
-  if (command === 'claude') return workerEnv(process.env, probe, undefined, CLAUDE_ENV_PASSTHROUGH);
-  return process.env;
-}
 import { Logger } from './logger.js';
 
 export interface CommandResult {
@@ -77,19 +54,7 @@ export async function executeCommandDetailed(
     trimOutput = true,
   } = options;
 
-  const env = options.env ?? cliEnv(command);
-  if (command === 'codex') {
-    const resolution = resolveBinary(command, CODEX_PATH_ENV);
-    if (!resolution.resolved)
-      return {
-        ok: false,
-        code: null,
-        stdout: '',
-        stderr: describeUnresolvedBinary(command, resolution, CODEX_PATH_ENV),
-        timedOut: false,
-      };
-    command = resolution.command;
-  }
+  const env = options.env ?? process.env;
   let attempt = 0;
   const maxAttempts = retry?.attempts || 1;
 
@@ -327,11 +292,13 @@ export async function executeCommand(
   command: string,
   args: string[],
   onProgress?: (newOutput: string) => void,
-  timeoutMs: number = 600000
+  timeoutMs: number = 600000,
+  env?: NodeJS.ProcessEnv
 ): Promise<string> {
   const result = await executeCommandDetailed(command, args, {
     onProgress,
     timeoutMs,
+    env,
   });
   if (!result.ok) {
     const errorMessage = result.stderr || 'Unknown error';

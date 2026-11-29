@@ -116,8 +116,20 @@ export interface JobEvent {
 
 export type ConnectorDetectState = 'cli_missing' | 'cli_unusable' | 'needs_login';
 
+export interface UsagePoolSource {
+  /** Cache name before the `-usage.json` suffix. */
+  readonly cache: string;
+  /** Flat snapshots need no selector. */
+  window?(parsed: any, key: 'fiveHour' | 'weekly'): { usedPercent: number; resetsAt: number } | undefined;
+}
+
+export type UsagePoolLookup = ReadonlyMap<string, UsagePoolSource & { readonly connectorId: string }>;
+
 export interface Connector {
   id: string;
+  readonly label: string;
+  readonly loginHint?: string;
+  readonly usagePools?: Readonly<Record<string, UsagePoolSource>>;
   readonly capabilities: ConnectorCapabilities;
   capabilitiesFor?(job: Pick<JobSpec, 'transport'>): ConnectorCapabilities;
   normalizeOptions?(options: Pick<JobSpec, 'model' | 'effort'>): Pick<JobSpec, 'model' | 'effort'>;
@@ -146,7 +158,9 @@ export interface Connector {
   quotaPauseScope?(model?: string): string;
   /** Background notifications that do not count as worker progress for stall detection. */
   isNoise?(line: string): boolean;
-  build(job: JobSpec): { exe: string; args: string[]; stdin: string; stdinPlan?: StdinPlan };
+  /** One-line activity summary for a parsed stdout event. Undefined skips the event. */
+  activity?(event: unknown): string | undefined;
+  build(job: JobSpec): { exe: string; args: string[]; stdin: string; stdinPlan?: StdinPlan; env?: NodeJS.ProcessEnv };
   parse(line: string, stream: 'stdout' | 'stderr'): JobEvent | null;
   sandboxDirs(job: JobSpec): string[];
   /** Interactive CLI command that continues a native session; run it in the job's cwd. */

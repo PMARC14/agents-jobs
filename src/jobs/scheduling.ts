@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { JobMeta } from './connector.js';
+import type { JobMeta, UsagePoolLookup } from './connector.js';
 
 /**
  * Advisory scheduling. Nothing here blocks or delays a launch: every reader fails open and every
@@ -45,37 +45,34 @@ export function readPools(home: string): Pool[] {
   }));
 }
 
-/** First pool whose model patterns match, searching the connector's own pools first; with no model, the connector's own pool. */
-export function poolsFor(home: string, connector: string, model?: string): Pool[] {
+/** Prefer declared pools for model matches. A model-less launch uses the configured pool named for its connector. */
+export function poolsFor(home: string, sources: UsagePoolLookup, connector: string, model?: string): Pool[] {
   const pools = readPools(home);
   if (!model) return pools.filter(pool => pool.name === connector);
-  const own = (pool: Pool) => pool.name === connector || pool.name.startsWith(`${connector}-`);
+  const own = (pool: Pool) => sources.get(pool.name)?.connectorId === connector;
   const hits = (pool: Pool) => pool.models.some(pattern => matches(pattern, model));
   const found = pools.filter(own).find(hits) ?? pools.find(hits);
   return found ? [found] : [];
 }
 
-const AGY_GROUPS: Record<string, string> = { gemini: 'gem', 'claude-gpt': '3p' };
 const windowKey = (window: string) => (window === '5h' ? 'fiveHour' : window === 'weekly' ? 'weekly' : undefined);
 
 /** Raw cached window for a pool, or undefined when no source exists. */
-function cachedWindow(home: string, pool: string, window: string): { usedPercent: number; resetsAt: number; takenAt: number } | undefined {
+function cachedWindow(home: string, sources: UsagePoolLookup, pool: string, window: string): { usedPercent: number; resetsAt: number; takenAt: number } | undefined {
   const key = windowKey(window);
   if (!key) return undefined;
-  const source = pool === 'codex' ? 'codex' : pool === 'claude' ? 'claude' : pool.startsWith('agy-') ? 'agy' : undefined;
+  const source = sources.get(pool);
   if (!source) return undefined;
-  const snapshot = readJson(join(home, 'cache', `${source}-usage.json`));
+  const snapshot = readJson(join(home, 'cache', `${source.cache}-usage.json`));
   if (!snapshot?.parsed || !Number.isFinite(snapshot.takenAt)) return undefined;
   const parsed = snapshot.parsed;
-  const win = source !== 'agy'
-    ? parsed[key]
-    : (Array.isArray(parsed.groups) ? parsed.groups : []).find((group: any) => group?.short === AGY_GROUPS[pool.slice(4)])?.[key];
+  const win = source.window ? source.window(parsed, key) : parsed[key];
   if (!win || !Number.isFinite(win.usedPercent) || !Number.isFinite(win.resetsAt)) return undefined;
   return { usedPercent: win.usedPercent, resetsAt: win.resetsAt, takenAt: snapshot.takenAt };
 }
 
-export function observe(home: string, pool: string, window: string, now = Date.now()): Observation {
-  const win = cachedWindow(home, pool, window);
+export function observe(home: string, sources: UsagePoolLookup, pool: string, window: string, now = Date.now()): Observation {
+  const win = cachedWindow(home, sources, pool, window);
   if (!win) return { state: 'unavailable' };
   const base = { snapshotAgeSec: Math.max(0, Math.round((now - win.takenAt) / 1000)), resetsAt: win.resetsAt, takenAt: win.takenAt };
   if (win.resetsAt * 1000 <= now) return { state: 'unknown — reset passed', lastObservedPercent: win.usedPercent, ...base };
@@ -84,9 +81,9 @@ export function observe(home: string, pool: string, window: string, now = Date.n
 }
 
 /** Builds the advisory label and pool record. Never throws. */
-export function stampUsage(home: string, job: Pick<JobMeta, 'connector' | 'model' | 'effort'>, category?: string): JobUsage {
+export function stampUsage(home: string, sources: UsagePoolLookup, job: Pick<JobMeta, 'connector' | 'model' | 'effort'>, category?: string): JobUsage {
   let pools: string[] = [];
-  try { pools = poolsFor(home, job.connector, job.model).map(pool => pool.name); }
+  try { pools = poolsFor(home, sources, job.connector, job.model).map(pool => pool.name); }
   catch { /* Malformed pools must never fail a launch. */ }
   return { category, model: job.model, effort: job.effort, pools };
 }
@@ -94,11 +91,11 @@ export function stampUsage(home: string, job: Pick<JobMeta, 'connector' | 'model
 const isActive = (job: JobMeta) => !!job.usage && !job.usage.released && (job.state === 'queued' || job.state === 'running' || !!job.reserved);
 
 /** Advisory summary per pool window. `proposed` is the job about to start (already included in `jobs`). */
-export function advisory(home: string, jobs: JobMeta[], poolNames: string[], proposed?: JobMeta, now = Date.now()) {
+export function advisory(home: string, sources: UsagePoolLookup, jobs: JobMeta[], poolNames: string[], proposed?: JobMeta, now = Date.now()) {
   const pools = readPools(home).filter(pool => poolNames.includes(pool.name));
   const warnings: string[] = [];
   const windows = pools.flatMap(pool => pool.windows.map(window => {
-    const observed = observe(home, pool.name, window, now);
+    const observed = observe(home, sources, pool.name, window, now);
     const active = jobs.filter(job => isActive(job) && job.usage!.pools.includes(pool.name) && job.id !== proposed?.id);
     const label = `${pool.name} ${window}`;
     if (observed.state === 'unknown — reset passed') warnings.push(`${label}: observed usage unknown — reset passed (last read ${observed.lastObservedPercent}% before the reset).`);

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { observe } from '../../jobs/scheduling.js';
+import { usagePools as sources } from '../index.js';
 import { CLAUDE_USAGE_ARGS, claudeUsageEnv, getClaudeUsage, recordRateLimit } from './claudeUsage.js';
 import type { RateLimitInfo } from './claudeParse.js';
 
@@ -60,8 +61,8 @@ test('claude usage: the JSON wrapper is unwrapped and cached in the scheduler sh
     assert.equal(cached.parsed.fiveHour.usedPercent, 28);
     assert.equal(cached.parsed.fiveHour.resetsAt, Date.parse('2026-11-25T08:09:00Z') / 1000);
     // The scheduler reads the same file.
-    assert.equal(observe(home, 'claude', '5h', NOW).usedPercent, 28);
-    assert.equal(observe(home, 'claude', 'weekly', NOW).usedPercent, 66);
+    assert.equal(observe(home, sources, 'claude', '5h', NOW).usedPercent, 28);
+    assert.equal(observe(home, sources, 'claude', 'weekly', NOW).usedPercent, 66);
     // A second call inside the interval reuses the snapshot.
     await getClaudeUsage({ run, now: NOW + 60_000, usageCache: options(home) });
     assert.equal(runs, 1);
@@ -84,7 +85,7 @@ test('claude usage: a missing weekly line still caches the session line', () =>
     const cached = cacheOf(home);
     assert.equal(cached.parsed.fiveHour.usedPercent, 28);
     assert.equal(cached.parsed.weekly, undefined);
-    assert.equal(observe(home, 'claude', 'weekly', NOW).state, 'unavailable');
+    assert.equal(observe(home, sources, 'claude', 'weekly', NOW).state, 'unavailable');
   }));
 
 test('claude usage: unreadable output and a failing runner are failures, not throws', () =>
