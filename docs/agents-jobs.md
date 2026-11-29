@@ -72,7 +72,7 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | `still_reserved`, `not_resumable` | -32603 | `agent_message` on a job that is still running, queued or cleaning up. |
 | `no_session` | -32603 | `agent_message` on a job with no session to resume. |
 
-Other failures have `code` -32603 and no `reason`. Task-augmented calls fail as JSON-RPC errors with the same `code` and `data.reason`.
+Other failures have `code` -32603 and no `reason`. Unknown tools and task-augmented calls fail as JSON-RPC errors with the same `code` and `data.reason`.
 
 `health` skips connectors disabled in `config.json` when it builds `issues` and `status`. Top-level `status` is `healthy` when at least one connector is launchable and every installed enabled connector is `ready`, `degraded` when at least one is launchable and an installed enabled connector is `needs_login`, `cli_unusable` or `error`, and `unhealthy` when none is launchable. An enabled connector with `cli_missing` counts as not in use: it stays in `summary` and `issues` but does not change `status`. If every connector is disabled, `issues` says `no connector enabled`.
 

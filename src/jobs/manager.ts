@@ -54,6 +54,9 @@ export const LAUNCH_WINDOW_MS = 60 * 60 * 1000;
 
 export { JobError, type JobErrorReason } from './errors.js';
 
+/** Raw job metadata for verbose status, which names the job `jobId` like every other result. */
+const withoutId = ({ id: _id, ...rest }: JobMeta) => rest;
+
 export interface StartOptions {
   prompt?: string;
   promptFile?: string;
@@ -581,13 +584,8 @@ export class JobManager {
     overrides: Pick<StartOptions, 'mode' | 'model' | 'effort' | 'timeoutMin'> = {}
   ) {
     await this.initialize();
-    let dir: string;
-    try {
-      dir = this.store.dir(jobId);
-      this.store.get(jobId);
-    } catch {
-      throw new JobError('unknown_job', `Unknown jobId: ${jobId}`);
-    }
+    const dir = this.store.dir(jobId);
+    this.store.get(jobId);
     const expiredInput = expiredQuestion(dir);
     if (expiredInput) {
       const active = this.active.get(jobId);
@@ -599,7 +597,7 @@ export class JobManager {
     const expired = job.state === 'paused' && job.reason === 'question_expired';
     if ((job.awaitingInput && !expired) || job.pendingApproval)
       throw new Error(`Job needs input; use agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`);
-    if (job.state === 'queued') throw new Error('Queued agents must start or stop before they can be messaged');
+    if (job.state === 'queued') throw new JobError('not_resumable', 'Queued agents must start or stop before they can be messaged');
     if (job.state === 'running') {
       try {
         return { ...await this.steer(jobId, message), jobId };
@@ -1382,7 +1380,7 @@ export class JobManager {
       activity = event.item?.text ?? event.message ?? event.type ?? activity;
     } catch { /* Plain activity text. */ }
     return {
-      ...(verbose ? { ...job, stderr: this.tail(jobId, 'stderr'), events: this.publicEvents(jobId) } : {}),
+      ...(verbose ? { ...withoutId(job), stderr: this.tail(jobId, 'stderr'), events: this.publicEvents(jobId) } : {}),
       ...(job.handoffFrom ? { handoffFrom: handoffSource(job.handoffFrom)!.kind === 'orchestrator' ? ORCHESTRATOR : job.handoffFrom } : {}),
       jobId: job.id, connector: job.connector, label: job.label, state: job.state, reason: job.reason,
       model: job.model, effort: job.effort, finishedAt, supersededBy: job.supersededBy, seq: job.seq ?? 0, capabilities: this.capabilities(job),

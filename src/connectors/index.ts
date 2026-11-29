@@ -45,9 +45,8 @@ export function validateOptions(entry: ConnectorEntry, args: Record<string, unkn
 }
 export function managerForJob(jobId?: string) {
   if (!jobId) return Object.values(jobManagers)[0];
-  let connector: string;
-  try { connector = Object.values(jobManagers)[0].store.get(jobId).connector; }
-  catch (error) { throw error instanceof JobError ? error : new JobError('unknown_job', `Unknown jobId: ${jobId}`); }
+  // The store throws JobError unknown_job or invalid_arguments; other failures stay internal.
+  const connector = Object.values(jobManagers)[0].store.get(jobId).connector;
   const manager = jobManagers[connector];
   if (!manager) throw new JobError('unknown_connector', `Unknown connector ${connector} for job ${jobId}`);
   return manager;

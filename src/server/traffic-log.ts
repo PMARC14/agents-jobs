@@ -11,6 +11,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { toMcpError } from './errors.js';
 
 function bounded(value: string, bytes: number): string {
   if (Buffer.byteLength(value) <= bytes) return value;
@@ -191,9 +192,11 @@ export function installRequestErrorReporting(server: Server, log = trafficLog) {
         return await handler(request, extra);
       } catch (error) {
         log.error(request.method, error);
-        const code = error instanceof McpError ? error.code : ErrorCode.InternalError;
+        const mapped = toMcpError(error);
+        const code = mapped instanceof McpError ? mapped.code : ErrorCode.InternalError;
+        const data = mapped instanceof McpError && mapped.data && typeof mapped.data === 'object' ? mapped.data : {};
         const detail = error instanceof Error ? error.message : String(error);
-        throw new McpError(code, `${request.method} handler: ${detail}`, { step: request.method });
+        throw new McpError(code, `${request.method} handler: ${detail}`, { ...data, step: request.method });
       }
     })) as Server['setRequestHandler'];
 }

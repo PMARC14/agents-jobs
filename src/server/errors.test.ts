@@ -2,12 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { toMcpError, toolErrorResult } from './errors.js';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
+import { installRequestErrorReporting } from './traffic-log.js';
 import { executeTool, toolRegistry } from './registry.js';
 import { z } from 'zod';
 import { JobError } from '../jobs/errors.js';
 import { JobManager } from '../jobs/manager.js';
 import { JobStore } from '../jobs/store.js';
 import { fixture, fakeConnector, meta } from '../jobs/test-helpers.js';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const errorOf = (result: ReturnType<typeof toolErrorResult>) => (result.structuredContent as any).error;
 
@@ -86,4 +89,51 @@ test('task calls turn a JobError into a JSON-RPC error with the reason in data',
   assert.deepEqual(mapped.data, { reason: 'unknown_job' });
   const plain = new Error('boom');
   assert.equal(toMcpError(plain), plain);
+});
+
+test('the request wrapper keeps a JobError reason and McpError data on the wire', async () => {
+  const handlers: Array<(request: any, extra: any) => Promise<unknown>> = [];
+  const server = { setRequestHandler: (_schema: unknown, handler: any) => void handlers.push(handler) } as any;
+  installRequestErrorReporting(server, { error: () => {} } as any);
+  const failing = [
+    new JobError('no_session', 'Job has no sessionId'),
+    new McpError(-32602, 'Unknown jobId: x', { reason: 'unknown_job' }),
+  ];
+  for (const error of failing) server.setRequestHandler({}, async () => { throw error; });
+  const [jobError, mcpError] = await Promise.all(
+    handlers.map(handler => handler({ method: 'tools/call' }, {}).then(() => undefined, (error: unknown) => error))
+  );
+  assert.ok(jobError instanceof McpError && mcpError instanceof McpError);
+  assert.equal(jobError.code, -32603);
+  assert.deepEqual(jobError.data, { reason: 'no_session', step: 'tools/call' });
+  assert.equal(mcpError.code, -32602);
+  assert.deepEqual(mcpError.data, { reason: 'unknown_job', step: 'tools/call' });
+});
+
+test('corrupt job metadata is an internal error, not unknown_job', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    manager.store.create(meta(f.home, { id: 'corrupt-job', state: 'completed' }), 'p');
+    writeFileSync(join(manager.store.dir('corrupt-job'), 'meta.json'), '{not json');
+    await assert.rejects(manager.message('corrupt-job', 'hi'), (error: unknown) => !(error instanceof JobError) && error instanceof SyntaxError);
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('messaging a queued job fails with not_resumable; verbose status has jobId only', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    manager.store.create(meta(f.home, { id: 'queued-job', state: 'queued', sessionId: 's' }), 'p');
+    await assert.rejects(manager.message('queued-job', 'hi'), (error: unknown) => error instanceof JobError && error.reason === 'not_resumable');
+    const verbose = (await manager.status('queued-job', true)) as Record<string, unknown>;
+    assert.equal(verbose.jobId, 'queued-job');
+    assert.equal('id' in verbose, false);
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
 });

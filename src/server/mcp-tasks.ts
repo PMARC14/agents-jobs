@@ -419,13 +419,14 @@ export function registerMcpTasks(
   return {
     async call(name: string, args: any, requestMeta?: Record<string, unknown>) {
       const callPrefix = Object.keys(table).find(id => name === `${id}_agent`);
+      if (!registry.some(tool => tool.name === name))
+        throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`, { reason: 'unknown_tool' });
       if (!supportsTask(prefix, name))
         throw new McpError(ErrorCode.InvalidParams, `Tool ${name} does not support tasks`);
       let manager = table[callPrefix ?? Object.keys(table)[0]];
       if (!callPrefix && args?.jobId) {
-        let connector: string;
-        try { connector = manager.store.get(args.jobId).connector; }
-        catch { throw new McpError(ErrorCode.InvalidParams, `Unknown jobId: ${args.jobId}`, { reason: 'unknown_job' }); }
+        // The store throws JobError unknown_job or invalid_arguments; the request wrapper maps it.
+        const connector = manager.store.get(String(args.jobId)).connector;
         manager = Object.values(table).find(candidate => candidate.connector.id === connector)!;
         if (!manager) throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${connector}`, { reason: 'unknown_connector' });
       }
