@@ -829,6 +829,18 @@ if (process.platform === 'win32') {
       result = runWith(plainNodeDir, { NVM_SYMLINK: symlinkDir });
       assert.equal(result.status, 0, result.stderr);
       assert.match(readFileSync(launcher, 'utf8'), new RegExp(`set "AGENTS_JOBS_NODE=${join(plainNodeDir, 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+
+      // Under fnm, the launcher uses FNM_DIR/aliases/default/node.exe.
+      const fnmDir = join(f.home, 'fnm');
+      const fnmVersionDir = join(fnmDir, 'node-versions', 'v99.0.0', 'installation');
+      mkdirSync(dirname(fnmVersionDir), { recursive: true });
+      mkdirSync(join(fnmDir, 'aliases', 'default'), { recursive: true });
+      symlinkSync(dirname(process.execPath), fnmVersionDir, 'junction');
+      junctions.push(fnmVersionDir);
+      writeFileSync(join(fnmDir, 'aliases', 'default', 'node.exe'), '');
+      result = runWith(fnmVersionDir, { NVM_SYMLINK: undefined, FNM_DIR: fnmDir });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(readFileSync(launcher, 'utf8'), new RegExp(`set "AGENTS_JOBS_NODE=${join(fnmDir, 'aliases', 'default', 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
     } finally {
       for (const junction of junctions) {
         try {

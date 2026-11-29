@@ -196,7 +196,6 @@ test('usage limits pause the connector queue and automatically retry after reset
 });
 
 for (const [model, peer, scope] of [
-  ['gemini-4-argon-high', 'gemini-4-argon-low', 'argon'],
   ['claude-opus-5-5-high', 'claude-sonnet-5-5-high', '3p'],
 ]) {
   test(`a model-less agy ${scope} limit pauses its group while Hydrogen launches`, async () => {
@@ -208,7 +207,7 @@ for (const [model, peer, scope] of [
       const blocked = await manager.start({ cwd: f.home, model: peer, prompt: 'blocked' });
       const hydrogen = await manager.start({ cwd: f.home, model: 'gemini-4-hydrogen-high', prompt: 'hydrogen' });
       const other = await manager.start({ cwd: f.home,
-        model: scope === 'argon' ? 'claude-opus-5-5-high' : 'gemini-4-argon-high', prompt: 'other group' });
+        model: 'gemini-4-carbon-high', prompt: 'other group' });
       const gpt = await manager.start({ cwd: f.home, model: 'gpt-oss-120b-medium', prompt: 'gpt' });
       await until(() => manager.store.get(source.jobId).state === 'paused');
       await until(() => manager.store.get(blocked.jobId).state === 'paused');
@@ -230,9 +229,9 @@ test('agy group pauses expire at resetAt and both source and peer retry', async 
   const resetAt = Date.now() + 60000;
   const manager = new JobManager(fakeAgyConnector(f.script, resetAt), f.config);
   try {
-    const source = await manager.start({ cwd: f.home, model: 'gemini-4-argon-high',
+    const source = await manager.start({ cwd: f.home, model: 'gemini-4-carbon-high',
       prompt: JSON.stringify({ limit: true, once: join(f.home, 'limited') }) });
-    const peer = await manager.start({ cwd: f.home, model: 'gemini-4-argon-low', prompt: 'peer' });
+    const peer = await manager.start({ cwd: f.home, model: 'gemini-4-carbon-low', prompt: 'peer' });
     await until(() => manager.store.get(peer.jobId).state === 'paused');
     assert.ok(Date.now() < resetAt);
     assert.equal(manager.store.get(peer.jobId).startedAt, undefined);
@@ -253,7 +252,7 @@ test('legacy model-less agy pauses block every group until reset', async () => {
   manager.store.writePauses([{ connector: 'agy', resetAt, since: Date.now() }]);
   try {
     const jobs: { jobId: string }[] = [];
-    for (const model of ['gemini-4-argon-high', 'gemini-4-hydrogen-high', 'claude-opus-5-5-high'])
+    for (const model of ['gemini-4-carbon-high', 'gemini-4-hydrogen-high', 'claude-opus-5-5-high'])
       jobs.push(await manager.start({ cwd: f.home, model, prompt: model }));
     await until(() => jobs.every(j => manager.store.get(j.jobId).state === 'paused'));
     for (const job of jobs) assert.equal(manager.store.get(job.jobId).startedAt, undefined);
@@ -270,13 +269,13 @@ test('a successful agy retry lifts its shared group pause and preserves other gr
   const f = fixture();
   const manager = new JobManager(fakeAgyConnector(f.script, Date.now() + 60000), f.config);
   const since = Date.now() - 1000;
-  manager.store.writePauses(['argon', '3p'].map(scope => ({ connector: 'agy', scope, since })));
+  manager.store.writePauses(['gem', '3p'].map(scope => ({ connector: 'agy', scope, since })));
   manager.store.create(meta(f.home, { id: 'opus', connector: 'agy', model: 'claude-opus-5-5-high',
     state: 'paused', reason: 'usage_limit' }), 'retry');
   try {
     const retried = await manager.requeue('opus', 'claude-sonnet-5-5-high');
     assert.equal((await manager.result(retried.jobId, 10)).state, 'completed');
-    assert.deepEqual(manager.store.pauses().map(p => p.scope), ['argon']);
+    assert.deepEqual(manager.store.pauses().map(p => p.scope), ['gem']);
     const gpt = await manager.start({ cwd: f.home, model: 'gpt-oss-120b-medium', prompt: 'ok' });
     assert.equal((await manager.result(gpt.jobId, 10)).state, 'completed');
   } finally {

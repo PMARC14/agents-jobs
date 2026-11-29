@@ -105,7 +105,7 @@ Every agy launch outside `full` passes `--mode` explicitly (R10). The agy termin
 
 Both `trusted` and `full` run unsandboxed. The supervisor has no confinement or multi-account isolation. Workers inherit the server environment unless you isolate it externally. See [Worker bridge](#worker-bridge) for job identity.
 
-Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim resolution and process-tree cleanup. Agy read mode requests a recovery turn only after an empty first response or denied actions. An empty recovery response preserves earlier text.
+Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim resolution and process-tree cleanup. Agy read mode puts a file map of the job's `cwd` in the first turn, because agy 1.5.15 has no directory-listing tool and read mode denies shell commands. The map is a breadth-first walk capped at 1,500 files and depth 8; it skips VCS, dependency and build folders and does not follow links. It's left out for resumed sessions and never built for the home folder or a drive root. Agy read mode requests a recovery turn only after an empty first response or denied actions. An empty recovery response preserves earlier text.
 
 ## Capabilities
 
@@ -188,7 +188,7 @@ Disabled or missing CLIs keep their tools listed and return clear launch errors 
 
 Quota pauses persist and retry after known reset times. A clean final answer clears an earlier usage-limit signal, and bare `429` or `exhausted` text on agy stderr does not pause a quota group. For an unknown reset, retry explicitly.
 
-- Agy pauses share the model's quota group (`Gemini` for Neon and Hydrogen, `Claude/GPT`, or `Argon`). Model-less agy errors use the job's model group.
+- Agy pauses share the model's quota group (`Gemini` for Neon, Hydrogen and Carbon, or `Claude/GPT`). Model-less agy errors use the job's model group.
 - Codex model-less errors pause the whole connector. Named errors pause that model. Existing entries without a model or scope pause the whole connector until reset or successful explicit retry.
 - A successful job started after a pause lifts only pauses covering its model and releases affected quota-paused peers. Extending a pause updates its deadline without creating another pause event. Other pause reasons stay in effect.
 - Recently passed clock-only resets retry after 60 seconds. Older times roll to tomorrow.

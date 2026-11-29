@@ -3,9 +3,9 @@ export const MODELS = {
   GEMINI_4_NEON_MEDIUM: 'gemini-4-neon-medium',
   GEMINI_4_NEON_HIGH: 'gemini-4-neon-high',
   GEMINI_4_NEON_XHIGH: 'gemini-4-neon-xhigh',
-  GEMINI_4_ARGON_LOW: 'gemini-4-argon-low',
-  GEMINI_4_ARGON_MEDIUM: 'gemini-4-argon-medium',
-  GEMINI_4_ARGON_HIGH: 'gemini-4-argon-high',
+  GEMINI_4_CARBON_LOW: 'gemini-4-carbon-low',
+  GEMINI_4_CARBON_MEDIUM: 'gemini-4-carbon-medium',
+  GEMINI_4_CARBON_HIGH: 'gemini-4-carbon-high',
   GEMINI_4_HYDROGEN_LOW: 'gemini-4-hydrogen-low',
   GEMINI_4_HYDROGEN_MEDIUM: 'gemini-4-hydrogen-medium',
   GEMINI_4_HYDROGEN_HIGH: 'gemini-4-hydrogen-high',
@@ -21,7 +21,7 @@ export const MODELS = {
 } as const;
 
 export const DEFAULT_MODEL: string = MODELS.GEMINI_4_HYDROGEN_MEDIUM;
-export const REVIEW_MODEL: string = MODELS.GEMINI_4_ARGON_HIGH;
+export const REVIEW_MODEL: string = MODELS.GEMINI_4_CARBON_HIGH;
 
 export const CLI = {
   COMMANDS: {
