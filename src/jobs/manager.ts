@@ -1289,7 +1289,7 @@ export class JobManager {
     if (!job.worktree) return;
     try {
       const before = JSON.parse(readFileSync(join(this.store.dir(job.id), 'main-baseline.json'), 'utf8')) as MainCheckoutState & { takenAt?: number };
-      const after = await bounded(mainCheckoutState(job.worktree.root, this.config.home), GIT_BOUND_MS);
+      const after = await bounded(mainCheckoutState(job.worktree.root, this.config.home, Object.keys(before.entries ?? {})), GIT_BOUND_MS);
       if (!after) { this.logger.warn(`Job ${job.id} worktree escape check timed out; skipped`); return; }
       const diff = diffMainCheckout(before, after);
       // Collect windows are filtered from the moment the baseline was taken, not from the job's start.
@@ -1648,7 +1648,7 @@ export class JobManager {
       const before = await mainCheckoutState(root, this.config.home).catch(() => undefined);
       const result = await collectWorktree(job.worktree, this.store.path(jobId, 'patch'), remove, this.config.home);
       if (result.gitDirTampered && result.warning) this.logger.warn(`Job ${jobId}: ${result.warning}`);
-      const after = before && await mainCheckoutState(root, this.config.home).catch(() => undefined);
+      const after = before && await mainCheckoutState(root, this.config.home, Object.keys(before.entries)).catch(() => undefined);
       if (before && after) {
         const diff = diffMainCheckout(before, after);
         if (diff.changed.length || diff.headMoved) {
