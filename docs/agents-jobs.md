@@ -104,7 +104,7 @@ Every agy launch outside `full` passes `--mode` explicitly (R10). The agy termin
 
 Both `trusted` and `full` run unsandboxed. The supervisor has no confinement or multi-account isolation. Workers inherit the server environment unless you isolate it externally. See [Worker bridge](#worker-bridge) for job identity.
 
-Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim resolution and process-tree cleanup. Agy read mode requests a recovery turn only after an empty first response or denied actions. An empty recovery response preserves earlier text.
+Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim resolution and process-tree cleanup. Agy read mode puts a file map of the job's `cwd` in the first turn, because agy 1.5.15 has no directory-listing tool and read mode denies shell commands. The map is a breadth-first walk capped at 1,500 files and depth 8; it skips VCS, dependency and build folders and does not follow links. It's left out for resumed sessions and never built for the home folder or a drive root. Agy read mode requests a recovery turn only after an empty first response or denied actions. An empty recovery response preserves earlier text.
 
 ## Capabilities
 
