@@ -16,10 +16,10 @@ test('advisory usage never refuses launches or follow-ups', async t => {
   const options = { cwd: f.home, prompt: 'p' };
   try {
     assert.ok((await manager.start(options)).jobId);
-    assert.ok((await manager.start({ ...options, model: 'argon' })).jobId);
-    manager.store.create(meta(f.home, { id: 'original', state: 'completed', model: 'argon', sessionId: 'native' }), 'first');
+    assert.ok((await manager.start({ ...options, model: 'carbon' })).jobId);
+    manager.store.create(meta(f.home, { id: 'original', state: 'completed', model: 'carbon', sessionId: 'native' }), 'first');
     const resumed = await manager.start(options, 'original');
-    assert.equal(manager.store.get(resumed.jobId).model, 'argon');
+    assert.equal(manager.store.get(resumed.jobId).model, 'carbon');
     assert.equal(reads, 0, 'launches do not probe quota to decide whether to proceed');
   } finally { await manager.dispose(); f.cleanup(); }
 });

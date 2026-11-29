@@ -1,6 +1,7 @@
 import type { StdinAction, StdinPlan, StdinHandler, SteerResult } from '../../jobs/stdin.js';
 import { CLI, DEFAULT_MODEL } from './constants.js';
 import { resolveWorkingDirectory } from './workingDirResolver.js';
+import { fileMapSection } from './fileMap.js';
 import { unlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -72,7 +73,8 @@ const FILE_READ_PERMISSIONS = ['read_file(*)', 'list_dir(*)'];
 
 /** Read-only commands a read-mode run may use without a prompt.
  * Shell rules are dropped on Windows and in general because agy permission checks
- * fail on unsandboxed command arguments; read mode relies on read_file and list_dir. */
+ * fail on unsandboxed command arguments; read mode relies on read_file plus the file map
+ * in the first turn (agy 1.5.15 has no list_dir tool; the rule stays for older CLIs). */
 export const READ_ONLY_COMMANDS: string[] = [];
 
 /** Steers read-mode runs away from shell commands, which can abort the run. */
@@ -240,17 +242,23 @@ export class AgyCommandBuilder {
     const finalPrompt = options.concisePrompt
       ? `Please provide a focused, concise response without unnecessary elaboration. ${prompt}`
       : prompt;
+    const useResume = Boolean(options.conversationId || options.continueLatest);
+    const workingDir = resolveWorkingDirectory({
+      workingDir: options.workingDir || options.cd,
+      prompt,
+    });
+    // Map only an explicit job folder; a resumed session already received it in its first turn.
+    const mapDir = options.workingDir || options.cd ? workingDir : undefined;
+    const readTurn = () =>
+      READ_PREFIX + (useResume || !mapDir ? '' : fileMapSection(mapDir)) + finalPrompt;
     return {
       args,
       tempFiles: options.logFile ? [] : [logFile],
       finalPrompt,
-      useResume: Boolean(options.conversationId || options.continueLatest),
-      workingDir: resolveWorkingDirectory({
-        workingDir: options.workingDir || options.cd,
-        prompt,
-      }),
+      useResume,
+      workingDir,
       logFile,
-      stdin: userTurn(mode === 'read' ? READ_PREFIX + finalPrompt : finalPrompt),
+      stdin: userTurn(mode === 'read' ? readTurn() : finalPrompt),
       stdinPlan: createAgyStdinPlan(mode),
     };
   }

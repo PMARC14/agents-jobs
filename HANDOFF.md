@@ -1,6 +1,6 @@
 # Agents-jobs handoff
 
-`main` (#13–#18, 2026-11-23) is installed from `C:/Users/pmadd/Git/agents-jobs`. The `claude` connector is on branch `claude-connector` (not yet merged). See the [server reference](docs/agents-jobs.md) for current behavior.
+`main` (#13–#23, 2026-11-28) includes fnm installers, the agy read-mode file map, Argon retirement, on-demand CI and the `claude` connector; this branch adds generic-client support. See the [server reference](docs/agents-jobs.md) for current behavior.
 
 ## State
 
@@ -16,7 +16,7 @@
 
 ## Remaining gates
 
-1. After the Claude restart, call `health` and check each connector's `state` and `summary`. Steer a running read-mode agy job with `agent_message` to confirm it queues. The maintainer still checks superseded history and pending-input suppression in the UI.
+1. Passed on the desktop (2026-11-24): `health`, `agy_usage`, a queued `agent_message` steer on a read-mode agy job (`STEER-OK` in the final answer), an `on-request` approval round-trip, and the band, status line and toasts. Still open: superseded history and pending-input suppression in the UI.
 2. Try an interactive agy orchestrator session (Neon): it should list `agents` tools, launch a Hydrogen job and get its result. Workers it starts must show no `agents` tools.
 3. Resolve GitHub billing and verify a green Windows workflow. See the [CI policy](CONTRIBUTING.md#ci).
 4. Test install and rollback on a clean machine and a signed-out profile (`health` reports `needs_login`; quota probes leave a working login intact).
@@ -29,6 +29,8 @@
 3. Prune agy conversations with their jobs. agy 1.5.15 no longer prunes conversations beyond the newest 500, so terminal-job retention should also delete `~/.gemini/antigravity-cli/conversations/<session>.db` and `brain/<session>/`.
 4. Set Codex workers' MCP override `mcp_servers.agents.enabled=false` as a second guard, if Codex supports that key.
 5. Add a read-only patch viewer, role presets and a PR feedback loop.
+6. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
+7. `mcp-tasks.test.ts` "agy: sibling retry and resume tasks preserve their job mapping" calls the codex connector and fails on machines without Codex. Make it independent of an installed Codex.
 
 ## Design pass (Neon, 2026-11-27) — ranked follow-ups
 

@@ -55,7 +55,7 @@ export function poolsFor(home: string, connector: string, model?: string): Pool[
   return found ? [found] : [];
 }
 
-const AGY_GROUPS: Record<string, string> = { gemini: 'gem', argon: 'argon', 'claude-gpt': '3p' };
+const AGY_GROUPS: Record<string, string> = { gemini: 'gem', 'claude-gpt': '3p' };
 const windowKey = (window: string) => (window === '5h' ? 'fiveHour' : window === 'weekly' ? 'weekly' : undefined);
 
 /** Raw cached window for a pool, or undefined when no source exists. */

@@ -12,4 +12,4 @@ Develop and validate changes to `agents-jobs` before opening a pull request.
 
 ## CI
 
-Pull requests changing code or tooling run `npm run lint`, `npm run build` and `npm pack --dry-run` on `windows-latest`. Full `npm test` and package validation run weekly (Monday 04:17 UTC) and manually via **Actions -> CI -> Run workflow**. Pushes and docs-only pull requests skip CI. Enable Linux or macOS CI only on request.
+CI runs only on demand, because this private repo's Actions minutes are limited and Windows minutes bill double. Add the `run-ci` label to a pull request for `npm run lint`, `npm run build` and `npm pack --dry-run` on Linux, or `run-ci-full` to also run the full `npm test` and package validation on `windows-latest`. You can also use **Actions -> CI -> Run workflow** (tick **full** for the Windows suite). There is no push, schedule or automatic pull request trigger: run `npm run lint` and `npm test` locally before every pull request.

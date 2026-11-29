@@ -1,20 +1,17 @@
 name: CI
 
+# On demand only (private repo, free plan; Windows minutes bill double):
+# - add the `run-ci` label to a PR for lint/build/pack on Linux, `run-ci-full` for the Windows test suite too;
+# - or Actions > CI > Run workflow (tick "full" for the Windows test suite).
 on:
   pull_request:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'package*.json'
-      - 'tsconfig.json'
-      - 'server.json'
-      - '.nvmrc'
-      - '.github/workflows/**'
-  schedule:
-    - cron: '17 4 * * 1'
+    types: [labeled]
   workflow_dispatch:
+    inputs:
+      full:
+        description: Also run the full Windows test suite
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,8 +22,8 @@ concurrency:
 
 jobs:
   quick-check:
-    if: github.event_name == 'pull_request'
-    runs-on: windows-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-ci' || github.event.label.name == 'run-ci-full'
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -40,7 +37,7 @@ jobs:
       - run: npm pack --dry-run
 
   test:
-    if: github.event_name != 'pull_request'
+    if: (github.event_name == 'workflow_dispatch' && inputs.full) || github.event.label.name == 'run-ci-full'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
