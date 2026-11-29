@@ -380,10 +380,32 @@ async function collectionSnapshot(group: Awaited<ReturnType<typeof gitGroup>>, p
   return snapshot;
 }
 
-export interface MainCheckoutState { head: string; entries: Record<string, string> }
+/** `v: 2` entries are `<status code>:<content hash>`; older baselines stored size and mtime. */
+export interface MainCheckoutState { v?: 2; head: string; entries: Record<string, string> }
 
-/** HEAD plus every dirty path (status code, size, mtime) of a checkout. */
-export async function mainCheckoutState(root: string, home = readConfig().home): Promise<MainCheckoutState> {
+const CLEAN = 'clean';
+
+/** SHA-256 of a file's bytes (or link target), `gone` when missing. */
+function contentStamp(file: string): string {
+  try {
+    const entry = lstatSync(file);
+    const content = entry.isSymbolicLink() ? `link:${readlinkSync(file)}` : entry.isFile() ? readFileSync(file) : 'directory';
+    return createHash('sha256').update(content).digest('hex');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'gone';
+    throw error;
+  }
+}
+
+/**
+ * HEAD plus every dirty path of a checkout, stamped by content. `alsoStamp` names paths to stamp
+ * even when status no longer lists them (a baseline's dirty paths), marked `clean`.
+ */
+export async function mainCheckoutState(
+  root: string,
+  home = readConfig().home,
+  alsoStamp: readonly string[] = []
+): Promise<MainCheckoutState & { v: 2 }> {
   const group = await gitGroup(root, home);
   const head = await group.text(root, 'rev-parse', 'HEAD').catch(() => '');
   const raw = (await group.buffer(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all')).toString('utf8').split('\0');
@@ -394,15 +416,29 @@ export async function mainCheckoutState(root: string, home = readConfig().home):
     const code = item.slice(0, 2);
     const path = item.slice(3);
     if (code[0] === 'R' || code[0] === 'C') i++; // the original path follows a rename or copy
-    let stamp = 'gone';
-    try { const stat = statSync(join(root, path)); stamp = `${stat.size}:${stat.mtimeMs}`; } catch { /* deleted */ }
-    entries[path] = `${code}:${stamp}`;
+    entries[path] = `${code}:${contentStamp(join(root, path))}`;
   }
-  return { head, entries };
+  for (const path of alsoStamp) entries[path] ??= `${CLEAN}:${contentStamp(join(root, path))}`;
+  return { v: 2, head, entries };
 }
 
+/**
+ * Paths whose state differs between two snapshots. A path that status stopped listing counts only
+ * if its content changed: git can list content-identical files as modified until its index refreshes.
+ * A baseline from an older version compares HEAD only.
+ */
 export function diffMainCheckout(before: MainCheckoutState, after: MainCheckoutState) {
+  const headMoved = before.head !== after.head;
+  if (before.v !== 2 || after.v !== 2) return { changed: [], headMoved };
+  const content = (entry: string) => entry.slice(entry.indexOf(':') + 1);
   const changed = [...new Set([...Object.keys(before.entries), ...Object.keys(after.entries)])]
-    .filter(path => before.entries[path] !== after.entries[path]).sort();
-  return { changed, headMoved: before.head !== after.head };
+    .filter(path => {
+      const was = before.entries[path];
+      const now = after.entries[path];
+      if (was === now) return false;
+      if (was !== undefined && now?.startsWith(`${CLEAN}:`)) return content(was) !== content(now);
+      return true;
+    })
+    .sort();
+  return { changed, headMoved };
 }

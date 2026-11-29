@@ -2,12 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fixture, fakeConnector, meta } from './test-helpers.js';
 import { JobManager } from './manager.js';
 import { runCommand } from './proc.js';
 import {
   collectWorktree,
   createWorktree,
+  diffMainCheckout,
   mainCheckoutState,
   safeGitArgs,
   safeGitEnv,
@@ -284,6 +286,50 @@ test('worker-set diff.external and textconv in worktree config are not executed 
     const state = await mainCheckoutState(root, f.home);
     assert.equal(state.head, worktree.baseSha);
     assert.equal(existsSync(extDiffMarker), false);
+  } finally {
+    f.cleanup();
+  }
+});
+
+const sha = (content: string) => createHash('sha256').update(content).digest('hex');
+
+test('main checkout check compares content: a dirty-looking file that leaves status unchanged is not an escape', async () => {
+  const f = fixture();
+  try {
+    const base = 'base\n';
+    const { root } = await initRepo(join(f.home, 'main'), { 'a.txt': base, 'b.txt': base });
+    // A stale index can list content-identical files as modified; git later drops them from status.
+    const before = { v: 2 as const, head: (await mainCheckoutState(root, f.home)).head, entries: { 'a.txt': ` M:${sha(base)}` } };
+    const quiet = await mainCheckoutState(root, f.home, Object.keys(before.entries));
+    assert.deepEqual(diffMainCheckout(before, quiet), { changed: [], headMoved: false });
+
+    writeFileSync(join(root, 'a.txt'), 'job edit\n');
+    writeFileSync(join(root, 'b.txt'), 'job edit\n');
+    writeFileSync(join(root, 'new.txt'), 'untracked\n');
+    const edited = await mainCheckoutState(root, f.home, Object.keys(before.entries));
+    assert.deepEqual(diffMainCheckout(before, edited).changed, ['a.txt', 'b.txt', 'new.txt']);
+
+    // A file dirty at the baseline that a job then reverts to HEAD is a change too.
+    const dirty = await mainCheckoutState(root, f.home);
+    writeFileSync(join(root, 'a.txt'), base);
+    const reverted = await mainCheckoutState(root, f.home, Object.keys(dirty.entries));
+    assert.deepEqual(diffMainCheckout(dirty, reverted).changed, ['a.txt']);
+    rmSync(join(root, 'new.txt'));
+    const deleted = await mainCheckoutState(root, f.home, Object.keys(dirty.entries));
+    assert.ok(diffMainCheckout(dirty, deleted).changed.includes('new.txt'));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('a baseline from an older version compares only HEAD', async () => {
+  const f = fixture();
+  try {
+    const { root } = await initRepo(join(f.home, 'main'));
+    const after = await mainCheckoutState(root, f.home);
+    const legacy = { head: after.head, entries: { 'tracked.txt': ' M:5:1795921086823.0144' } };
+    assert.deepEqual(diffMainCheckout(legacy, after), { changed: [], headMoved: false });
+    assert.equal(diffMainCheckout({ ...legacy, head: 'other' }, after).headMoved, true);
   } finally {
     f.cleanup();
   }
