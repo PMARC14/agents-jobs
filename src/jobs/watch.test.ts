@@ -183,7 +183,7 @@ test('watch supports pre-cancellation, zero wait, missing jobs and manager shutd
     const job = meta(s.f.home, { state: 'running' });
     s.manager.store.create(job, 'p');
     assert.equal((await s.manager.watch(job.id, 0)).timedOut, true);
-    await assert.rejects(s.manager.watch('missing'), /ENOENT/);
+    await assert.rejects(s.manager.watch('missing'), /Unknown jobId: missing/);
     await assert.rejects(s.manager.watch(job.id, 7201), /maxWaitSec/);
     const pending = s.manager.watch(job.id);
     const rejected = assert.rejects(pending, { name: 'AbortError' });

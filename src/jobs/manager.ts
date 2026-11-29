@@ -16,6 +16,7 @@ import type {
 } from './connector.js';
 import { readConfig, type JobsConfig } from './config.js';
 import { workerEnv } from './worker-env.js';
+import { JobError } from './errors.js';
 import {
   JobStore,
   atomicWrite,
@@ -51,21 +52,10 @@ import { changedFiles, orchestratorToWorkerHandoff, failoverHandoff, handoffSour
 export const DEFAULT_STALL_TIMEOUT_MIN = 15;
 export const LAUNCH_WINDOW_MS = 60 * 60 * 1000;
 
-export type JobMessageErrorReason =
-  | 'unknown_job'
-  | 'no_session'
-  | 'still_reserved'
-  | 'not_resumable';
+export { JobError, type JobErrorReason } from './errors.js';
 
-export class JobMessageError extends Error {
-  constructor(
-    readonly reason: JobMessageErrorReason,
-    message: string
-  ) {
-    super(message);
-    this.name = 'JobMessageError';
-  }
-}
+/** Raw job metadata for verbose status, which names the job `jobId` like every other result. */
+const withoutId = ({ id: _id, ...rest }: JobMeta) => rest;
 
 export interface StartOptions {
   prompt?: string;
@@ -551,12 +541,12 @@ export class JobManager {
 
   private assertSendable(job: JobMeta): void {
     if (job.state === 'queued' || job.state === 'running' || job.reserved)
-      throw new JobMessageError(
+      throw new JobError(
         job.reserved ? 'still_reserved' : 'not_resumable',
         `Job is still running or queued; use agent_follow and send once it stops, or agent_stop first (wait for process cleanup if reserved)`
       );
     if (!job.sessionId)
-      throw new JobMessageError('no_session', 'Job has no sessionId; cannot send a follow-up');
+      throw new JobError('no_session', 'Job has no sessionId; cannot send a follow-up');
   }
 
   /** Must run under the shared lock. Two continuations must never edit one worktree at once. */
@@ -594,13 +584,8 @@ export class JobManager {
     overrides: Pick<StartOptions, 'mode' | 'model' | 'effort' | 'timeoutMin'> = {}
   ) {
     await this.initialize();
-    let dir: string;
-    try {
-      dir = this.store.dir(jobId);
-      this.store.get(jobId);
-    } catch {
-      throw new JobMessageError('unknown_job', `Unknown jobId: ${jobId}`);
-    }
+    const dir = this.store.dir(jobId);
+    this.store.get(jobId);
     const expiredInput = expiredQuestion(dir);
     if (expiredInput) {
       const active = this.active.get(jobId);
@@ -612,7 +597,7 @@ export class JobManager {
     const expired = job.state === 'paused' && job.reason === 'question_expired';
     if ((job.awaitingInput && !expired) || job.pendingApproval)
       throw new Error(`Job needs input; use agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`);
-    if (job.state === 'queued') throw new Error('Queued agents must start or stop before they can be messaged');
+    if (job.state === 'queued') throw new JobError('not_resumable', 'Queued agents must start or stop before they can be messaged');
     if (job.state === 'running') {
       try {
         return { ...await this.steer(jobId, message), jobId };
@@ -1379,7 +1364,7 @@ export class JobManager {
   }
 
   private summary(job: JobMeta) {
-    return { id: job.id, connector: job.connector, label: job.label, state: job.state, model: job.model,
+    return { jobId: job.id, connector: job.connector, label: job.label, state: job.state, model: job.model,
       ...(job.finishedAt ? { finishedAt: job.finishedAt } : { elapsedSec: ((Date.now()) - (job.startedAt ?? job.createdAt)) / 1000 }) };
   }
 
@@ -1395,9 +1380,9 @@ export class JobManager {
       activity = event.item?.text ?? event.message ?? event.type ?? activity;
     } catch { /* Plain activity text. */ }
     return {
-      ...(verbose ? { ...job, stderr: this.tail(jobId, 'stderr'), events: this.publicEvents(jobId) } : {}),
+      ...(verbose ? { ...withoutId(job), stderr: this.tail(jobId, 'stderr'), events: this.publicEvents(jobId) } : {}),
       ...(job.handoffFrom ? { handoffFrom: handoffSource(job.handoffFrom)!.kind === 'orchestrator' ? ORCHESTRATOR : job.handoffFrom } : {}),
-      id: job.id, connector: job.connector, label: job.label, state: job.state, reason: job.reason,
+      jobId: job.id, connector: job.connector, label: job.label, state: job.state, reason: job.reason,
       model: job.model, effort: job.effort, finishedAt, supersededBy: job.supersededBy, seq: job.seq ?? 0, capabilities: this.capabilities(job),
       elapsedSec: ((finishedAt ?? Date.now()) - (job.startedAt ?? job.createdAt)) / 1000,
       awaitingInput: job.awaitingInput, pendingApproval: job.pendingApproval,

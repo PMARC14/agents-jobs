@@ -15,6 +15,7 @@ import {
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { FailureReason, JobMeta, JobState, Owner } from './connector.js';
+import { JobError } from './errors.js';
 
 export type TransitionListener = (job: JobMeta, previous: JobState | undefined) => void;
 
@@ -115,7 +116,7 @@ export class JobStore {
   }
 
   dir(id: string): string {
-    if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('Invalid job id');
+    if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new JobError('invalid_arguments', `Invalid jobId: ${id}`);
     return join(this.home, 'jobs', id);
   }
 
@@ -151,7 +152,12 @@ export class JobStore {
   }
 
   get(id: string): JobMeta {
-    return JSON.parse(readFileSync(join(this.dir(id), 'meta.json'), 'utf8'));
+    try {
+      return JSON.parse(readFileSync(join(this.dir(id), 'meta.json'), 'utf8'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new JobError('unknown_job', `Unknown jobId: ${id}`);
+      throw error;
+    }
   }
 
   list(): JobMeta[] {
