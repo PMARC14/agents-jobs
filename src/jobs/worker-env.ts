@@ -1,5 +1,6 @@
 import { readConfig } from './config.js';
 
+/** Names every worker and `verify` command gets. Vendor credentials are not here: each connector passes its own. */
 const DEFAULT_ALLOW = [
   'PATH',
   'PATHEXT',
@@ -50,12 +51,6 @@ const DEFAULT_ALLOW = [
   'http_proxy',
   'https_proxy',
   'no_proxy',
-  'CODEX_HOME',
-  'OPENAI_API_KEY',
-  'GEMINI_API_KEY',
-  'AGY_ADC_AUTH',
-  'GOOGLE_APPLICATION_CREDENTIALS',
-  'GOOGLE_CLOUD_PROJECT',
   'AGENTS_JOBS_HOME',
 ] as const;
 

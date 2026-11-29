@@ -76,3 +76,6 @@ export const CLI = {
     INIT_CWD: 'INIT_CWD',
   },
 } as const;
+
+/** Auth and config variables (a trailing `*` is a prefix) an `agy` worker, probe or helper call needs; no other worker or `verify` command gets them. */
+export const AGY_ENV_PASSTHROUGH = ['GEMINI_*', 'GOOGLE_*', 'AGY_*'] as const; // GEMINI_API_KEY, AGY_ADC_AUTH, GOOGLE_CLOUD_PROJECT, Vertex settings, ...

@@ -36,7 +36,6 @@
 
 Spot-checked items are marked ✓.
 
-1. **Worker credentials (S) ✓:** `OPENAI_API_KEY`, `GEMINI_API_KEY` and the Google/agy auth sit in `DEFAULT_ALLOW` (`src/jobs/worker-env.ts:53`), so every worker and every `verify` command sees every vendor's keys. Move them to per-connector passthroughs, give `verify` no vendor credentials, and route the agy and Codex usage probes through `workerEnv` with `AGENTS_JOBS_PROBE=1`.
 2. **Self-describing connectors (M):** connector ids, pools, login hints, labels and agy hook logic are hard-coded in `manager.ts`, `scheduling.ts`, `health.ts`, `tools.ts` and `config.ts`. Move them behind `Connector` (label, login hint, pools and scope, env passthrough, activity summary). `watch.ts` and `manager.ts` read Codex-shaped `event.message`, so a Claude job's `lastActivity` reads `[object Object]`.
 3. **One `JobManager` (L):** today there is one manager per connector over one store, with N pump loops and N wake holds. Cross-connector retry leaves the new job unowned until another pump claims it.
 4. **Non-blocking default (M):** for clients without Tasks, default to `wait: false` and keep `agent_follow` as the only blocking wait. 2025-11-25 `task: {}` calls bypass `wait`.

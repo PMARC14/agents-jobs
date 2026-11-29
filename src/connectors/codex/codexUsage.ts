@@ -3,6 +3,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import { safeSpawn } from '../../jobs/proc.js';
+import { workerEnv } from '../../jobs/worker-env.js';
+import { CODEX_ENV_PASSTHROUGH } from './constants.js';
 
 import { usageWindow, type UsageWindow } from '../../jobs/usage.js';
 export type { UsageWindow } from '../../jobs/usage.js';
@@ -145,6 +147,13 @@ export function isCodexUnauthenticated(text: string): boolean {
 }
 
 /**
+ * The probe's environment: the worker allowlist plus Codex's own auth and config variables.
+ * AGENTS_JOBS_PROBE makes any `agents` server Codex loads from its config a zero-tool stub.
+ */
+export const codexUsageEnv = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
+  workerEnv(base, { AGENTS_JOBS_PROBE: '1' }, undefined, CODEX_ENV_PASSTHROUGH);
+
+/**
  * Asks a short-lived `codex app-server` for `account/rateLimits/read`: live, no
  * model turn, no quota spent. Hidden window; resolves undefined on non-auth failures.
  */
@@ -179,7 +188,7 @@ export function readLiveCodexUsage(
       child = safeSpawn(
         exe,
         ['app-server'],
-        { stdio: ['pipe', 'pipe', 'pipe'] },
+        { stdio: ['pipe', 'pipe', 'pipe'], env: codexUsageEnv() },
         process.platform === 'win32'
       );
     } catch {
