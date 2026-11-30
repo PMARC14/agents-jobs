@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, statSync, mkdirSync, readFileSync, readlinkSync, realpathSync, readdirSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { basename, dirname, join, resolve } from 'node:path';
+import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { safeSpawn } from './proc.js';
 import { readConfig } from './config.js';
 import { atomicWrite } from './store.js';
@@ -384,22 +385,35 @@ async function collectionSnapshot(group: Awaited<ReturnType<typeof gitGroup>>, p
 export interface MainCheckoutState { v?: 2; head: string; entries: Record<string, string> }
 
 const CLEAN = 'clean';
+/** Files above this size stamp by size and mtime; the rule depends on the file alone, so stamps stay comparable. */
+const HASH_FILE_LIMIT = 8 * 1024 * 1024;
 
-/** SHA-256 of a file's bytes (or link target), `gone` when missing. */
-function contentStamp(file: string): string {
+/**
+ * SHA-256 of a file's bytes (or link target), read asynchronously so the caller's time bound can fire.
+ * `gone` when missing, `outside` when a link or junction in a parent folder leads out of the checkout,
+ * `unreadable:<code>` on other errors, and `size:<bytes>:<mtime>` above the size limit.
+ */
+async function contentStamp(realRoot: string, file: string): Promise<string> {
+  const fold = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path);
   try {
-    const entry = lstatSync(file);
-    const content = entry.isSymbolicLink() ? `link:${readlinkSync(file)}` : entry.isFile() ? readFileSync(file) : 'directory';
-    return createHash('sha256').update(content).digest('hex');
+    const parent = fold(await realpath(dirname(file)));
+    const base = fold(realRoot);
+    if (parent !== base && !parent.startsWith(base.endsWith(sep) ? base : base + sep)) return 'outside';
+    const entry = await lstat(file);
+    if (entry.isSymbolicLink()) return createHash('sha256').update(`link:${await readlink(file)}`).digest('hex');
+    if (!entry.isFile()) return 'directory';
+    if (entry.size > HASH_FILE_LIMIT) return `size:${entry.size}:${entry.mtimeMs}`;
+    return createHash('sha256').update(await readFile(file)).digest('hex');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'gone';
-    throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' ? 'gone' : `unreadable:${code ?? 'error'}`;
   }
 }
 
 /**
  * HEAD plus every dirty path of a checkout, stamped by content. `alsoStamp` names paths to stamp
- * even when status no longer lists them (a baseline's dirty paths), marked `clean`.
+ * even when status no longer lists them (a baseline's dirty paths), marked `clean`. A rename or
+ * copy records its source path too.
  */
 export async function mainCheckoutState(
   root: string,
@@ -409,34 +423,44 @@ export async function mainCheckoutState(
   const group = await gitGroup(root, home);
   const head = await group.text(root, 'rev-parse', 'HEAD').catch(() => '');
   const raw = (await group.buffer(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all')).toString('utf8').split('\0');
+  const realRoot = await realpath(root);
   const entries: Record<string, string> = Object.create(null);
   for (let i = 0; i < raw.length; i++) {
     const item = raw[i];
     if (item.length < 4) continue;
     const code = item.slice(0, 2);
     const path = item.slice(3);
-    if (code[0] === 'R' || code[0] === 'C') i++; // the original path follows a rename or copy
-    entries[path] = `${code}:${contentStamp(join(root, path))}`;
+    // The original path follows a rename or copy, staged or not (either status column).
+    const source = /[RC]/.test(code) ? `${raw[++i]}>` : '';
+    entries[path] = `${code}:${source}${await contentStamp(realRoot, join(root, path))}`;
   }
-  for (const path of alsoStamp) entries[path] ??= `${CLEAN}:${contentStamp(join(root, path))}`;
+  for (const path of alsoStamp)
+    entries[path] ??= `${CLEAN}:${await contentStamp(realRoot, join(root, path))}`;
   return { v: 2, head, entries };
 }
 
 /**
- * Paths whose state differs between two snapshots. A path that status stopped listing counts only
- * if its content changed: git can list content-identical files as modified until its index refreshes.
+ * Paths whose state differs between two snapshots. An unstaged modification that status stopped listing
+ * counts only if its content changed: git can list content-identical files as modified until its index refreshes.
  * A baseline from an older version compares HEAD only.
  */
 export function diffMainCheckout(before: MainCheckoutState, after: MainCheckoutState) {
   const headMoved = before.head !== after.head;
   if (before.v !== 2 || after.v !== 2) return { changed: [], headMoved };
   const content = (entry: string) => entry.slice(entry.indexOf(':') + 1);
+  // Baselines are read back with JSON.parse: look up own keys only, so `toString` is a path, not a method.
+  const own = (entries: Record<string, string>, path: string) =>
+    Object.hasOwn(entries, path) && typeof entries[path] === 'string' ? entries[path] : undefined;
+  // Only a stamp made from the bytes proves content unchanged; `outside` and `unreadable:` never read them.
+  const read = (stamp: string) => stamp !== 'outside' && !stamp.startsWith('unreadable:');
   const changed = [...new Set([...Object.keys(before.entries), ...Object.keys(after.entries)])]
     .filter(path => {
-      const was = before.entries[path];
-      const now = after.entries[path];
+      const was = own(before.entries, path);
+      const now = own(after.entries, path);
       if (was === now) return false;
-      if (was !== undefined && now?.startsWith(`${CLEAN}:`)) return content(was) !== content(now);
+      // Only an unstaged modification (` M`) can be a stale-index artifact; staged work that vanished is a change.
+      if (was?.startsWith(' M:') && now?.startsWith(`${CLEAN}:`) && read(content(was)))
+        return content(was) !== content(now);
       return true;
     })
     .sort();

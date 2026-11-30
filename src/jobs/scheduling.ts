@@ -49,9 +49,11 @@ export function readPools(home: string): Pool[] {
 export function poolsFor(home: string, sources: UsagePoolLookup, connector: string, model?: string): Pool[] {
   const pools = readPools(home);
   if (!model) return pools.filter(pool => pool.name === connector);
-  const own = (pool: Pool) => sources.get(pool.name)?.connectorId === connector;
+  // Pools the connector declares win, then configured pools named for it (`claude-team`), then any match.
+  const declared = (pool: Pool) => sources.get(pool.name)?.connectorId === connector;
+  const named = (pool: Pool) => pool.name === connector || pool.name.startsWith(`${connector}-`);
   const hits = (pool: Pool) => pool.models.some(pattern => matches(pattern, model));
-  const found = pools.filter(own).find(hits) ?? pools.find(hits);
+  const found = pools.filter(declared).find(hits) ?? pools.filter(named).find(hits) ?? pools.find(hits);
   return found ? [found] : [];
 }
 

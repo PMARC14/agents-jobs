@@ -26,6 +26,22 @@ test('clock resets just passed retry in a minute, old ones roll to tomorrow', ()
     new Date(2026, 9, 31, 17, 37).getTime());
 });
 
+test('Codex dated local-clock resets parse, including a date already past', () => {
+  const message =
+    'You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 29th, 2026 1:41 AM.';
+  const before = new Date(2026, 10, 29, 0, 31);
+  assert.equal(usageReset(message, before), new Date(2026, 10, 29, 1, 41).getTime());
+  assert.equal(usageReset('try again at Dec 1, 2026 12:05 PM', before), new Date(2026, 11, 1, 12, 5).getTime());
+  // A stated date that has passed retries soon rather than rolling forward a day.
+  const after = new Date(2026, 10, 29, 9, 0);
+  assert.equal(usageReset(message, after), after.getTime() + 60000);
+  assert.equal(usageReset('try again at Foo 29th, 2026 1:41 AM', before), undefined);
+  assert.equal(usageReset('try again at Novemberish 29th, 2026 1:41 AM', before), undefined);
+  assert.equal(usageReset('try again at Feb 29, 2027 1:41 AM', before), undefined);
+  assert.equal(usageReset('try again at December 1st, 2026 9:00 AM', before), new Date(2026, 11, 1, 9, 0).getTime());
+  assert.equal(usageReset('try again at Sept. 3, 2027 9:00 PM', before), new Date(2027, 8, 3, 21, 0).getTime());
+});
+
 test('quota pause model scoping is shared by connectors', () => {
   const now = new Date('2026-10-31T12:00:00Z');
   assert.deepEqual(usageLimit('quota for model "fake-model" exhausted, retry after 90 seconds', now),
