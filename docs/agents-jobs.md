@@ -214,7 +214,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 - **Launch cap.** `maxLaunchesPerHour` (default 40; `AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR` overrides; `0` disables) counts machine-wide job creations in a rolling 60-minute window: launches, retries, resumes and follow-ups on every connector. A launch over the cap fails fast with the count, the cap and when the oldest counted launch ages out. Management calls, idempotent duplicates and expired-question answers are exempt.
 - **Worker environment.** Workers, `verify` commands, usage probes, `--version` and `agy models` receive an allowlisted environment with OS, temp, locale, proxy, Node and nvm variables. Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` are stripped. Each connector declares the auth and config variables it passes to its CLI (`*` is a prefix).
   - `codex`: `CODEX_*`, `OPENAI_*`.
-  - `agy`: `GEMINI_*`, `GOOGLE_*`, `AGY_*`.
+  - `agy`: `GEMINI_*`, `GOOGLE_*`, `AGY_*`. Every agy process also gets `AGY_CLI_DISABLE_AUTO_UPDATE=1`: agy's background updater runs `agy --version` in a visible console window. Update agy with `agy update`.
   - `claude`: `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`, `CLAUDE_CONFIG_DIR`, `IS_SANDBOX`, `CLOUD_ML_REGION`, `VERTEX_REGION_*` and the `AWS_*` credential, region and profile variables. Nested-session markers such as `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_SSE_PORT` stay stripped.
 
   `verify` commands get no vendor credentials. To add names for every worker, probe and `verify` command, use `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.

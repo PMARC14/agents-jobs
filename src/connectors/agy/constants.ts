@@ -79,3 +79,6 @@ export const CLI = {
 
 /** Auth and config variables (a trailing `*` is a prefix) an `agy` worker, probe or helper call needs; no other worker or `verify` command gets them. */
 export const AGY_ENV_PASSTHROUGH = ['GEMINI_*', 'GOOGLE_*', 'AGY_*'] as const; // GEMINI_API_KEY, AGY_ADC_AUTH, GOOGLE_CLOUD_PROJECT, Vertex settings, ...
+
+/** agy starts a detached `--bg-updater` that runs `agy --version` in a new visible console; agents-jobs never needs it. */
+export const AGY_NO_AUTO_UPDATE = { AGY_CLI_DISABLE_AUTO_UPDATE: '1' } as const;
