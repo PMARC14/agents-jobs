@@ -218,6 +218,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
   - `claude`: `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`, `CLAUDE_CONFIG_DIR`, `IS_SANDBOX`, `CLOUD_ML_REGION`, `VERTEX_REGION_*` and the `AWS_*` credential, region and profile variables. Nested-session markers such as `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_SSE_PORT` stay stripped.
 
   `verify` commands get no vendor credentials. To add names for every worker, probe and `verify` command, use `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.
+- **Windows launcher.** Workers and helper calls start through `jobwrap`, which creates the child inside a kill-on-close Job Object with `CREATE_NO_WINDOW`: stopping a job or killing the server leaves no orphans and opens no console. `AGENTS_JOBS_LAUNCHER_TRACE=1` prints which creation path ran; `AGENTS_JOBS_NO_JOBOBJECT=1` turns the launcher off.
 
 Disabled or missing CLIs keep their tools listed and return clear launch errors while the other connectors operate. Configuration loads at startup. `AGENTS_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation. Other servers can read output and answer persisted questions.
 
