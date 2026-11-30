@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fixture, fakeConnector, meta } from './test-helpers.js';
@@ -322,6 +322,15 @@ test('main checkout check compares content: a dirty-looking file that leaves sta
   }
 });
 
+test('escape diff treats Object.prototype names as paths and never trusts unread stamps', () => {
+  // A baseline read back with JSON.parse inherits Object.prototype.
+  const before = JSON.parse(JSON.stringify({ v: 2, head: 'h', entries: { 'a.txt': ' M:outside', 'b.txt': ' M:unreadable:EBUSY' } }));
+  const after = { v: 2 as const, head: 'h', entries: Object.assign(Object.create(null), {
+    toString: '??:abc', 'a.txt': 'clean:outside', 'b.txt': 'clean:unreadable:EBUSY',
+  }) };
+  assert.deepEqual(diffMainCheckout(before, after).changed, ['a.txt', 'b.txt', 'toString']);
+});
+
 test('a baseline from an older version compares only HEAD', async () => {
   const f = fixture();
   try {
@@ -330,6 +339,48 @@ test('a baseline from an older version compares only HEAD', async () => {
     const legacy = { head: after.head, entries: { 'tracked.txt': ' M:5:1795921086823.0144' } };
     assert.deepEqual(diffMainCheckout(legacy, after), { changed: [], headMoved: false });
     assert.equal(diffMainCheckout({ ...legacy, head: 'other' }, after).headMoved, true);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('main checkout check: staged work that vanishes, rename sources, junctions out of the checkout', async () => {
+  const f = fixture();
+  try {
+    const base = 'base\n';
+    const { root, git } = await initRepo(join(f.home, 'main'), { 'a.txt': base, 'b.txt': base, 'dir/inner.txt': base });
+    // Staged edit whose working copy is back to HEAD: dropping the staged edit is a change.
+    const staged = { v: 2 as const, head: (await mainCheckoutState(root, f.home)).head, entries: { 'a.txt': `MM:${sha(base)}` } };
+    assert.deepEqual(diffMainCheckout(staged, await mainCheckoutState(root, f.home, ['a.txt'])).changed, ['a.txt']);
+
+    // Identical files: a rename's source is part of its state.
+    await git('mv', 'a.txt', 'c.txt');
+    const fromA = await mainCheckoutState(root, f.home);
+    await git('mv', 'c.txt', 'a.txt');
+    await git('mv', 'b.txt', 'c.txt');
+    const fromB = await mainCheckoutState(root, f.home);
+    assert.ok(diffMainCheckout(fromA, fromB).changed.includes('c.txt'));
+
+    // A folder replaced by a link or junction is never followed out of the checkout.
+    const outsideDir = join(f.home, 'outside');
+    mkdirSync(outsideDir);
+    writeFileSync(join(outsideDir, 'inner.txt'), 'secret\n');
+    rmSync(join(root, 'dir'), { recursive: true });
+    symlinkSync(outsideDir, join(root, 'dir'), 'junction');
+    const linked = await mainCheckoutState(root, f.home, ['dir/inner.txt']);
+    assert.match(linked.entries['dir/inner.txt'], /:outside$/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('main checkout check stamps files above the hashing limit by size and mtime', async () => {
+  const f = fixture();
+  try {
+    const { root } = await initRepo(join(f.home, 'main'));
+    writeFileSync(join(root, 'big.bin'), Buffer.alloc(9 * 1024 * 1024, 1));
+    const state = await mainCheckoutState(root, f.home);
+    assert.match(state.entries['big.bin'], /^\?\?:size:9437184:/);
   } finally {
     f.cleanup();
   }

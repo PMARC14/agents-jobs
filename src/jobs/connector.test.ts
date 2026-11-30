@@ -113,6 +113,16 @@ test('status and progress summarize captured Claude stream-json events', async (
       assert.equal((await manager.status(job.id) as { lastActivity: string }).lastActivity, expected);
       assert.ok(progressMessage(manager, job).endsWith(`| ${expected || 'completed'}`));
     }
+    // Empty text and an empty result are skipped, so the earlier reply or a later tool block shows.
+    const reply = '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}';
+    const lines = (...items: string[]) => items.map(item => item + '\n').join('');
+    writeFileSync(stdout, lines(reply, '{"type":"result","subtype":"success","result":""}'));
+    assert.equal((await manager.status(job.id) as { lastActivity: string }).lastActivity, 'ok');
+    writeFileSync(stdout, lines('{"type":"assistant","message":{"content":[{"type":"text","text":""},{"type":"tool_use","name":"Read"}]}}'));
+    assert.equal((await manager.status(job.id) as { lastActivity: string }).lastActivity, 'tool: Read');
+    // A preceding reply stays visible behind one large tool result.
+    writeFileSync(stdout, lines(reply, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'x'.repeat(70 * 1024) }] } })));
+    assert.equal((await manager.status(job.id) as { lastActivity: string }).lastActivity, 'ok');
   } finally {
     await manager.dispose();
     f.cleanup();
@@ -193,7 +203,7 @@ test('legacy records use the stored connector for Codex and agy activity on stat
       assert.ok(progressMessage(manager, job).endsWith(`| ${expected}`));
     }
     const job = manager.store.get(codex.id);
-    writeFileSync(manager.store.path(job.id, 'stdout'), '{"type":"item.completed","item":{"text":"' + 'x'.repeat(70000) + '"}}\n{"method":"turn/completed","params":{}}\n');
+    writeFileSync(manager.store.path(job.id, 'stdout'), '{"type":"item.completed","item":{"text":"' + 'x'.repeat(300000) + '"}}\n{"method":"turn/completed","params":{}}\n');
     assert.equal((await manager.status(job.id) as { lastActivity: string }).lastActivity, '');
     manager.store.write({ ...job, progressNote: 'bridge note' });
     assert.equal((await manager.status(job.id) as { lastActivity: string }).lastActivity, 'bridge note');

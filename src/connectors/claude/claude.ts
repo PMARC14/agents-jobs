@@ -88,11 +88,11 @@ export class ClaudeConnector implements Connector {
   activity(event: unknown): string | undefined {
     const data = event as { type?: unknown; subtype?: unknown; result?: unknown; message?: { content?: unknown } } | null;
     if (data?.type === 'system' && data.subtype === 'thinking_tokens') return 'thinking';
-    if (data?.type === 'result' && typeof data.result === 'string') return data.result;
+    if (data?.type === 'result' && typeof data.result === 'string') return data.result.trim() || undefined;
     const content = data?.message?.content;
     if (data?.type !== 'assistant' || !Array.isArray(content)) return undefined;
     for (const block of content) {
-      if (block?.type === 'text' && typeof block.text === 'string') return block.text;
+      if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) return block.text;
       if (block?.type === 'tool_use' && typeof block.name === 'string') return `tool: ${block.name}`;
       if (block?.type === 'thinking') return 'thinking';
     }
