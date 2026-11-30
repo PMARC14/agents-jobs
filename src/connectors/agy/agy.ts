@@ -6,7 +6,7 @@ import { AgyCommandBuilder, AgyEffort } from './agyCommandBuilder.js';
 import { executeCommand } from '../../server/commandExecutor.js';
 import { fetchModels } from './modelList.js';
 import type { UsageCacheOptions } from '../../jobs/usage-cache.js';
-import { AGY_ENV_PASSTHROUGH, CLI, DEFAULT_MODEL, MODELS, REVIEW_MODEL } from './constants.js';
+import { AGY_ENV_PASSTHROUGH, AGY_NO_AUTO_UPDATE, CLI, DEFAULT_MODEL, MODELS, REVIEW_MODEL } from './constants.js';
 import { usageIntervals } from '../../jobs/config.js';
 import { workerEnv } from '../../jobs/worker-env.js';
 import { agyHooksPath, requireAgyHook } from '../../hooks/agy-registration.js';
@@ -208,7 +208,7 @@ export class AgyConnector implements Connector {
       stdinPlan: built.stdinPlan,
       env: workerEnv(
         process.env,
-        { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))) },
+        { ...AGY_NO_AUTO_UPDATE, AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))) },
         undefined,
         AGY_ENV_PASSTHROUGH
       ),
