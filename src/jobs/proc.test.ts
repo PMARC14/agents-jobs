@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -259,6 +260,16 @@ test('Windows Job Object launcher forwards arguments, streams and exit code', { 
     assert.deepEqual(JSON.parse(readFileSync(join(f.home, 'out'), 'utf8')), ['input λ', args]);
     assert.equal(readFileSync(join(f.home, 'err'), 'utf8').trim(), 'stderr passed');
   } finally { f.cleanup(); }
+});
+
+test('Windows Job Object launcher creates the child inside its job, with no suspended gap', { skip: process.platform !== 'win32' }, () => {
+  const wrapper = jobWrapper();
+  assert.ok(wrapper, 'the Job Object launcher is available');
+  const run = spawnSync(wrapper, [process.execPath, '-e', 'process.exit(7)'], {
+    env: { ...process.env, AGENTS_JOBS_LAUNCHER_TRACE: '1' }, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
+  assert.equal(run.status, 7);
+  assert.equal(run.stderr.trim(), 'agents-jobs launcher: job-list');
 });
 
 test('Windows Job Object launcher falls back when the compiler is unavailable', { skip: process.platform !== 'win32' }, () => {

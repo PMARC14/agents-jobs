@@ -5,15 +5,21 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:f
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-/** CreateProcess flags: CREATE_SUSPENDED (0x4) so the child joins the job before it runs, and
- * CREATE_NO_WINDOW (0x08000000) so no grandchild ever gets a visible console (Windows Terminal tab). */
+/** CreateProcess flags. CREATE_NO_WINDOW (0x08000000) means no grandchild ever gets a visible console
+ * (Windows Terminal tab). The launcher creates the child inside its job (PROC_THREAD_ATTRIBUTE_JOB_LIST
+ * through EXTENDED_STARTUPINFO_PRESENT), so killing the launcher at any moment kills the child. If
+ * Windows rejects the attribute, it falls back to CREATE_SUSPENDED, assign, then resume; a kill
+ * between creation and assignment there would leave a suspended orphan. */
 export const CREATE_SUSPENDED = 0x00000004;
 export const CREATE_NO_WINDOW = 0x08000000;
-export const LAUNCHER_CREATE_FLAGS = CREATE_SUSPENDED | CREATE_NO_WINDOW;
+export const EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+export const PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000d;
+export const LAUNCHER_CREATE_FLAGS = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
+export const LAUNCHER_FALLBACK_FLAGS = CREATE_SUSPENDED | CREATE_NO_WINDOW;
 /** The C# compiler runs hidden too. */
 export const COMPILER_SPAWN_OPTIONS = { windowsHide: true, encoding: 'utf8', timeout: 30000 } as const;
 
-// The child is assigned before it can create any descendants. The job handle is deliberately
+// The child is in the job before it can create any descendants. The job handle is deliberately
 // non-inheritable, so terminating this wrapper closes the last handle and kills the entire job.
 export const JOB_WRAPPER_SOURCE = String.raw`
 using System;
@@ -32,10 +38,15 @@ class JobWrap {
     public int cb; public string reserved, desktop, title; public int x,y,xSize,ySize,xCount,yCount,fill,flags;
     public short show, reserved2; public IntPtr reservedPtr, stdin, stdout, stderr;
   }
+  [StructLayout(LayoutKind.Sequential)] struct STARTUPINFOEX { public STARTUPINFO si; public IntPtr attributes; }
   [StructLayout(LayoutKind.Sequential)] struct PROCESS_INFORMATION { public IntPtr process, thread; public int pid, tid; }
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr attributes, string name);
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job, int type, IntPtr info, uint length);
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool CreateProcess(string app, StringBuilder command, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, EntryPoint="CreateProcessW")] static extern bool CreateProcessEx(string app, StringBuilder command, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFOEX si, out PROCESS_INFORMATION pi);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returned);
+  [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr list);
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
   [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr thread);
   [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint ms);
@@ -53,6 +64,23 @@ class JobWrap {
     }
     b.Append('\\', slashes * 2); return b.Append('"').ToString();
   }
+  // Creates the child already inside the job, so no kill can orphan it half-started.
+  static bool CreateInJob(IntPtr job, string app, string command, STARTUPINFO si, out PROCESS_INFORMATION pi) {
+    pi = new PROCESS_INFORMATION();
+    IntPtr size = IntPtr.Zero;
+    InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+    if (size == IntPtr.Zero) return false;
+    IntPtr list = Marshal.AllocHGlobal(size); IntPtr jobs = Marshal.AllocHGlobal(IntPtr.Size);
+    try {
+      if (!InitializeProcThreadAttributeList(list, 1, 0, ref size)) return false;
+      try {
+        Marshal.WriteIntPtr(jobs, job);
+        if (!UpdateProcThreadAttribute(list, 0, (IntPtr)0x0002000d, jobs, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) return false;
+        var ex = new STARTUPINFOEX(); ex.si = si; ex.si.cb = Marshal.SizeOf(ex); ex.attributes = list;
+        return CreateProcessEx(app, new StringBuilder(command), IntPtr.Zero, IntPtr.Zero, true, 0x08080000, IntPtr.Zero, null, ref ex, out pi);
+      } finally { DeleteProcThreadAttributeList(list); }
+    } finally { Marshal.FreeHGlobal(jobs); Marshal.FreeHGlobal(list); }
+  }
   static int Main(string[] args) {
     if (args.Length == 0) return 127;
     IntPtr job = CreateJobObject(IntPtr.Zero, null);
@@ -66,12 +94,18 @@ class JobWrap {
     var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si); si.flags = 0x100;
     si.stdin = GetStdHandle(-10); si.stdout = GetStdHandle(-11); si.stderr = GetStdHandle(-12);
     PROCESS_INFORMATION pi;
-    if (!CreateProcess(args[0], command, IntPtr.Zero, IntPtr.Zero, true, 0x08000004, IntPtr.Zero, null, ref si, out pi)) { CloseHandle(job); return 127; }
-    if (!AssignProcessToJobObject(job, pi.process)) {
-      // Preserve job execution on systems that forbid nested jobs, without claiming containment.
-      Console.Error.WriteLine("agents-jobs: Job Object assignment failed; using process-tree cleanup");
+    bool trace = Environment.GetEnvironmentVariable("AGENTS_JOBS_LAUNCHER_TRACE") == "1";
+    if (CreateInJob(job, args[0], command.ToString(), si, out pi)) {
+      if (trace) Console.Error.WriteLine("agents-jobs launcher: job-list");
+    } else {
+      if (trace) Console.Error.WriteLine("agents-jobs launcher: suspend-assign");
+      if (!CreateProcess(args[0], new StringBuilder(command.ToString()), IntPtr.Zero, IntPtr.Zero, true, 0x08000004, IntPtr.Zero, null, ref si, out pi)) { CloseHandle(job); return 127; }
+      if (!AssignProcessToJobObject(job, pi.process)) {
+        // Preserve job execution on systems that forbid nested jobs, without claiming containment.
+        Console.Error.WriteLine("agents-jobs: Job Object assignment failed; using process-tree cleanup");
+      }
+      if (ResumeThread(pi.thread) == 0xffffffff) { TerminateProcess(pi.process, 127); CloseHandle(pi.thread); CloseHandle(pi.process); CloseHandle(job); return 127; }
     }
-    if (ResumeThread(pi.thread) == 0xffffffff) { TerminateProcess(pi.process, 127); CloseHandle(pi.thread); CloseHandle(pi.process); CloseHandle(job); return 127; }
     CloseHandle(pi.thread); WaitForSingleObject(pi.process, 0xffffffff);
     uint code; if (!GetExitCodeProcess(pi.process, out code)) code = 127;
     CloseHandle(pi.process); CloseHandle(job); return unchecked((int)code);
