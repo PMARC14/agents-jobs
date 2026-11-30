@@ -12,7 +12,7 @@
 - **Review fixes:** 15 findings from a whole-repo Neon review are fixed with regression tests. They include MCP logs on stdout, Codex `needs_login` detection, and agy steering that now resumes after a stop instead of failing with "input has closed".
 - **agy orchestration:** `install-agy-bridge.sh --with-orchestrator` registers `agents` in agy, and it is installed on this PC. A worker session (`AGENT_JOB_ID` set) or headless probe (`AGENTS_JOBS_PROBE=1`) gets a zero-tool stub, and the approval hook gates `agents` calls.
 - **Generic clients (#24):** launch and advancing tools take `wait: false` (`defaultWait`, `AGENTS_JOBS_WAIT`); each `<p>_agent` schema is built per connector; tool text says "the orchestrator". `health` reports `healthy`/`degraded`/`unhealthy`; macOS holds use `caffeinate`.
-- **Design pass, done (#25–#30):** per-connector credentials, structured errors with a stable `reason`, self-describing connectors, content-based worktree-escape checks, Codex dated resets, and agy's background updater off for every agy process (it opened `agy --version` console windows).
+- **Design pass, done (#25–#32):** per-connector credentials, structured errors with a stable `reason`, self-describing connectors, content-based worktree-escape checks, Codex dated resets, and agy's background updater off for every agy process (it opened `agy --version` console windows), and the Windows launcher creating its child inside the job (a tree-kill during startup had left suspended `powershell.exe` orphans).
 - **Claude connector:** `claude_agent` and `claude_usage` run `claude -p` stream-json workers. `read` uses `dontAsk` with edit and shell tools disallowed (plan mode denied the bridge tools). `node scripts/smoke.mjs --full --require claude` passes 7/7 (health, usage, models, plain, question, stop, steer) on haiku/low. Design: [spec](docs/superpowers/specs/2026-11-24-claude-connector-design.md).
 
 ## Remaining gates
@@ -31,8 +31,7 @@
 4. Set Codex workers' MCP override `mcp_servers.agents.enabled=false` as a second guard, if Codex supports that key.
 5. Add a read-only patch viewer, role presets and a PR feedback loop.
 6. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
-7. Windows: suspended `powershell.exe` orphans were seen once (49 on 2026-11-29); not reproduced since. Suspect: an agy session started outside a job (Hotline chats) loads the full `agents` server and is tree-killed while jobwrap holds a suspended child before job assignment. Fix candidates: `AGENTS_JOBS_PROBE=1` in such clients, or create the child inside the job with `PROC_THREAD_ATTRIBUTE_JOB_LIST`.
-8. `mcp-tasks.test.ts` "agy: sibling retry and resume tasks preserve their job mapping" calls the codex connector and fails on machines without Codex. Make it independent of an installed Codex.
+7. `mcp-tasks.test.ts` "agy: sibling retry and resume tasks preserve their job mapping" calls the codex connector and fails on machines without Codex. Make it independent of an installed Codex.
 
 ## Design pass (Neon, 2026-11-27) — ranked follow-ups
 

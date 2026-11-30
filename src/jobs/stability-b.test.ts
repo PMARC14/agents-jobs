@@ -8,7 +8,16 @@ import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { JobManager } from './manager.js';
 import { spawnStats } from './spawn-stats.js';
 import { finalSpawnOptions, safeSpawn, spawnOptions } from './proc.js';
-import { COMPILER_SPAWN_OPTIONS, CREATE_NO_WINDOW, CREATE_SUSPENDED, JOB_WRAPPER_SOURCE, LAUNCHER_CREATE_FLAGS } from './jobobject.js';
+import {
+  COMPILER_SPAWN_OPTIONS,
+  CREATE_NO_WINDOW,
+  CREATE_SUSPENDED,
+  EXTENDED_STARTUPINFO_PRESENT,
+  JOB_WRAPPER_SOURCE,
+  LAUNCHER_CREATE_FLAGS,
+  LAUNCHER_FALLBACK_FLAGS,
+  PROC_THREAD_ATTRIBUTE_JOB_LIST,
+} from './jobobject.js';
 import { getUsage, POWER_TTL_MS } from './usage-cache.js';
 import { TrafficLog, describeError, redactPaths } from '../server/traffic-log.js';
 import { registerStandaloneTools } from '../server/tools.js';
@@ -108,12 +117,19 @@ test('every child process in src goes through hidden-window spawn paths', () => 
   }
 });
 
-test('the Job Object launcher creates processes suspended with no console window', () => {
+test('the Job Object launcher creates the child inside its job, with no console window', () => {
   assert.equal(CREATE_SUSPENDED, 0x4);
   assert.equal(CREATE_NO_WINDOW, 0x08000000);
-  assert.equal(LAUNCHER_CREATE_FLAGS, 0x08000004);
-  const flagLiteral = `0x${LAUNCHER_CREATE_FLAGS.toString(16).padStart(8, '0')}`;
-  assert.ok(JOB_WRAPPER_SOURCE.includes(`true, ${flagLiteral}, IntPtr.Zero`), 'CreateProcess must receive the flags constant');
+  assert.equal(EXTENDED_STARTUPINFO_PRESENT, 0x00080000);
+  assert.equal(PROC_THREAD_ATTRIBUTE_JOB_LIST, 0x2000d);
+  // Preferred: the job is attached at creation, so no kill can orphan a half-started child.
+  assert.equal(LAUNCHER_CREATE_FLAGS, 0x08080000);
+  // Fallback for systems that reject the attribute: create suspended, assign, then resume.
+  assert.equal(LAUNCHER_FALLBACK_FLAGS, 0x08000004);
+  const literal = (flags: number) => `0x${flags.toString(16).padStart(8, '0')}`;
+  assert.ok(JOB_WRAPPER_SOURCE.includes(`true, ${literal(LAUNCHER_CREATE_FLAGS)}, IntPtr.Zero`), 'the job-list CreateProcess must receive the flags constant');
+  assert.ok(JOB_WRAPPER_SOURCE.includes(`true, ${literal(LAUNCHER_FALLBACK_FLAGS)}, IntPtr.Zero`), 'the fallback CreateProcess must receive its flags constant');
+  assert.ok(JOB_WRAPPER_SOURCE.includes(`(IntPtr)${literal(PROC_THREAD_ATTRIBUTE_JOB_LIST)}`), 'the job list attribute must be set');
 });
 
 // ---- Argon #1 / #11: follow keeps following an auto-retrying pause ----
