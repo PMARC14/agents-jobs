@@ -2,6 +2,10 @@
 
 Design rationale for rules cited as `(R#)` in [agents-jobs.md](agents-jobs.md), ordered newest first.
 
+## R11 (2026-11-24): Claude connector mirrors agy
+
+agy orchestrators have no native Sonnet or Haiku; `claude_agent` gives them that tier. Claude Code keeps native subagents. The connector mirrors agy (`claude -p` stream-json, stdin held per turn for next-turn steering, bridge-only MCP config) to reuse the stdin, resume and process-tree code. Rejected: native approvals in the first PR (about 1.5x the work; next work item 1) and the Claude Agent SDK in-process (large dependency, a second process model). Hard limits: workers never see the user-scope `agents` server, never hang on a permission prompt, never run the user's hooks or toasts, and a `rejected` rate limit stops launches until reset.
+
 ## R10 (2026-11-22): Agy mode and stall timing
 
 Agy's CLI default, `auto`, can read outside the workspace without asking. An explicit mode preserves the requested boundary. The 15-minute stall default leaves time for agy's 10-minute silent-thinking wait.

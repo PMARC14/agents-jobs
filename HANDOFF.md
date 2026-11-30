@@ -1,6 +1,6 @@
 # Agents-jobs handoff
 
-`main` (#13–#30, 2026-11-29) is built and installed on this PC; the owner restarts Claude Code to load the latest build. See the [server reference](docs/agents-jobs.md) for current behavior.
+`main` (#13–#32, 2026-11-30) is built and loaded on this PC. See the [server reference](docs/agents-jobs.md) for current behavior.
 
 ## State
 
@@ -13,7 +13,7 @@
 - **agy orchestration:** `install-agy-bridge.sh --with-orchestrator` registers `agents` in agy, and it is installed on this PC. A worker session (`AGENT_JOB_ID` set) or headless probe (`AGENTS_JOBS_PROBE=1`) gets a zero-tool stub, and the approval hook gates `agents` calls.
 - **Generic clients (#24):** launch and advancing tools take `wait: false` (`defaultWait`, `AGENTS_JOBS_WAIT`); each `<p>_agent` schema is built per connector; tool text says "the orchestrator". `health` reports `healthy`/`degraded`/`unhealthy`; macOS holds use `caffeinate`.
 - **Design pass, done (#25–#32):** per-connector credentials, structured errors with a stable `reason`, self-describing connectors, content-based worktree-escape checks, Codex dated resets, and agy's background updater off for every agy process (it opened `agy --version` console windows), and the Windows launcher creating its child inside the job (a tree-kill during startup had left suspended `powershell.exe` orphans).
-- **Claude connector:** `claude_agent` and `claude_usage` run `claude -p` stream-json workers. `read` uses `dontAsk` with edit and shell tools disallowed (plan mode denied the bridge tools). `node scripts/smoke.mjs --full --require claude` passes 7/7 (health, usage, models, plain, question, stop, steer) on haiku/low. Design: [spec](docs/superpowers/specs/2026-11-24-claude-connector-design.md).
+- **Claude connector:** `claude_agent` and `claude_usage` run `claude -p` stream-json workers. `read` uses `dontAsk` with edit and shell tools disallowed (plan mode denied the bridge tools). `node scripts/smoke.mjs --full --require claude` passes 7/7 (health, usage, models, plain, question, stop, steer) on haiku/low. Design rationale: R11 in the [reasoning file](docs/agents-jobs.reasoning.md).
 
 ## Remaining gates
 
@@ -26,16 +26,15 @@
 ## Next work
 
 1. Claude approvals (PR 2): support `approvals: on-request` through `--permission-prompt-tool`.
-2. Multi-agent routing: send the `claude` categories in `models.json` to `claude_agent` for agy orchestrators.
-3. Prune agy conversations with their jobs. agy 1.5.15 no longer prunes conversations beyond the newest 500, so terminal-job retention should also delete `~/.gemini/antigravity-cli/conversations/<session>.db` and `brain/<session>/`.
-4. Set Codex workers' MCP override `mcp_servers.agents.enabled=false` as a second guard, if Codex supports that key.
-5. Add a read-only patch viewer, role presets and a PR feedback loop.
-6. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
-7. `mcp-tasks.test.ts` "agy: sibling retry and resume tasks preserve their job mapping" calls the codex connector and fails on machines without Codex. Make it independent of an installed Codex.
+2. Prune agy conversations with their jobs. agy 1.5.15 no longer prunes conversations beyond the newest 500, so terminal-job retention should also delete `~/.gemini/antigravity-cli/conversations/<session>.db` and `brain/<session>/`.
+3. Set Codex workers' MCP override `mcp_servers.agents.enabled=false` as a second guard, if Codex supports that key.
+4. Add a read-only patch viewer, role presets and a PR feedback loop.
+5. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
+6. `mcp-tasks.test.ts` "agy: sibling retry and resume tasks preserve their job mapping" calls the codex connector and fails on machines without Codex. Make it independent of an installed Codex.
 
-## Design pass (Neon, 2026-11-27) — ranked follow-ups
+## Design pass (Neon, 2026-11-27): ranked follow-ups
 
-Spot-checked items are marked ✓.
+Missing numbers shipped in #25–#32. Spot-checked items are marked ✓.
 
 3. **One `JobManager` (L):** today there is one manager per connector over one store, with N pump loops and N wake holds. Cross-connector retry leaves the new job unowned until another pump claims it.
 4. **Non-blocking default (M):** for clients without Tasks, default to `wait: false` and keep `agent_follow` as the only blocking wait. 2025-11-25 `task: {}` calls bypass `wait`.
