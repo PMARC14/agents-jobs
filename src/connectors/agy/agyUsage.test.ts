@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { computeAgyUsage, fetchAgyQuota, getAgyUsage, parseAgyQuota } from './agyUsage.js';
+import { agyUsageEnv, computeAgyUsage, fetchAgyQuota, getAgyUsage, parseAgyQuota } from './agyUsage.js';
 
 const NOW = Date.parse('2026-10-31T18:00:00Z');
 const bucket = (id: string, window: string, remaining: number, reset: string) => ({
@@ -199,4 +199,10 @@ test('negative sign-in results expire after 60s and re-probe immediately on expl
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('probes and helper calls turn off the agy background updater, which opens console windows', () => {
+  const env = agyUsageEnv({ PATH: 'p', AGY_CLI_DISABLE_AUTO_UPDATE: '0' });
+  assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, '1');
+  assert.equal(env.AGENTS_JOBS_PROBE, '1');
 });
