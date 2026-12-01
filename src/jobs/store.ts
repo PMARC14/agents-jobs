@@ -318,9 +318,11 @@ export class JobStore {
     }
   }
 
-  prune(now = Date.now(), retentionDays = 7): void {
+  /** Removes expired finished records and their tasks; returns the removed records. */
+  prune(now = Date.now(), retentionDays = 7): JobMeta[] {
     peekCache.delete(this.home);
     const pruned = new Set<string>();
+    const removed: JobMeta[] = [];
     for (const job of this.list()) {
       if (
         terminal(job) &&
@@ -329,15 +331,17 @@ export class JobStore {
       ) {
         rmSync(this.dir(job.id), { recursive: true, force: true });
         pruned.add(job.id);
+        removed.push(job);
       }
     }
     const tasks = join(this.home, 'tasks');
-    if (!pruned.size || !existsSync(tasks)) return;
+    if (!pruned.size || !existsSync(tasks)) return removed;
     for (const file of readdirSync(tasks).filter(file => file.endsWith('.json'))) {
       let jobId: string;
       try { jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId; }
       catch { continue; }
       if (pruned.has(jobId)) rmSync(join(tasks, file), { force: true });
     }
+    return removed;
   }
 }

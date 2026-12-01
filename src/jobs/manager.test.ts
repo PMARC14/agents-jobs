@@ -615,3 +615,52 @@ test('extending a quota pause preserves event identity and lifting it releases p
     assert.equal(manager.store.get(job.id).resetAt, undefined);
   } finally { await manager.dispose(); f.cleanup(); }
 });
+
+test('retention forgets a pruned session only when no remaining record names it', async () => {
+  const f = fixture();
+  const forgotten: string[] = [];
+  const connector = { ...fakeConnector(f.script), forgetSession: (id: string) => void forgotten.push(id) };
+  const old = Date.now() - 8 * 86400000;
+  const store = new JobStore(f.home);
+  store.create(meta(f.home, { id: 'gone', state: 'completed', sessionId: 's-gone', finishedAt: old }), 'p');
+  store.create(meta(f.home, { id: 'gone-twice', state: 'failed', sessionId: 's-gone', finishedAt: old }), 'p');
+  store.create(meta(f.home, { id: 'shared', state: 'completed', sessionId: 's-shared', finishedAt: old }), 'p');
+  store.create(meta(f.home, { id: 'follow-up', state: 'completed', sessionId: 's-shared', resumeSession: 's-shared' }), 'p');
+  store.create(meta(f.home, { id: 'other-cli', state: 'completed', connector: 'agy', sessionId: 's-agy', finishedAt: old }), 'p');
+  const manager = new JobManager(connector, f.config);
+  try {
+    await manager.initialize();
+    assert.deepEqual(forgotten, ['s-gone'], 'once per session, never one a kept job resumes; agy has no forgetSession here');
+    assert.ok(existsSync(manager.store.dir('follow-up')));
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('agy forgets only its own conversation and brain files for a valid session ID', () => {
+  const f = fixture();
+  try {
+    const dataDir = join(f.home, 'agy-data');
+    const id = '0103d00a-34bc-4d51-a48f-145c59ccf7e8';
+    const keep = '010970f0-4555-4654-9ca3-c17ac1fca946';
+    mkdirSync(join(dataDir, 'conversations'), { recursive: true });
+    for (const name of [id, keep]) {
+      writeFileSync(join(dataDir, 'conversations', `${name}.db`), 'x');
+      mkdirSync(join(dataDir, 'brain', name, 'scratch'), { recursive: true });
+    }
+    writeFileSync(join(dataDir, 'conversations', `${id}.db-wal`), 'x');
+    const agy = new AgyConnector({ dataDir });
+    agy.forgetSession('../brain');
+    agy.forgetSession('not-a-session');
+    assert.ok(existsSync(join(dataDir, 'brain')));
+    agy.forgetSession(id);
+    assert.equal(existsSync(join(dataDir, 'conversations', `${id}.db`)), false);
+    assert.equal(existsSync(join(dataDir, 'conversations', `${id}.db-wal`)), false);
+    assert.equal(existsSync(join(dataDir, 'brain', id)), false);
+    assert.ok(existsSync(join(dataDir, 'conversations', `${keep}.db`)));
+    assert.ok(existsSync(join(dataDir, 'brain', keep)));
+  } finally {
+    f.cleanup();
+  }
+});

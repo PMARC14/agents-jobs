@@ -196,7 +196,7 @@ export class JobManager {
             await this.recoverOrphan(job, Date.now());
           }
         }
-        this.store.prune(Date.now(), this.config.retentionDays);
+        this.forgetSessions(this.store.prune(Date.now(), this.config.retentionDays));
       });
       this.timer = setInterval(
         () => void this.pump().catch(error => this.logger.warn('Job queue error', error)),
@@ -761,11 +761,26 @@ export class JobManager {
     }));
   }
 
+  /** Runs under the shared lock: a session is forgotten only when no remaining record names it. */
+  private forgetSessions(pruned: JobMeta[]): void {
+    if (!pruned.length) return;
+    const kept = new Set<string>();
+    for (const job of this.store.list()) for (const id of [job.sessionId, job.resumeSession]) if (id) kept.add(`${job.connector}:${id}`);
+    const forgotten = new Set<string>();
+    for (const job of pruned) {
+      const key = `${job.connector}:${job.sessionId}`;
+      if (!job.sessionId || kept.has(key) || forgotten.has(key)) continue;
+      forgotten.add(key);
+      try { this.connectorFor(job.connector)?.forgetSession?.(job.sessionId); }
+      catch (error) { this.logger.warn(`Forgetting session ${job.sessionId} failed`, error); }
+    }
+  }
+
   private async pruneDue(): Promise<void> {
     if (Date.now() - this.lastPrune < PRUNE_INTERVAL_MS) return;
     this.lastPrune = Date.now();
     try {
-      await withLock(this.config.home, () => this.store.prune(Date.now(), this.config.retentionDays));
+      await withLock(this.config.home, () => this.forgetSessions(this.store.prune(Date.now(), this.config.retentionDays)));
     } catch (error) { this.logger.warn('Job retention sweep failed', error); }
   }
 

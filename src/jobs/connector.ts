@@ -165,6 +165,11 @@ export interface Connector {
   sandboxDirs(job: JobSpec): string[];
   /** Interactive CLI command that continues a native session; run it in the job's cwd. */
   resumeCommand?(sessionId: string): string;
+  /**
+   * Delete the CLI's stored conversation for a session that no job record references any more
+   * (retention just removed the last one). Best effort; must never throw.
+   */
+  forgetSession?(sessionId: string): void;
   /** Future connectors may return temporary project config files for their bridge. */
   bridgeConfig?(job: JobSpec): { args?: string[]; files?: { path: string; content: string; cleanup: boolean }[] };
 

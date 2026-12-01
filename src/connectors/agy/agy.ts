@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'path';
 import type { Connector, JobEvent, JobSpec, UsagePoolSource } from '../../jobs/connector.js';
@@ -51,6 +51,8 @@ export interface AgyConnectorOptions {
   /** Global config override for isolated tests; agy itself always reads the global path. */
   mcpConfigPath?: string;
   hooksConfigPath?: string;
+  /** agy's data folder (`~/.gemini/antigravity-cli`); tests isolate it. */
+  dataDir?: string;
   defaultModel?: string;
 }
 
@@ -72,6 +74,7 @@ export class AgyConnector implements Connector {
   readonly reviewModel = REVIEW_MODEL;
   private readonly mcpConfigPath: string;
   private readonly hooksConfigPath?: string;
+  private readonly dataDir: string;
   private cachedVersion?: string;
   private versionTimestamp = 0;
   bridgeInstalled(): boolean {
@@ -99,6 +102,18 @@ export class AgyConnector implements Connector {
     this.mcpConfigPath =
       options.mcpConfigPath ?? join(homedir(), '.gemini', 'config', 'mcp_config.json');
     this.hooksConfigPath = options.hooksConfigPath;
+    this.dataDir = options.dataDir ?? join(homedir(), '.gemini', 'antigravity-cli');
+  }
+
+  /** agy 1.5.15+ keeps every conversation, so a pruned job's conversation and brain go with it. */
+  forgetSession(sessionId: string): void {
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return;
+    for (const path of [
+      ...['', '-wal', '-shm', '-journal'].map(suffix => join(this.dataDir, 'conversations', `${sessionId}.db${suffix}`)),
+      join(this.dataDir, 'brain', sessionId),
+    ]) {
+      try { rmSync(path, { recursive: true, force: true }); } catch { /* In use or gone: best effort. */ }
+    }
   }
 
   normalizeOptions({ model = this.defaultModel, effort }: Pick<JobSpec, 'model' | 'effort'>) {
