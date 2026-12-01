@@ -211,7 +211,13 @@ test('peek shares one idle scan per home and in-process writes clear it', () => 
   mkdirSync(a.dir('foreign'), { recursive: true });
   writeFileSync(join(a.dir('foreign'), 'meta.json'), JSON.stringify(foreign));
   assert.deepEqual(b.peek(), [], 'shared with the other store on this home');
-  assert.equal(b.peek(Date.now() + PEEK_TTL_MS).length, 1, 'refreshed after the TTL');
+  const later = Date.now() + PEEK_TTL_MS;
+  assert.equal(b.peek(later).length, 1, 'refreshed after the TTL');
   b.create(meta(f.home, { id: 'own', state: 'queued' }), 'prompt');
-  assert.equal(a.peek().length, 2, 'create clears the shared scan');
+  assert.equal(a.peek(later + 1).length, 2, 'create clears the shared scan');
+  const seen: string[] = [];
+  const stop = a.onWrite(job => seen.push(job.id));
+  b.write({ ...b.get('own'), state: 'running' });
+  stop();
+  assert.deepEqual(seen, ['own'], 'a write through one store reaches listeners on another');
 });

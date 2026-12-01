@@ -111,12 +111,17 @@ function startsEvent(job: JobMeta, previous?: JobMeta): boolean {
 /** How long the idle scan (`JobStore.peek`) is shared. Writes in this process clear it at once. */
 export const PEEK_TTL_MS = 2000;
 const peekCache = new Map<string, { at: number; jobs: JobMeta[] }>();
+/** Write listeners are per home, so a write through any connector's store reaches every watcher. */
+const listenersByHome = new Map<string, Set<TransitionListener>>();
 
 export class JobStore {
-  private readonly listeners = new Set<TransitionListener>();
+  private readonly listeners: Set<TransitionListener>;
 
   constructor(readonly home: string) {
     mkdirSync(join(home, 'jobs'), { recursive: true });
+    let listeners = listenersByHome.get(home);
+    if (!listeners) listenersByHome.set(home, listeners = new Set());
+    this.listeners = listeners;
   }
 
   dir(id: string): string {
