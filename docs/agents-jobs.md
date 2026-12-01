@@ -135,7 +135,7 @@ Launch, status and result report the job's `capabilities`. `health` reports each
 | agy / exec | `next-turn` | `experimental` | `true` |
 | Claude / exec | `next-turn` | `none` | `true` |
 
-Set `approvals` to select the job's policy within the transport's capabilities. Codex `exec` preserves headless permissions and native resume without interactive approvals. `agent_message` rejects steering on `none` jobs and acknowledges `next-turn` messages as queued for the next turn (agy read jobs keep input open through the recovery turn). If a running job's input has already closed, the message waits for the stop and resumes the session, returning `delivered: "resume-after-stop"` and `resumedJobId`. A cross-connector `agent_retry` checks that the target connector is enabled and available before superseding the source job.
+Set `approvals` to select the job's policy within the transport's capabilities. Codex `exec` preserves headless permissions and native resume without interactive approvals. `agent_message` rejects steering on `none` jobs and acknowledges `next-turn` messages as queued for the next turn (agy read jobs keep input open through the recovery turn). If a running job's input has already closed, the message waits for the stop and resumes the session, returning `delivered: "resume-after-stop"` and `resumedJobId`. A cross-connector `agent_retry` checks that the target connector is enabled and available before superseding the source job. The server that runs the retry owns the new job, so its wakes reach the calling client.
 
 ## Messages and input
 
@@ -191,7 +191,7 @@ Polling pattern: launch with `wait: false`, keep the `jobId`, then call `agent_f
 
 ## Store and configuration
 
-`config.json`, `jobs/`, `tasks/`, cached quota and machine locks share the default home at `~/.agents-jobs`. Set `AGENTS_JOBS_HOME` to change it or `AGENTS_JOBS_MAX` to override the default eight slots. The server recovers stale locks and dead owners at startup. Lost jobs retain partial output.
+`config.json`, `jobs/`, `tasks/`, cached quota and machine locks share the default home at `~/.agents-jobs`. Set `AGENTS_JOBS_HOME` to change it or `AGENTS_JOBS_MAX` to override the default eight slots. The server recovers stale locks and dead owners at startup. Lost jobs retain partial output. The queue checks every 500 ms; while every job is finished, a server's connectors share one metadata scan, refreshed every 2 seconds or at once after this server writes a job.
 
 A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `state`, `reason`, and when set `verify`, `error` and `worktreeEscape`) atomically after its final text and before its record update. The sentinel is immutable. Retries and resumes create new jobs. A dead owner with a sentinel settles from it instead of becoming `lost`, restoring those fields and setting `finishedAt` from it (R9). Paused jobs write no sentinel. Terminal jobs older than `retention.terminalDays` (7 by default, overridden by `AGENTS_JOBS_RETENTION_DAYS`) and their task records expire at startup and hourly while running. The server keeps reserved jobs. Every termination path closes log descriptors, disposes input handlers and stops snapshot timers within the cleanup budget. Unconfirmed tree termination retains its reservation. Late process closure triggers another liveness check.
 

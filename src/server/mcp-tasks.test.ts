@@ -996,6 +996,9 @@ for (const prefix of ['codex', 'agy']) {
         await first.call(`agent_retry`, { jobId: 'handoff-source', connector: otherPrefix })
       );
       assert.equal(first.store.get(replacementId).connector, otherPrefix);
+      // The retrying server owns the replacement at once; no other server's pump can claim it.
+      const claimed = first.store.get(replacementId);
+      assert.ok(claimed.owner && claimed.managerId, 'replacement is owned by the retrying server');
       assert.equal((await first.rpc('tasks/get', { taskId: replacementId })).status, 'working');
       await first.disconnect();
     } finally {

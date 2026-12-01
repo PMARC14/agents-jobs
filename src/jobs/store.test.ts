@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { fixture, meta } from './test-helpers.js';
-import { JobStore, atomicWrite } from './store.js';
+import { JobStore, PEEK_TTL_MS, atomicWrite } from './store.js';
 import { currentOwner, isAlive } from './proc.js';
 import { withLock } from './lock.js';
 import { readConfig } from './config.js';
@@ -199,4 +199,19 @@ test('list survives a job that disappears, is briefly locked, or is corrupt mid-
   } finally {
     f.cleanup();
   }
+});
+
+test('peek shares one idle scan per home and in-process writes clear it', () => {
+  const f = fixture();
+  const a = new JobStore(f.home);
+  const b = new JobStore(f.home);
+  assert.deepEqual(a.peek(), []);
+  // A foreign write (raw file, as another server's) waits for the TTL; this process's writes do not.
+  const foreign = meta(f.home, { id: 'foreign', state: 'queued' });
+  mkdirSync(a.dir('foreign'), { recursive: true });
+  writeFileSync(join(a.dir('foreign'), 'meta.json'), JSON.stringify(foreign));
+  assert.deepEqual(b.peek(), [], 'shared with the other store on this home');
+  assert.equal(b.peek(Date.now() + PEEK_TTL_MS).length, 1, 'refreshed after the TTL');
+  b.create(meta(f.home, { id: 'own', state: 'queued' }), 'prompt');
+  assert.equal(a.peek().length, 2, 'create clears the shared scan');
 });

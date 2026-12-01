@@ -30,13 +30,12 @@
 3. Set Codex workers' MCP override `mcp_servers.agents.enabled=false` as a second guard, if Codex supports that key.
 4. Add a read-only patch viewer, role presets and a PR feedback loop.
 5. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
-6. `mcp-tasks.test.ts` "agy: sibling retry and resume tasks preserve their job mapping" calls the codex connector and fails on machines without Codex. Make it independent of an installed Codex.
 
 ## Design pass (Neon, 2026-11-27): ranked follow-ups
 
 Missing numbers shipped in #25–#32. Spot-checked items are marked ✓.
 
-3. **One `JobManager` (L):** today there is one manager per connector over one store, with N pump loops and N wake holds. Cross-connector retry leaves the new job unowned until another pump claims it.
+3. **One `JobManager` (L): not worth it.** Its concrete costs had small fixes (#34): a handoff retry runs on the target connector's manager, so the calling server owns the new job, and a server's connectors share one idle scan (about 54 ms of CPU per second per server, now about 5). Revisit only if per-connector state causes another bug.
 4. **Non-blocking default (M):** for clients without Tasks, default to `wait: false` and keep `agent_follow` as the only blocking wait. 2025-11-25 `task: {}` calls bypass `wait`.
 5. **Mode contract (M):** Claude `write` has no shell and no OS sandbox. Claude `read` still allows Agent, WebFetch and WebSearch, and user allow rules merge in. Codex workers keep the user's other MCP servers. Document per-connector mode capabilities, or align them.
 6. **Quota sources (M):**

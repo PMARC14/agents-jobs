@@ -108,6 +108,10 @@ function startsEvent(job: JobMeta, previous?: JobMeta): boolean {
   );
 }
 
+/** How long the idle scan (`JobStore.peek`) is shared. Writes in this process clear it at once. */
+export const PEEK_TTL_MS = 2000;
+const peekCache = new Map<string, { at: number; jobs: JobMeta[] }>();
+
 export class JobStore {
   private readonly listeners = new Set<TransitionListener>();
 
@@ -138,7 +142,21 @@ export class JobStore {
     } catch { return undefined; }
   }
 
+  /**
+   * `list()` for the queue's idle check, shared by every store on this home in this process.
+   * Another server's writes show up within PEEK_TTL_MS; it pumps its own jobs, so that only delays
+   * the rare claim of an unowned queued job.
+   */
+  peek(now = Date.now()): JobMeta[] {
+    const hit = peekCache.get(this.home);
+    if (hit && now - hit.at >= 0 && now - hit.at < PEEK_TTL_MS) return hit.jobs;
+    const jobs = this.list();
+    peekCache.set(this.home, { at: now, jobs });
+    return jobs;
+  }
+
   create(meta: JobMeta, prompt: string): void {
+    peekCache.delete(this.home);
     meta.seq = startsEvent(meta) ? 1 : 0;
     mkdirSync(this.dir(meta.id));
     try {
@@ -223,6 +241,7 @@ export class JobStore {
       meta.partial = ((!final && output) || meta.reason === 'timeout' || (meta.state === 'killed' && !!meta.startedAt && meta.reason !== 'superseded')) ? true : undefined;
     }
     meta.updatedAt = Date.now();
+    peekCache.delete(this.home);
     atomicWrite(join(this.dir(meta.id), 'meta.json'), JSON.stringify(meta));
     for (const listener of [...this.listeners]) {
       try {
@@ -295,6 +314,7 @@ export class JobStore {
   }
 
   prune(now = Date.now(), retentionDays = 7): void {
+    peekCache.delete(this.home);
     const pruned = new Set<string>();
     for (const job of this.list()) {
       if (
