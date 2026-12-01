@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { codexBridge } from './codexBridge.js';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
 import { describeUnresolvedBinary, CODEX_PATH_ENV, type BinaryResolution } from './binaryResolver.js';
@@ -18,6 +18,48 @@ import { usageLimit } from '../../jobs/usage-reset.js';
 import { buildAppServer, parseAppServer } from './codexAppServer.js';
 import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { workerEnv } from '../../jobs/worker-env.js';
+import { runCommandSync } from '../../jobs/proc.js';
+
+type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => string | undefined;
+const runMcpList: McpListRunner = (exe, cwd, env) => {
+  // Only the Codex CLI itself: on Windows any other file (a test's fake worker script) would open
+  // in its associated app.
+  if (!/^codex(\.exe|\.cmd)?$/i.test(basename(exe))) return undefined;
+  return runCommandSync(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000 });
+};
+
+/**
+ * Enabled MCP servers Codex would load for this job that run the `agents` server: named `agents`,
+ * or a stdio command or argument naming `agents-jobs`. Codex starts MCP servers without the
+ * worker's environment, so `AGENT_JOB_ID` cannot make them the stub; workers disable them instead.
+ * Codex itself lists them (`codex mcp list --json`, user and project config): an override for an
+ * undefined server stops Codex from starting. Any failure lists nothing.
+ */
+export function orchestratorServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, run: McpListRunner = runMcpList): string[] {
+  try {
+    const servers = JSON.parse(run(exe, cwd, env) ?? '[]');
+    if (!Array.isArray(servers)) return [];
+    return servers
+      .filter(server => server && typeof server.name === 'string' && server.enabled !== false && server.name !== 'agent_bridge')
+      .filter(server => server.name === 'agents' || (server.transport?.type === 'stdio' &&
+        /agents-jobs/i.test([server.transport.command, ...(Array.isArray(server.transport.args) ? server.transport.args : [])].join(' '))))
+      .map(server => server.name as string);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * `-c` overrides that disable the named Codex MCP servers. Codex splits `-c` keys on every dot and
+ * keeps quotes as part of the name, so names go in raw and a dotted name cannot be disabled: the
+ * job fails rather than run unguarded.
+ */
+export function disableServerArgs(names: string[]): string[] {
+  const dotted = names.find(name => name.includes('.'));
+  if (dotted)
+    throw new Error(`Codex MCP server "${dotted}" runs the agents server, and Codex cannot disable a server whose name contains a dot for one job. Rename it in your Codex config.`);
+  return names.flatMap(name => ['-c', `mcp_servers.${name}.enabled=false`]);
+}
 
 export { usageReset } from '../../jobs/usage-reset.js';
 
@@ -226,6 +268,11 @@ export class CodexConnector implements Connector {
     return job.worktree ? [job.worktree.gitDir] : [];
   }
 
+  /** Overridable in tests; production asks the Codex CLI. */
+  listServers(exe: string, cwd: string, env: NodeJS.ProcessEnv): string[] {
+    return orchestratorServers(exe, cwd, env);
+  }
+
   bridgeConfig(job: JobSpec) {
     return codexBridge(job);
   }
@@ -243,10 +290,14 @@ export class CodexConnector implements Connector {
       undefined,
       CODEX_ENV_PASSTHROUGH
     );
-    if (job.transport === 'app-server')
-      return { ...buildAppServer(job, this.resolve().command, this.bridgeConfig(job)), env };
+    const exe = this.resolve().command;
+    const guard = disableServerArgs(this.listServers(exe, job.cwd, env));
+    if (job.transport === 'app-server') {
+      const app = buildAppServer(job, exe, this.bridgeConfig(job));
+      return { ...app, args: [...guard, ...app.args], env };
+    }
     const bridge = this.bridgeConfig(job);
-    const args: string[] = [...bridge.args];
+    const args: string[] = [...guard, ...bridge.args];
     // Sandbox flags are global; exec resume accepts only a subset of exec flags.
     if (job.mode === 'full') args.push('--dangerously-bypass-approvals-and-sandbox');
     else
@@ -261,7 +312,7 @@ export class CodexConnector implements Connector {
     if (job.resumeSession) args.push('resume', job.resumeSession);
     // Advice and debate jobs run outside any repo; Codex refuses those without this.
     args.push('--skip-git-repo-check', '--json', '-o', job.finalPath, '-');
-    return { exe: this.resolve().command, args, stdin: bridge.prompt, env };
+    return { exe, args, stdin: bridge.prompt, env };
   }
 
   activity(event: unknown): string | undefined {

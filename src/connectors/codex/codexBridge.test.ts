@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { fixture, meta } from '../../jobs/test-helpers.js';
-import { codexBridge, BRIDGE_PREAMBLE, orchestratorServers } from './codexBridge.js';
+import { codexBridge, BRIDGE_PREAMBLE } from './codexBridge.js';
 import { CodexConnector } from './codex.js';
 import { buildAppServer } from './codexAppServer.js';
 
@@ -63,51 +62,6 @@ test('bridge overrides are shell-free TOML argv for exec and nested per-thread s
     const inactive = codexBridge(job, join(f.home, 'missing-bridge.js'));
     assert.deepEqual(inactive.args, []);
     assert.equal(inactive.prompt, 'worker prompt');
-  } finally {
-    f.cleanup();
-  }
-});
-
-test('workers disable Codex MCP servers that run the agents server, and only servers that exist', () => {
-  const f = fixture();
-  try {
-    const home = join(f.home, 'codex-home');
-    mkdirSync(home, { recursive: true });
-    const env = { CODEX_HOME: home };
-    assert.deepEqual(orchestratorServers(env), [], 'no config, no overrides');
-    writeFileSync(join(home, 'config.toml'), [
-      'model = "gpt-6.2-sol"',
-      'mcp_servers.rooted.command = "node"',
-      'mcp_servers.rooted.args = ["C:/Users/x/Git/agents-jobs/dist/index.js"]',
-      '[mcp_servers.agents]',
-      'command = "node"',
-      '[mcp_servers.agents.env]',
-      'X = "1"',
-      '[mcp_servers."orchestrator jobs"]',
-      'command = "node"',
-      'args = ["/opt/agents-jobs/dist/index.js"]',
-      '[mcp_servers.docs]',
-      'command = "docs-server"',
-      '[mcp_servers]',
-      'inline = { command = "node", args = ["/home/u/agents-jobs/dist/index.js"] }',
-      'other = { command = "other" }',
-      '[profiles.fast]',
-      'args = ["agents-jobs"]',
-    ].join('\r\n'));
-    assert.deepEqual(orchestratorServers(env).sort(), ['agents', 'inline', 'orchestrator jobs', 'rooted']);
-    const previous = process.env.CODEX_HOME;
-    process.env.CODEX_HOME = home;
-    try {
-      const bridge = codexBridge({ ...meta(f.home), prompt: 'p' });
-      assert.ok(bridge.args.includes('mcp_servers.agents.enabled=false'));
-      assert.ok(bridge.args.includes('mcp_servers."orchestrator jobs".enabled=false'));
-      assert.ok(!bridge.args.some(arg => arg.startsWith('mcp_servers.docs')));
-      assert.equal((bridge.config as Record<string, unknown>)['mcp_servers.inline.enabled'], false);
-      const inactive = codexBridge({ ...meta(f.home), prompt: 'p' }, join(f.home, 'missing-bridge.js'));
-      assert.ok(inactive.args.includes('mcp_servers.rooted.enabled=false'), 'guard holds without the bridge');
-    } finally {
-      if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous;
-    }
   } finally {
     f.cleanup();
   }

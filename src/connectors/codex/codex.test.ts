@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CodexConnector as RealCodexConnector, usageReset } from './codex.js';
+import { CodexConnector as RealCodexConnector, disableServerArgs, orchestratorServers, usageReset } from './codex.js';
 import type { JobSpec } from '../../jobs/connector.js';
 import { fixture } from '../../jobs/test-helpers.js';
 import { createUsageTool } from '../../server/usage.js';
@@ -349,4 +349,32 @@ test('parses completed reasoning items', () => {
     ),
     { reasoning: 'Inspecting the files.' }
   );
+});
+
+test('Codex workers disable listed MCP servers that run the agents server, before exec and app-server', () => {
+  const listed = JSON.stringify([
+    { name: 'agents', enabled: true, transport: { type: 'stdio', command: 'node', args: ['x.js'] } },
+    { name: 'my.jobs', enabled: true, transport: { type: 'stdio', command: 'node', args: ['C:/u/Git/agents-jobs/dist/index.js'] } },
+    { name: 'off', enabled: false, transport: { type: 'stdio', command: 'node', args: ['/agents-jobs/dist/index.js'] } },
+    { name: 'docs', enabled: true, transport: { type: 'stdio', command: 'docs', args: [], cwd: '/agents-jobs' } },
+    { name: 'web', enabled: true, transport: { type: 'streamable_http', url: 'https://agents-jobs.example' } },
+    { name: 'agent_bridge', enabled: true, transport: { type: 'stdio', command: 'node', args: ['/agents-jobs/dist/bridge/agent-bridge.js'] } },
+  ]);
+  const seen: string[] = [];
+  assert.deepEqual(orchestratorServers('codex', '/repo', {}, (_exe, cwd) => { seen.push(cwd); return listed; }), ['agents', 'my.jobs']);
+  assert.deepEqual(seen, ['/repo'], 'listed from the job directory, so project config counts');
+  for (const output of [undefined, 'not json', '{}'])
+    assert.deepEqual(orchestratorServers('codex', '/repo', {}, () => output), [], 'failures list nothing');
+  assert.deepEqual(disableServerArgs(['agents', 'my jobs']), ['-c', 'mcp_servers.agents.enabled=false', '-c', 'mcp_servers.my jobs.enabled=false']);
+  assert.throws(() => disableServerArgs(['my.jobs']), /contains a dot/);
+  class Guarded extends CodexConnector {
+    listServers() { return ['agents']; }
+  }
+  const guarded = new Guarded(undefined, binary);
+  const exec = guarded.build(spec);
+  assert.deepEqual(exec.args.slice(0, 2), ['-c', 'mcp_servers.agents.enabled=false']);
+  assert.ok(exec.args.indexOf('exec') > 1);
+  const app = guarded.build({ ...spec, transport: 'app-server' });
+  assert.deepEqual(app.args, ['-c', 'mcp_servers.agents.enabled=false', 'app-server']);
+  assert.ok(!connector.build(spec).args.some(arg => String(arg).includes('enabled=false')), 'nothing listed, no overrides');
 });
