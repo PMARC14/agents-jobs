@@ -279,7 +279,7 @@ Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final che
 
 ## Claude connector
 
-`claude_agent` spawns `claude -p` with `--input-format stream-json --output-format stream-json --verbose`. The server writes user lines to stdin, parses `system/init`, `assistant`, `rate_limit_event` and `result` events, and resumes with `--resume <session_id>`. Run `claude_usage` or `health` to check readiness.
+`claude_agent` spawns `claude -p` with `--input-format stream-json --output-format stream-json --verbose`. The server writes user lines to stdin, parses `system/init`, `assistant`, `rate_limit_event` and `result` events, and resumes with `--resume <session_id>` (R11). Run `claude_usage` or `health` to check readiness.
 
 Claude activity shows assistant text, `tool: <name>`, `thinking` or the result text. Init and rate-limit events retain the previous activity when it is in the recent stdout tail.
 
