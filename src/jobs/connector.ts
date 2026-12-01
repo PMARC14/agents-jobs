@@ -69,6 +69,8 @@ export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   state: JobState;
   stalled?: boolean;
   stalledSince?: number;
+  /** The native session started in a job (not a user's own session); only these are deleted with their records. */
+  ownSession?: boolean;
   owner?: Owner;
   managerId?: string;
   reserved?: boolean;

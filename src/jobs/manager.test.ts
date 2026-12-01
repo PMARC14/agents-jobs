@@ -627,10 +627,12 @@ test('retention forgets a pruned session only when no remaining record names it'
   store.create(meta(f.home, { id: 'shared', state: 'completed', sessionId: 's-shared', finishedAt: old }), 'p');
   store.create(meta(f.home, { id: 'follow-up', state: 'completed', sessionId: 's-shared', resumeSession: 's-shared' }), 'p');
   store.create(meta(f.home, { id: 'other-cli', state: 'completed', connector: 'agy', sessionId: 's-agy', finishedAt: old }), 'p');
+  store.create(meta(f.home, { id: 'user-session', state: 'completed', sessionId: 's-user', resumeSession: 's-user', finishedAt: old }), 'p');
+  store.create(meta(f.home, { id: 'job-chain', state: 'completed', sessionId: 's-chain', resumeSession: 's-chain', ownSession: true, finishedAt: old }), 'p');
   const manager = new JobManager(connector, f.config);
   try {
     await manager.initialize();
-    assert.deepEqual(forgotten, ['s-gone'], 'once per session, never one a kept job resumes; agy has no forgetSession here');
+    assert.deepEqual(forgotten.sort(), ['s-chain', 's-gone'], 'once per job-started session; never a resumed user session or one a kept job resumes');
     assert.ok(existsSync(manager.store.dir('follow-up')));
   } finally {
     await manager.dispose();
@@ -661,6 +663,24 @@ test('agy forgets only its own conversation and brain files for a valid session 
     assert.ok(existsSync(join(dataDir, 'conversations', `${keep}.db`)));
     assert.ok(existsSync(join(dataDir, 'brain', keep)));
   } finally {
+    f.cleanup();
+  }
+});
+
+test('a job that resumes a session no job started does not own it', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    manager.store.create(meta(f.home, { id: 'started', state: 'completed', sessionId: 'job-made', ownSession: true }), 'p');
+    const mine = await manager.start({ prompt: 'p', cwd: f.home, resumeSession: 'job-made' });
+    const user = await manager.start({ prompt: 'p', cwd: f.home, resumeSession: 'users-own' });
+    const fresh = await manager.start({ prompt: 'p', cwd: f.home });
+    assert.equal(manager.store.get(mine.jobId).ownSession, true);
+    assert.equal(manager.store.get(user.jobId).ownSession, false);
+    assert.equal(manager.store.get(fresh.jobId).ownSession, true);
+  } finally {
+    await manager.dispose();
     f.cleanup();
   }
 });
