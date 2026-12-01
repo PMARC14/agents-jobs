@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CodexConnector as RealCodexConnector, disableServerArgs, orchestratorServers, usageReset } from './codex.js';
+import { CodexConnector as RealCodexConnector, MCP_LIST_TTL_MS, clearMcpListCache, disableServerArgs, orchestratorServers, usageReset } from './codex.js';
 import type { JobSpec } from '../../jobs/connector.js';
 import { fixture } from '../../jobs/test-helpers.js';
 import { createUsageTool } from '../../server/usage.js';
@@ -361,10 +361,18 @@ test('Codex workers disable listed MCP servers that run the agents server, befor
     { name: 'agent_bridge', enabled: true, transport: { type: 'stdio', command: 'node', args: ['/agents-jobs/dist/bridge/agent-bridge.js'] } },
   ]);
   const seen: string[] = [];
-  assert.deepEqual(orchestratorServers('codex', '/repo', {}, (_exe, cwd) => { seen.push(cwd); return listed; }), ['agents', 'my.jobs']);
+  clearMcpListCache();
+  const list = (_exe: string, cwd: string) => { seen.push(cwd); return listed; };
+  assert.deepEqual(orchestratorServers('codex', '/repo', {}, list, 1000), ['agents', 'my.jobs']);
   assert.deepEqual(seen, ['/repo'], 'listed from the job directory, so project config counts');
+  orchestratorServers('codex', '/repo', {}, list, 2000);
+  assert.equal(seen.length, 1, 'reused within the TTL');
+  orchestratorServers('codex', '/repo', {}, list, 1000 + MCP_LIST_TTL_MS);
+  assert.equal(seen.length, 2, 'listed again after the TTL');
   for (const output of [undefined, 'not json', '{}'])
-    assert.deepEqual(orchestratorServers('codex', '/repo', {}, () => output), [], 'failures list nothing');
+    assert.throws(() => orchestratorServers('codex', `/fail-${output}`, {}, () => output), /Could not list Codex MCP servers/, 'failures fail closed');
+  assert.deepEqual(orchestratorServers('codex', '/fake', {}, () => null), [], 'not the Codex CLI: nothing to list');
+  clearMcpListCache();
   assert.deepEqual(disableServerArgs(['agents', 'my jobs']), ['-c', 'mcp_servers.agents.enabled=false', '-c', 'mcp_servers.my jobs.enabled=false']);
   assert.throws(() => disableServerArgs(['my.jobs']), /contains a dot/);
   class Guarded extends CodexConnector {

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { codexBridge } from './codexBridge.js';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
 import { describeUnresolvedBinary, CODEX_PATH_ENV, type BinaryResolution } from './binaryResolver.js';
@@ -20,33 +20,46 @@ import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { workerEnv } from '../../jobs/worker-env.js';
 import { runCommandSync } from '../../jobs/proc.js';
 
-type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => string | undefined;
+/** stdout of `codex mcp list --json`; null when the program is not the Codex CLI; undefined on failure. */
+type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => string | null | undefined;
 const runMcpList: McpListRunner = (exe, cwd, env) => {
   // Only the Codex CLI itself: on Windows any other file (a test's fake worker script) would open
   // in its associated app.
-  if (!/^codex(\.exe|\.cmd)?$/i.test(basename(exe))) return undefined;
+  if (!/^codex(\.exe|\.cmd)?$/i.test(basename(exe))) return null;
+  // A missing binary cannot run a worker either; the launch reports that error itself.
+  if (isAbsolute(exe) && !existsSync(exe)) return null;
   return runCommandSync(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000 });
 };
+/** build() is synchronous on the server's thread, so a listing is reused for a few minutes. */
+export const MCP_LIST_TTL_MS = 5 * 60_000;
+const listed = new Map<string, { at: number; names: string[] }>();
+export const clearMcpListCache = () => listed.clear();
 
 /**
  * Enabled MCP servers Codex would load for this job that run the `agents` server: named `agents`,
  * or a stdio command or argument naming `agents-jobs`. Codex starts MCP servers without the
  * worker's environment, so `AGENT_JOB_ID` cannot make them the stub; workers disable them instead.
  * Codex itself lists them (`codex mcp list --json`, user and project config): an override for an
- * undefined server stops Codex from starting. Any failure lists nothing.
+ * undefined server stops Codex from starting. A failed listing throws, so the job fails
+ * (`spawn_error`) instead of running unguarded.
  */
-export function orchestratorServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, run: McpListRunner = runMcpList): string[] {
-  try {
-    const servers = JSON.parse(run(exe, cwd, env) ?? '[]');
-    if (!Array.isArray(servers)) return [];
-    return servers
-      .filter(server => server && typeof server.name === 'string' && server.enabled !== false && server.name !== 'agent_bridge')
-      .filter(server => server.name === 'agents' || (server.transport?.type === 'stdio' &&
-        /agents-jobs/i.test([server.transport.command, ...(Array.isArray(server.transport.args) ? server.transport.args : [])].join(' '))))
-      .map(server => server.name as string);
-  } catch {
-    return [];
-  }
+export function orchestratorServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, run: McpListRunner = runMcpList, now = Date.now()): string[] {
+  const key = [exe, cwd, env.CODEX_HOME ?? ''].join('\u0000');
+  const hit = listed.get(key);
+  if (hit && now - hit.at >= 0 && now - hit.at < MCP_LIST_TTL_MS) return hit.names;
+  const output = run(exe, cwd, env);
+  if (output === null) return [];
+  let servers: unknown;
+  try { servers = JSON.parse(output ?? ''); } catch { servers = undefined; }
+  if (!Array.isArray(servers))
+    throw new Error('Could not list Codex MCP servers (`codex mcp list --json` failed); a Codex worker is not started without knowing which servers to disable');
+  const names = servers
+    .filter(server => server && typeof server.name === 'string' && server.enabled !== false && server.name !== 'agent_bridge')
+    .filter(server => server.name === 'agents' || (server.transport?.type === 'stdio' &&
+      /agents-jobs/i.test([server.transport.command, ...(Array.isArray(server.transport.args) ? server.transport.args : [])].join(' '))))
+    .map(server => server.name as string);
+  listed.set(key, { at: now, names });
+  return names;
 }
 
 /**
