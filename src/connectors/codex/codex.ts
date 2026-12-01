@@ -236,7 +236,7 @@ export class CodexConnector implements Connector {
 
   build(job: JobSpec) {
     // AGENTS_JOBS_HOME lets workerEnv read the configured extra names.
-    // AGENT_JOB_ID makes any `agents` server a worker starts come up as the zero-tool stub.
+    // AGENT_JOB_ID marks agy and Claude workers; Codex drops it for MCP servers (see orchestratorServers).
     const env = workerEnv(
       process.env,
       { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))), AGENT_JOB_ID: job.id },
