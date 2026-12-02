@@ -136,7 +136,10 @@ export function compactDiagnostics(stderr: string, stdout: string): string {
 }
 
 /** A request to the server that owns a running job (`control.json` in the job folder). */
-type ControlRequest = { kind: 'stop'; requestedAt: number } | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision };
+type ControlRequest = { kind: 'stop'; requestedAt: number } | { kind: 'approval'; requestedAt: number; approvalId: string | number; decision: ApprovalDecision };
+/** A request older than its caller's wait is void: the caller has already reported failure. */
+const CONTROL_STOP_WAIT_MS = KILL_TIMEOUT_MS + 5000;
+const CONTROL_APPROVAL_WAIT_MS = 15000;
 
 /** Records from before `ownSession` count as job-started when they resumed nothing. */
 const ownSession = (job: Pick<JobMeta, 'ownSession' | 'resumeSession'>) => job.ownSession ?? !job.resumeSession;
@@ -748,9 +751,11 @@ export class JobManager {
       // A native approval needs the worker's process: the owning server applies it.
       if (job.state !== 'running' || !job.pendingApproval) throw new Error('No pending approval for this running job');
       const approvalId = job.pendingApproval.id;
-      atomicWrite(this.controlPath(jobId), JSON.stringify({ kind: 'approval', approvalId, decision } satisfies ControlRequest));
-      if (!(await this.awaitForeign(jobId, current => current.pendingApproval?.id !== approvalId, 15000)))
+      atomicWrite(this.controlPath(jobId), JSON.stringify({ kind: 'approval', requestedAt: Date.now(), approvalId, decision } satisfies ControlRequest));
+      if (!(await this.awaitForeign(jobId, current => current.pendingApproval?.id !== approvalId, CONTROL_APPROVAL_WAIT_MS))) {
+        try { unlinkSync(this.controlPath(jobId)); } catch { /* The owner consumed it. */ }
         throw new Error('The owning server did not apply the decision in time; check agent_status');
+      }
       return { responded: true };
     }
     if (job.state !== 'running' || !job.pendingApproval || !active?.process.respond || active.cancelled)
@@ -761,23 +766,31 @@ export class JobManager {
 
   // Must run under the shared lock after the replacement exists. Quota pauses are independent.
   private controlPath(jobId: string): string { return join(this.store.dir(jobId), 'control.json'); }
+  /** Requests being applied; the file stays until done, so a later tick must not apply it twice. */
+  private readonly controlling = new Set<string>();
 
   /**
    * Owner side of cross-server control: a server that does not own a running job writes one request
    * into `control.json`, and the owner applies it on its next tick.
    */
   private applyControl(jobId: string): void {
+    if (this.controlling.has(jobId)) return;
     let request: ControlRequest;
-    try {
-      request = JSON.parse(readFileSync(this.controlPath(jobId), 'utf8'));
-      unlinkSync(this.controlPath(jobId));
-    } catch { return; } // None, or half-written: the next tick reads it again.
-    const applied = request.kind === 'stop'
+    try { request = JSON.parse(readFileSync(this.controlPath(jobId), 'utf8')); }
+    catch { return; } // None, or half-written: the next tick reads it again.
+    const age = Date.now() - (Number.isFinite(request.requestedAt) ? request.requestedAt : 0);
+    const applied = request.kind === 'stop' && age < CONTROL_STOP_WAIT_MS
       ? this.cancel(jobId)
-      : request.kind === 'approval' && this.store.get(jobId).pendingApproval?.id === request.approvalId
+      : request.kind === 'approval' && age < CONTROL_APPROVAL_WAIT_MS && this.store.get(jobId).pendingApproval?.id === request.approvalId
         ? this.respond(jobId, request.decision)
         : Promise.resolve();
-    void applied.catch(error => this.logger.warn(`Job ${jobId} control request failed`, error));
+    this.controlling.add(jobId);
+    void applied
+      .catch(error => this.logger.warn(`Job ${jobId} control request failed`, error))
+      .finally(() => {
+        try { unlinkSync(this.controlPath(jobId)); } catch { /* Gone already. */ }
+        this.controlling.delete(jobId);
+      });
   }
 
   /** Waits (bounded) for a condition another server's action should bring about. */
@@ -1566,8 +1579,11 @@ export class JobManager {
       if (ended) return this.status(jobId);
       // Another live server runs it: ask that server to stop it and wait for the stop.
       atomicWrite(this.controlPath(jobId), JSON.stringify({ kind: 'stop', requestedAt: Date.now() } satisfies ControlRequest));
-      if (!(await this.awaitForeign(jobId, terminal, KILL_TIMEOUT_MS + 5000)))
+      if (!(await this.awaitForeign(jobId, terminal, CONTROL_STOP_WAIT_MS))) {
+        // Withdraw the request so a later tick (after a pause clears, say) cannot act on it.
+        try { unlinkSync(this.controlPath(jobId)); } catch { /* The owner consumed it. */ }
         throw new Error('The owning server did not stop this job in time; check agent_status');
+      }
       return this.status(jobId);
     }
     let active: { process: RunningProcess; finished: Promise<void>; cancelled: boolean } | undefined;

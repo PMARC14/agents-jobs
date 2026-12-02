@@ -733,3 +733,23 @@ test('another server delivers a mailbox approval decision to the worker', async 
     f.cleanup();
   }
 });
+
+test('the owner ignores and removes a stop request older than its caller would wait', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    const gate = join(f.home, 'gate');
+    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+    await until(() => owner.store.get(jobId).state === 'running');
+    const control = join(owner.store.dir(jobId), 'control.json');
+    writeFileSync(control, JSON.stringify({ kind: 'stop', requestedAt: Date.now() - 600_000 }));
+    await until(() => !existsSync(control));
+    assert.equal(owner.store.get(jobId).state, 'running', 'a void request does not stop the job');
+    writeFileSync(gate, '');
+    await until(() => owner.store.get(jobId).state === 'completed');
+  } finally {
+    await owner.dispose();
+    f.cleanup();
+  }
+});

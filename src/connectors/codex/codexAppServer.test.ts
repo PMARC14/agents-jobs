@@ -331,7 +331,7 @@ test('app-server cancel falls back after three seconds if interrupt is ignored',
   }
 });
 
-test('app-server rejects foreign control, blank messages and non-completion steer errors', async () => {
+test('app-server: a foreign server cannot steer; blank messages and non-completion steer errors are rejected', async () => {
   const f = setup();
   const foreign = new JobManager(f.manager.connector, f.config);
   try {
