@@ -94,13 +94,9 @@ export async function main(input?: string) {
       print({ decision: 'allow' });
       return;
     }
-    const { randomUUID } = await import('node:crypto');
-    const { atomicWrite } = await import('../jobs/store.js');
-    const { tryAcquireMutex } = await import('../jobs/lock.js');
-    const { readAnswerFile } = await import('../jobs/question-claim.js');
-    const { approvalAnswerPath } = await import('../jobs/approvals.js');
+    const { requestApproval } = await import('../jobs/approvals.js');
+    type ApprovalKind = import('../jobs/approvals.js').ApprovalKind;
     const timeoutMs = (job.approvalTimeoutMin ?? 30) * 60000;
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid approval timeout');
     // Cheap liveness check, at most every RUNNING_CHECK_MS; read errors count as still running.
     let lastCheck = Date.now();
     const stillRunning = () => {
@@ -112,63 +108,8 @@ export async function main(input?: string) {
         return true;
       }
     };
-    let deadline = Date.now() + timeoutMs; // bounds only the wait for the lock until it is held
-    const sleep = () =>
-      sleepMs(Math.min(100, Math.max(1, deadline - Date.now())));
-    let mutex;
-    while (!(mutex = await tryAcquireMutex(join(dir, 'approval.lock'), dir))) {
-      if (Date.now() >= deadline) {
-        print({ decision: 'deny', reason: 'Approval timed out waiting for another approval' });
-        return;
-      }
-      if (!stillRunning()) {
-        print({ decision: 'deny', reason: 'Job is no longer running' });
-        return;
-      }
-      await sleep();
-    }
-    try {
-      // The approval's own deadline starts once it holds the lock, not while it queued.
-      deadline = Date.now() + timeoutMs;
-      const approval = {
-        id: randomUUID(),
-        kind: call.kind,
-        summary: call.summary,
-        requestedAt: Date.now(),
-        timeoutMs: Math.max(1, deadline - Date.now()),
-      };
-      atomicWrite(join(dir, 'approval.json'), JSON.stringify(approval));
-      const answerPath = approvalAnswerPath(dir, approval.id);
-      const respond = (decision: string) => {
-        if (decision === 'accept' || decision === 'acceptForSession') print({ decision: 'allow' });
-        else print({ decision: 'deny', reason: `Orchestrator decision: ${decision}` });
-      };
-      while (true) {
-        const decision = readAnswerFile(answerPath);
-        if (decision !== undefined) {
-          respond(decision);
-          return;
-        }
-        if (!stillRunning()) {
-          print({ decision: 'deny', reason: 'Job is no longer running' });
-          return;
-        }
-        if (Date.now() >= deadline) {
-          // An answer accepted at the last moment still wins.
-          const last = readAnswerFile(answerPath);
-          if (last !== undefined) {
-            respond(last);
-            return;
-          }
-          atomicWrite(join(dir, 'approval.json'), JSON.stringify({ ...approval, timedOut: true }));
-          print({ decision: 'deny', reason: 'Approval timed out' });
-          return;
-        }
-        await sleep();
-      }
-    } finally {
-      await mutex.release();
-    }
+    const outcome = await requestApproval(dir, call as { kind: ApprovalKind; summary: string }, timeoutMs, stillRunning, sleepMs);
+    print(outcome.allow ? { decision: 'allow' } : { decision: 'deny', reason: outcome.reason });
   } catch (error) {
     if (owned) print({ decision: 'deny', reason: `agents-jobs hook: ${String(error)}` });
   }

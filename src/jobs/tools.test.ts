@@ -21,7 +21,8 @@ test('claude registers claude_agent and claude_usage with a capitalized title', 
     assert.ok(tools.every(tool => !tool.description.includes('codex_')));
     assert.equal(entry.prefix, 'claude');
     assert.equal(createUsageTool(entry).name, 'claude_usage');
-    assert.throws(() => validateOptions(entry, { approvals: 'on-request' }), /claude does not support approvals/);
+    validateOptions(entry, { approvals: 'on-request' });
+    assert.throws(() => validateOptions(entry, { transport: 'app-server' }), /claude does not support transport/);
     assert.throws(() => validateOptions(entry, { effort: 'ultra' }), /claude does not support effort/);
     assert.throws(() => validateOptions(entry, { transport: 'app-server' }), /claude does not support transport/);
   } finally {
@@ -132,14 +133,16 @@ test('each connector gets a launch schema without the options it does not suppor
     assert.match(agy.approvals.description, /experimental/);
     assert.deepEqual(claude.effort.enum, ['low', 'medium', 'high', 'xhigh', 'max']);
     assert.deepEqual(claude.transport.enum, ['exec']);
-    assert.deepEqual(claude.approvals.enum, ['never']);
-    assert.doesNotMatch(JSON.stringify(claude.approvals), /on-request|Codex|agy/);
+    assert.deepEqual(claude.approvals.enum, ['never', 'on-request']);
+    assert.match(claude.approvals.description, /Claude native approvals\./);
+    assert.doesNotMatch(JSON.stringify(claude.approvals), /app-server|Codex|agy/);
     assert.doesNotMatch(JSON.stringify(claude.transport), /app-server/);
     for (const prefix of ['codex', 'agy', 'claude']) assert.ok(props(prefix).wait, `${prefix} keeps wait`);
     // The schema is enforced, not only advertised.
     assert.throws(() => launch.agy.zodSchema.parse({ prompt: 'p', cwd: f.home, effort: 'ultra' }));
     assert.throws(() => launch.agy.zodSchema.parse({ prompt: 'p', cwd: f.home, transport: 'app-server' }));
-    assert.throws(() => launch.claude.zodSchema.parse({ prompt: 'p', cwd: f.home, approvals: 'on-request' }));
+    assert.throws(() => launch.claude.zodSchema.parse({ prompt: 'p', cwd: f.home, transport: 'app-server' }));
+    assert.equal(launch.claude.zodSchema.parse({ prompt: 'p', cwd: f.home, approvals: 'on-request' }).approvals, 'on-request');
     assert.equal(launch.codex.zodSchema.parse({ prompt: 'p', cwd: f.home, effort: 'ultra', transport: 'app-server', approvals: 'on-request' }).effort, 'ultra');
     // Only the launch tool differs; shared tools keep one schema and the broad, connector-dependent effort.
     const shared = (prefix: string) => all[prefix].slice(1).map(tool => JSON.stringify(toJSONSchema(tool.zodSchema, { io: 'input' })));
