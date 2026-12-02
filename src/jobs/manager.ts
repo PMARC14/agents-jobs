@@ -784,7 +784,7 @@ export class JobManager {
     if (this.config.connectors[this.connector.id]?.enabled === false) return;
     // Idle servers (the common case in every orchestrator session) only scan metadata: nothing is
     // spawned, detect() is not called and the shared lock is not taken unless a job needs work.
-    const peek = this.store.list();
+    const peek = this.store.peek();
     if (!peek.some(job => !terminal(job) || job.reserved)) return;
     // detect() can spawn the CLI; ask only when a job is about to start or retry.
     const now0 = Date.now();
@@ -1262,7 +1262,7 @@ export class JobManager {
     return {
       job, prompt: stripHandoff(read('prompt')), final: read('final'), notes: job.progressNote ?? notes,
       files: await changedFiles(job, this.config.home),
-      resumeCommand: job.sessionId && job.connector === this.connector.id ? this.connector.resumeCommand?.(job.sessionId) : undefined,
+      resumeCommand: job.sessionId ? this.connectorFor(job.connector)?.resumeCommand?.(job.sessionId) : undefined,
     };
   }
 

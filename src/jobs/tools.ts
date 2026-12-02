@@ -39,6 +39,8 @@ export function registerJobTools(
     watchHeartbeatMs?: number;
     validate?: (args: any) => void;
     managerForJob?: (jobId?: string) => JobManager;
+    /** A handoff retry runs on the target connector's manager, so this server owns the new job. */
+    managerForConnector?: (id: string) => JobManager | undefined;
     validateRetry?: (manager: JobManager, args: any) => void;
   } = {}
 ): void {
@@ -75,8 +77,11 @@ export function registerJobTools(
       execute: async (args, onProgress, signal) => {
         const parsed = schema.parse(args);
         if (name === 'agent') options.validate?.(parsed);
-        const selected = name === 'agent' ? manager : (options.managerForJob?.(parsed.jobId) ?? manager);
-        if (name === 'agent_retry') options.validateRetry?.(selected, parsed);
+        let selected = name === 'agent' ? manager : (options.managerForJob?.(parsed.jobId) ?? manager);
+        if (name === 'agent_retry') {
+          options.validateRetry?.(selected, parsed);
+          if (parsed.connector) selected = options.managerForConnector?.(parsed.connector) ?? selected;
+        }
         await selected.initialize();
         // wait only steers the server-side watch; it never reaches the manager.
         const { wait: _wait, ...forwarded } = parsed;
