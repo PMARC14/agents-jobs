@@ -13,7 +13,7 @@
 - **agy orchestration:** `install-agy-bridge.sh --with-orchestrator` registers `agents` in agy, and it is installed on this PC. A worker session (`AGENT_JOB_ID` set) or headless probe (`AGENTS_JOBS_PROBE=1`) gets a zero-tool stub, and the approval hook gates `agents` calls.
 - **Generic clients (#24):** launch and advancing tools take `wait: false` (`defaultWait`, `AGENTS_JOBS_WAIT`); each `<p>_agent` schema is built per connector; tool text says "the orchestrator". `health` reports `healthy`/`degraded`/`unhealthy`; macOS holds use `caffeinate`.
 - **Design pass, done (#25–#32):** per-connector credentials, structured errors with a stable `reason`, self-describing connectors, content-based worktree-escape checks, Codex dated resets, and agy's background updater off for every agy process (it opened `agy --version` console windows), and the Windows launcher creating its child inside the job (a tree-kill during startup had left suspended `powershell.exe` orphans).
-- **Claude connector:** `claude_agent` and `claude_usage` run `claude -p` stream-json workers. `read` uses `dontAsk` with edit and shell tools disallowed (plan mode denied the bridge tools). `node scripts/smoke.mjs --full --require claude` passes 7/7 (health, usage, models, plain, question, stop, steer) on haiku/low. Design rationale: R11 in the [reasoning file](docs/agents-jobs.reasoning.md).
+- **Claude connector:** `claude_agent` and `claude_usage` run `claude -p` stream-json workers. `read` uses `dontAsk` with edit and shell tools disallowed (plan mode denied the bridge tools), or `default` with `on-request`. `approvals: on-request` routes permission prompts to the orchestrator through the bridge's `approve` tool (live-tested accept and decline on haiku). `node scripts/smoke.mjs --full --require claude` passes 7/7 (health, usage, models, plain, question, stop, steer) on haiku/low. Design rationale: R11 in the [reasoning file](docs/agents-jobs.reasoning.md).
 
 ## Remaining gates
 
@@ -25,9 +25,8 @@
 
 ## Next work
 
-1. Claude approvals (PR 2): support `approvals: on-request` through `--permission-prompt-tool`.
-2. Add a read-only patch viewer, role presets and a PR feedback loop.
-3. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
+1. Add a read-only patch viewer, role presets and a PR feedback loop.
+2. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
 
 ## Design pass (Neon, 2026-11-27): ranked follow-ups
 

@@ -163,3 +163,63 @@ test('a temporarily locked winning answer remains deliverable after the deadline
     assert.equal(existsSync(join(dir, 'question-expired.json')), false);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await p.close(); f.cleanup(); }
 });
+
+test('approve maps a permission prompt to the mailbox and returns the orchestrator decision', async () => {
+  const f = fixture();
+  const dir = join(f.home, 'jobs', 'approving');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'meta.json'), JSON.stringify({ id: 'approving', state: 'running', approvalTimeoutMin: 5 }));
+  const { approvalFor } = await import('./agent-bridge.js');
+  const { answerApproval } = await import('../jobs/approvals.js');
+  assert.deepEqual(approvalFor('Bash', { command: 'npm test' }), { kind: 'commandExecution', summary: 'Bash: npm test' });
+  assert.deepEqual(approvalFor('Write', { file_path: 'a.txt' }), { kind: 'fileChange', summary: 'Write: a.txt' });
+  assert.equal(approvalFor('WebFetch', { url: 'https://x' }).kind, 'permissions');
+  const plain = await peer(f.home, 'approving');
+  try {
+    assert.ok(!(await plain.client.listTools()).tools.some(t => t.name === 'approve'), 'approve only with approvals on');
+  } finally { await plain.close(); }
+  const server = createBridge(f.home, 'approving', { approvals: true });
+  const client = new Client({ name: 'fake', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(b), client.connect(a)]);
+  try {
+    assert.ok((await client.listTools()).tools.some(t => t.name === 'approve'));
+    let previous = '';
+    for (const [decision, behavior] of [['accept', 'allow'], ['decline', 'deny']] as const) {
+      const call = client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'ls' } } });
+      let id = '';
+      // Each call publishes a new approval; wait for this one, not the last round's.
+      await until(() => {
+        if (!existsSync(join(dir, 'approval.json'))) return false;
+        const approval = JSON.parse(readFileSync(join(dir, 'approval.json'), 'utf8'));
+        if (approval.summary !== 'Bash: ls' || approval.id === previous) return false;
+        id = approval.id;
+        return true;
+      });
+      previous = id;
+      answerApproval(dir, id, decision);
+      const reply: any = await call;
+      const parsed = JSON.parse(reply.content[0].text);
+      assert.equal(parsed.behavior, behavior);
+      if (behavior === 'allow') assert.deepEqual(parsed.updatedInput, { command: 'ls' });
+      else assert.match(parsed.message, /Orchestrator decision: decline/);
+    }
+    // A prompt Claude cancels is withdrawn, so the job stops reporting it and later prompts are not blocked.
+    const controller = new AbortController();
+    const cancelled = client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'rm x' } } }, undefined, { signal: controller.signal }).catch(() => 'aborted');
+    await until(() => existsSync(join(dir, 'approval.json')) && JSON.parse(readFileSync(join(dir, 'approval.json'), 'utf8')).summary === 'Bash: rm x');
+    controller.abort();
+    assert.equal(await cancelled, 'aborted');
+    await until(() => !existsSync(join(dir, 'approval.json')));
+    const next = client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'pwd' } } });
+    let nextId = '';
+    await until(() => {
+      if (!existsSync(join(dir, 'approval.json'))) return false;
+      const approval = JSON.parse(readFileSync(join(dir, 'approval.json'), 'utf8'));
+      nextId = approval.summary === 'Bash: pwd' ? approval.id : '';
+      return !!nextId;
+    });
+    answerApproval(dir, nextId, 'accept');
+    assert.equal(JSON.parse(((await next) as any).content[0].text).behavior, 'allow');
+  } finally { await client.close(); await server.close(); f.cleanup(); }
+});

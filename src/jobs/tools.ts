@@ -96,7 +96,7 @@ export function registerJobTools(
     approvalValues.length === 1
       ? 'never preserves headless permissions. This connector has no interactive approvals; use a mode that fits the work.'
       : connector.capabilities?.approvals === 'native'
-        ? `never preserves headless permissions; on-request uses ${label} native approvals on the app-server transport.`
+        ? `never preserves headless permissions; on-request uses ${label} native approvals${transports.includes('app-server') ? ' on the app-server transport' : ''}.`
         : 'never preserves headless permissions; on-request is experimental and uses approval hooks, where a missing hook is detected after one tool call runs; prefer a connector with native approvals for approval-dependent work.';
   add(
     'agent',
