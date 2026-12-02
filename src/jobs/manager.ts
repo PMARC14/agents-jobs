@@ -724,7 +724,7 @@ export class JobManager {
     // A pending Codex elicitation is a question, not an approval; decline and cancel answer it.
     if ((decision === 'decline' || decision === 'cancel') && !job.pendingApproval && job.awaitingInput && job.state === 'running' && !active?.cancelled)
       return this.respond(jobId, { answer: decision });
-    if (job.connector === 'agy' && job.approvals === 'on-request') {
+    if (this.mailbox(job)) {
       if (job.state !== 'running' || !job.pendingApproval || !active || active.cancelled)
         throw new Error('No pending approval for this running job');
       try { answerApproval(this.store.dir(jobId), job.pendingApproval.id, decision); }
@@ -745,6 +745,11 @@ export class JobManager {
   }
 
   // Must run under the shared lock after the replacement exists. Quota pauses are independent.
+  /** The job's approvals go through the approval mailbox rather than its process. */
+  private mailbox(job: Pick<JobMeta, 'connector' | 'approvals'>): boolean {
+    return job.approvals === 'on-request' && !!this.connectorFor(job.connector)?.approvalMailbox;
+  }
+
   private supersede(job: JobMeta, replacementId: string): void {
     Object.assign(job, {
       state: 'killed',
@@ -1033,7 +1038,7 @@ export class JobManager {
         }
         let changed = false;
         // A transient mailbox read error must never fail the job; the sampler retries.
-        try { changed = job.connector === 'agy' && job.approvals === 'on-request' && sampleApproval(this.store.dir(job.id), job); }
+        try { changed = this.mailbox(job) && sampleApproval(this.store.dir(job.id), job); }
         catch (error) { this.logger.warn(`Job ${job.id} approval sample failed`, error); }
         if (parsed.sessionId) { job.sessionId = parsed.sessionId; changed = true; }
         if ('pendingApproval' in parsed) { job.pendingApproval = parsed.pendingApproval ?? undefined; lastGrowth = Date.now(); changed = true; }
@@ -1176,7 +1181,7 @@ export class JobManager {
               questionStopping = true;
               void process.stop();
             }
-            const approvalChanged = job.connector === 'agy' && job.approvals === 'on-request' && sampleApproval(this.store.dir(job.id), job);
+            const approvalChanged = this.mailbox(job) && sampleApproval(this.store.dir(job.id), job);
             if (bridgeChanged || approvalChanged) this.store.save(job, this.owner);
           }
           catch (error) { this.logger.warn(`Job ${job.id} bridge sample failed`, error); }

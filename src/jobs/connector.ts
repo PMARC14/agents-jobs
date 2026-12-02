@@ -172,7 +172,10 @@ export interface Connector {
    * (retention just removed the last one). Best effort; must never throw.
    */
   forgetSession?(sessionId: string): void;
-  /** Future connectors may return temporary project config files for their bridge. */
-  bridgeConfig?(job: JobSpec): { args?: string[]; files?: { path: string; content: string; cleanup: boolean }[] };
+  /**
+   * `on-request` approvals arrive through the job folder's approval mailbox (`approval.json`,
+   * answered by a committed decision) rather than the worker process (`RunningProcess.respond`).
+   */
+  readonly approvalMailbox?: boolean;
 
 }
