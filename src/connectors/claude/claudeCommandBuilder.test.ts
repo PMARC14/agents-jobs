@@ -39,7 +39,7 @@ test('buildClaudeArgs maps each mode', () => {
   const read = buildClaudeArgs({ ...base, mode: 'read' });
   assert.equal(read[read.indexOf('--permission-mode') + 1], 'dontAsk');
   assert.deepEqual(values(read, '--allowedTools'), [...BRIDGE_TOOLS]);
-  assert.deepEqual(values(read, '--disallowedTools'), ['Edit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']);
+  assert.deepEqual(values(read, '--disallowedTools'), ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']);
 
   const write = buildClaudeArgs({ ...base, mode: 'write' });
   assert.equal(write[write.indexOf('--permission-mode') + 1], 'acceptEdits');
