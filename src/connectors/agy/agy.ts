@@ -65,6 +65,8 @@ export class AgyConnector implements Connector {
     'agy-claude-gpt': usagePool('3p'),
   };
   readonly capabilities = { steering: 'next-turn', approvals: 'experimental', resume: true } as const;
+  /** The approval hook writes the mailbox. */
+  readonly approvalMailbox = true;
   readonly defaultTransport = 'exec' as const;
   readonly unsupportedOptions = {
     transport: ['app-server'],

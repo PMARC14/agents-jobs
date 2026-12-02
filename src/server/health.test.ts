@@ -29,7 +29,7 @@ test('health reports detection, model IDs and effective job configuration with f
     t.mock.method(connector, 'models', async () => ['fake-model-id']);
     const entry = { ...connectors.find(entry => entry.id === 'agy')!, connector };
     const status = await buildHealthStatus([entry], readConfig({ AGENTS_JOBS_HOME: f.home }));
-    assert.deepEqual(status.agyCli, {
+    assert.deepEqual(status.connectors.agy, {
       available: true,
       exe: 'fake-agy',
       version: 'fake-version',
@@ -60,8 +60,9 @@ test('health reports detection, model IDs and effective job configuration with f
     assert.equal(typeof failed, 'object');
     if (typeof failed === 'object') {
       assert.equal(failed.structuredContent.status, 'unhealthy');
-      assert.ok(failed.structuredContent.agyCli);
-      assert.ok(failed.structuredContent.codexCli);
+      assert.ok((failed.structuredContent.connectors as Record<string, unknown>).agy);
+      assert.ok((failed.structuredContent.connectors as Record<string, unknown>).codex);
+      assert.equal(failed.structuredContent.agyCli, undefined, 'legacy per-CLI keys are gone');
       assert.ok((failed.structuredContent.connectors as Record<string, unknown>).claude);
       assert.equal((failed.structuredContent.issues as string[]).length, 3);
     }
