@@ -221,7 +221,8 @@ export class ClaudeConnector implements Connector {
       }),
       stdin: claudeUserLine(`${BRIDGE_PREAMBLE}\n\n${job.prompt}`),
       stdinPlan: createClaudeStdinPlan(),
-      env: workerEnv(process.env, { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: home }, undefined, CLAUDE_ENV_PASSTHROUGH),
+      // MCP_TOOL_TIMEOUT outlasts the longest bridge wait (ask_orchestrator allows 24 hours).
+      env: workerEnv(process.env, { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: home, MCP_TOOL_TIMEOUT: '90000000' }, undefined, CLAUDE_ENV_PASSTHROUGH),
     };
   }
 

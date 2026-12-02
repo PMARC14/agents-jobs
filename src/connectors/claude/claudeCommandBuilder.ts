@@ -19,7 +19,7 @@ export const claudeUserLine = (text: string): string =>
   JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n';
 
 const SHELL_TOOLS = ['Bash', 'PowerShell'];
-const READ_DENIED_TOOLS = ['Edit', 'Write', 'NotebookEdit', ...SHELL_TOOLS];
+const READ_DENIED_TOOLS = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', ...SHELL_TOOLS];
 
 /**
  * Arguments after the executable. The prompt goes on stdin, not argv. With on-request approvals,

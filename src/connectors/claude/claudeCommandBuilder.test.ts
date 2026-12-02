@@ -130,7 +130,8 @@ test('buildClaudeArgs routes prompts to the bridge approve tool with on-request 
   assert.equal(at(read, '--permission-prompts'), 'host');
   assert.equal(at(read, '--permission-prompt-tool'), 'mcp__agent_bridge__approve');
   assert.equal(at(read, '--permission-mode'), 'default');
-  assert.ok(read.includes('Edit') && read.includes('Bash'), 'read mode still denies edits and shell');
+  for (const tool of ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell'])
+    assert.ok(read.includes(tool), `read mode still denies ${tool}`);
   const write = buildClaudeArgs({ ...base, mode: 'write' });
   assert.equal(at(write, '--permission-mode'), 'acceptEdits');
   assert.ok(!write.includes('--disallowedTools'), 'write mode asks before shell instead of denying it');

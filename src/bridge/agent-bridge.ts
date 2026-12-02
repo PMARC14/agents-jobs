@@ -130,7 +130,12 @@ export function createBridge(home?: string, jobId?: string, bridgeOptions: { app
     if (request.params.name === "approve" && bridgeOptions.approvals) {
       const { tool_name, input } = approveSchema.parse(request.params.arguments);
       const metaPath = join(dir, "meta.json");
-      const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+      // A transient lock or a half-written record is retried for about a second; then defaults apply.
+      let meta: { approvalTimeoutMin?: number } = {};
+      for (let attempt = 0; attempt < 10; attempt++) {
+        try { meta = JSON.parse(readFileSync(metaPath, "utf8")); break; }
+        catch { await new Promise((done) => setTimeout(done, 100)); }
+      }
       let lastCheck = Date.now();
       // Read errors count as still running; the deadline still bounds the wait.
       const stillRunning = () => {
@@ -143,7 +148,7 @@ export function createBridge(home?: string, jobId?: string, bridgeOptions: { app
           return true;
         }
       };
-      const outcome = await requestApproval(dir, approvalFor(tool_name, input), (meta.approvalTimeoutMin ?? 30) * 60000, stillRunning);
+      const outcome = await requestApproval(dir, approvalFor(tool_name, input), (meta.approvalTimeoutMin ?? 30) * 60000, stillRunning, undefined, extra.signal);
       const reply = outcome.allow
         ? { behavior: "allow", updatedInput: input }
         : { behavior: "deny", message: `${outcome.reason}. Do not retry this call; continue without it or ask the orchestrator.` };

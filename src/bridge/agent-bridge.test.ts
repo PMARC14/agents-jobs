@@ -204,5 +204,22 @@ test('approve maps a permission prompt to the mailbox and returns the orchestrat
       if (behavior === 'allow') assert.deepEqual(parsed.updatedInput, { command: 'ls' });
       else assert.match(parsed.message, /Orchestrator decision: decline/);
     }
+    // A prompt Claude cancels is withdrawn, so the job stops reporting it and later prompts are not blocked.
+    const controller = new AbortController();
+    const cancelled = client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'rm x' } } }, undefined, { signal: controller.signal }).catch(() => 'aborted');
+    await until(() => existsSync(join(dir, 'approval.json')) && JSON.parse(readFileSync(join(dir, 'approval.json'), 'utf8')).summary === 'Bash: rm x');
+    controller.abort();
+    assert.equal(await cancelled, 'aborted');
+    await until(() => !existsSync(join(dir, 'approval.json')));
+    const next = client.callTool({ name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'pwd' } } });
+    let nextId = '';
+    await until(() => {
+      if (!existsSync(join(dir, 'approval.json'))) return false;
+      const approval = JSON.parse(readFileSync(join(dir, 'approval.json'), 'utf8'));
+      nextId = approval.summary === 'Bash: pwd' ? approval.id : '';
+      return !!nextId;
+    });
+    answerApproval(dir, nextId, 'accept');
+    assert.equal(JSON.parse(((await next) as any).content[0].text).behavior, 'allow');
   } finally { await client.close(); await server.close(); f.cleanup(); }
 });

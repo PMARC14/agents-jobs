@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWrite } from './store.js';
 import { tryAcquireMutex } from './lock.js';
@@ -117,13 +117,16 @@ export async function requestApproval(
   call: { kind: ApprovalKind; summary: string },
   timeoutMs: number,
   stillRunning: () => boolean,
-  sleepMs: (ms: number) => Promise<unknown> = ms => new Promise(done => setTimeout(done, ms))
+  sleepMs: (ms: number) => Promise<unknown> = ms => new Promise(done => setTimeout(done, ms)),
+  signal?: AbortSignal
 ): Promise<ApprovalResult> {
+  const cancelled: ApprovalResult = { allow: false, reason: 'Permission prompt cancelled' };
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid approval timeout');
   let deadline = Date.now() + timeoutMs; // bounds only the wait for the lock until it is held
   const sleep = () => sleepMs(Math.min(100, Math.max(1, deadline - Date.now())));
   let mutex;
   while (!(mutex = await tryAcquireMutex(join(dir, 'approval.lock'), dir))) {
+    if (signal?.aborted) return cancelled;
     if (Date.now() >= deadline) return { allow: false, reason: 'Approval timed out waiting for another approval' };
     if (!stillRunning()) return { allow: false, reason: 'Job is no longer running' };
     await sleep();
@@ -139,6 +142,12 @@ export async function requestApproval(
     while (true) {
       const decision = readAnswerFile(answerPath);
       if (decision !== undefined) return result(decision);
+      if (signal?.aborted) {
+        // The caller gave up: withdraw the request so the job stops reporting it as pending.
+        try { if (readApproval(dir)?.id === approval.id) rmSync(join(dir, 'approval.json'), { force: true }); }
+        catch { /* The sampler clears it once the lock is released and the file is read again. */ }
+        return cancelled;
+      }
       if (!stillRunning()) return { allow: false, reason: 'Job is no longer running' };
       if (Date.now() >= deadline) {
         // An answer accepted at the last moment still wins.
