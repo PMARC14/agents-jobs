@@ -205,7 +205,6 @@ test('claude: detect is available when the probe parses, and an unrelated probe 
       runUsage: async () => fixture('claude-usage.txt'),
     });
     assert.deepEqual(await good.detect(), { available: true, version: '2.1.5 (Claude Code)', exe: 'claude' });
-    assert.equal(await good.usagePercent('opus'), 66);
     const other = mkdtempSync(join(tmpdir(), 'claude-connector-'));
     try {
       const flaky = make(other, {
@@ -213,7 +212,6 @@ test('claude: detect is available when the probe parses, and an unrelated probe 
         runUsage: async () => 'network unreachable',
       });
       assert.equal((await flaky.detect()).available, true);
-      assert.equal(await flaky.usagePercent(), undefined);
     } finally {
       rmSync(other, { recursive: true, force: true });
     }

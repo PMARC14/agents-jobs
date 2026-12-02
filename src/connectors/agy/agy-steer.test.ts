@@ -291,49 +291,6 @@ test('read-mode recovery combined with steering stays open until both results ar
   }
 });
 
-test('usagePercent returns max window percent from fake usage JSON and undefined on error', async () => {
-  const fakeUsageJson = JSON.stringify({
-    status: 'SUCCESS',
-    command: {
-      data: {
-        groups: [
-          {
-            name: 'Gemini Models',
-            buckets: [
-              {
-                id: 'gemini-weekly',
-                window: 'weekly',
-                remaining_fraction: 0.7, // 30% used
-                reset_time: '2026-11-01T00:17:22Z',
-              },
-              {
-                id: 'gemini-5h',
-                window: '5h',
-                remaining_fraction: 0.85, // 15% used
-                reset_time: '2026-10-31T20:39:33Z',
-              },
-            ],
-          },
-        ],
-      },
-    },
-  });
-
-  const cOk = new AgyConnector({
-    usageCache: testUsageCache(),
-    runUsage: async () => fakeUsageJson,
-  });
-  assert.equal(await cOk.usagePercent(), 30);
-
-  const cFail = new AgyConnector({
-    usageCache: testUsageCache(),
-    runUsage: async () => {
-      throw new Error('quota command timed out');
-    },
-  });
-  assert.equal(await cFail.usagePercent(), undefined);
-});
-
 test('JobManager launches with advisory usage above the old threshold', async () => {
   const f = fixture();
   const highUsageJson = JSON.stringify({

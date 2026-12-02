@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { agyUsageEnv, computeAgyUsage, fetchAgyQuota, getAgyUsage, parseAgyQuota } from './agyUsage.js';
@@ -67,7 +67,6 @@ test('failures are reported as unavailable', async () => {
   try {
     const opts = {
       usageCache: { home: dir, onBattery: false },
-      claudeUsageDir: join(dir, 'none'),
     };
     const failed = await fetchAgyQuota({
       ...opts,
@@ -83,20 +82,13 @@ test('failures are reported as unavailable', async () => {
   }
 });
 
-test('shared cache caps refresh requests and writes status file only when its directory exists', async () => {
+test('shared cache caps refresh requests and writes nothing outside the agents-jobs cache', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-usage-'));
   try {
     let calls = 0;
     const run = async () => (calls++, usageJson);
-    const claudeUsageDir = join(dir, 'usage');
-    const options = {
-      run,
-      usageCache: { home: dir, onBattery: false },
-      claudeUsageDir,
-    };
+    const options = { run, usageCache: { home: dir, onBattery: false } };
     await fetchAgyQuota({ ...options, now: NOW });
-    assert.equal(existsSync(join(claudeUsageDir, 'agy.json')), false);
-    mkdirSync(claudeUsageDir);
     const cached = await fetchAgyQuota({
       ...options,
       now: NOW + 1000,
@@ -105,9 +97,7 @@ test('shared cache caps refresh requests and writes status file only when its di
     assert.equal(calls, 1);
     assert.equal(cached.source, 'cache');
     assert.equal(cached.snapshotAgeSec, 1);
-    const file = JSON.parse(readFileSync(join(claudeUsageDir, 'agy.json'), 'utf8'));
-    assert.equal(file.taken_at, Math.floor(NOW / 1000));
-    assert.equal(file.groups.length, 2);
+    assert.deepEqual(readdirSync(dir).sort(), ['cache']);
     await fetchAgyQuota({ ...options, now: NOW + 900000 });
     assert.equal(calls, 2);
   } finally {

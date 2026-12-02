@@ -1,6 +1,6 @@
 import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { usageWindow, type UsageWindow as CommonUsageWindow } from '../../jobs/usage.js';
-import { existsSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync } from 'fs';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
 import { spawnCommand } from '../../server/processSpawner.js';
@@ -230,8 +230,6 @@ export interface FetchUsageOptions {
   run?: UsageRunner;
   now?: number;
   usageCache?: UsageCacheOptions;
-  /** Claude Code status line directory; agy.json is written only if it exists. */
-  claudeUsageDir?: string;
 }
 
 /** Every caller shares one probe, cache, and failure/battery backoff. */
@@ -289,12 +287,6 @@ export async function getAgyUsage(options: FetchUsageOptions = {}) {
   );
 }
 
-function atomicJson(path: string, value: unknown): void {
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(value));
-  renameSync(temp, path);
-}
-
 export async function fetchAgyQuota(options: FetchUsageOptions = {}): Promise<AgyQuota> {
   const now = options.now ?? Date.now();
   let probed = false;
@@ -330,17 +322,6 @@ export async function fetchAgyQuota(options: FetchUsageOptions = {}): Promise<Ag
           )
         );
     }
-  }
-  const dir = options.claudeUsageDir ?? process.env.AGENTS_JOBS_CLAUDE_USAGE_DIR ?? join(homedir(), '.claude', 'usage');
-  try {
-    if (quota.available && existsSync(dir))
-      atomicJson(join(dir, 'agy.json'), {
-        taken_at: quota.takenAt,
-        summary: quota.summary,
-        groups: quota.groups,
-      });
-  } catch {
-    /* Status line file is optional. */
   }
   return quota;
 }

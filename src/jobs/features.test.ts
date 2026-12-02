@@ -129,7 +129,7 @@ test('stopped failure categories and partial output are persisted', async () => 
 });
 
 test('concurrent idempotency keys create only one job and unknown usage fails open', async () => {
-  const f = fixture(); const manager = new JobManager({ ...fakeConnector(f.script), async usagePercent() { return undefined; } }, f.config);
+  const f = fixture(); const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
     const jobs = await Promise.all(Array.from({ length: 3 }, () => manager.start({ prompt: 'hello', cwd: f.home, idempotencyKey: 'one' })));
     assert.equal(new Set(jobs.map(job => job.jobId)).size, 1);

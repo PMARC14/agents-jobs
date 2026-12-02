@@ -135,19 +135,6 @@ export class ClaudeConnector implements Connector {
     };
   }
 
-  /** Highest used percent across the 5-hour and weekly windows, or undefined when unknown. */
-  async usagePercent(_model?: string): Promise<number | undefined> {
-    try {
-      const parsed = (await this.snapshot())?.parsed;
-      const percents = [parsed?.fiveHour?.usedPercent, parsed?.weekly?.usedPercent].filter(
-        (value): value is number => typeof value === 'number'
-      );
-      return percents.length ? Math.max(...percents) : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
   async detect(options?: { explicit?: boolean }): ReturnType<Connector['detect']> {
     const now = this.now();
     let version = this.cachedVersion;
