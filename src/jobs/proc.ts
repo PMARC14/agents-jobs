@@ -69,7 +69,8 @@ export function finalSpawnOptions(options: SpawnOptions, platform = process.plat
   return result;
 }
 
-export function safeSpawn(exe: string, args: string[], options: SpawnOptions, wrapJob = true): ChildProcess {
+/** PATH lookup, JavaScript and npm-shim resolution and the Windows checks shared by every spawn path. */
+function prepareSpawn(exe: string, args: string[], options: SpawnOptions, wrapJob: boolean) {
   if (process.platform === 'win32') {
     if (!isAbsolute(exe) && !/[\\/]/.test(exe)) {
       const env = options.env ?? process.env;
@@ -113,8 +114,27 @@ export function safeSpawn(exe: string, args: string[], options: SpawnOptions, wr
   const wrapper = wrapJob ? jobWrapper() : undefined;
   if (wrapper) spawnStats.viaLauncher++;
   return wrapper
-    ? spawn(wrapper, [command.exe, ...command.args], spawnArgs)
-    : spawn(command.exe, command.args, spawnArgs);
+    ? { exe: wrapper, args: [command.exe, ...command.args], options: spawnArgs }
+    : { exe: command.exe, args: command.args, options: spawnArgs };
+}
+
+export function safeSpawn(exe: string, args: string[], options: SpawnOptions, wrapJob = true): ChildProcess {
+  const prepared = prepareSpawn(exe, args, options, wrapJob);
+  return spawn(prepared.exe, prepared.args, prepared.options);
+}
+
+/**
+ * A short synchronous check for code that cannot await (a connector's `build`). Same rules as
+ * runCommand: hidden, through the launcher on Windows. Returns stdout on exit 0, else undefined.
+ */
+export function runCommandSync(exe: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): string | undefined {
+  try {
+    const prepared = prepareSpawn(exe, args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] }, process.platform === 'win32');
+    const result = spawn.sync(prepared.exe, prepared.args, { ...prepared.options, encoding: 'utf8', timeout: options.timeoutMs ?? 30000 });
+    return result.status === 0 ? String(result.stdout) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Raw stdout bytes; callers that need exact content (patches) must not go through a string. */
