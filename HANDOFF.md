@@ -26,9 +26,8 @@
 ## Next work
 
 1. Claude approvals (PR 2): support `approvals: on-request` through `--permission-prompt-tool`.
-2. Prune agy conversations with their jobs. agy 1.5.15 no longer prunes conversations beyond the newest 500, so terminal-job retention should also delete `~/.gemini/antigravity-cli/conversations/<session>.db` and `brain/<session>/`.
-3. Add a read-only patch viewer, role presets and a PR feedback loop.
-4. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
+2. Add a read-only patch viewer, role presets and a PR feedback loop.
+3. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
 
 ## Design pass (Neon, 2026-11-27): ranked follow-ups
 
