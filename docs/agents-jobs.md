@@ -330,7 +330,6 @@ Rerun the installed agy bridge or hook installers when paths or hooks change. Re
 | Transient locks can reach direct `readDecision` and `expireQuestion` callers. | The bridge and manager retry. The low-level reads still propagate lock errors to callers. | [agent-bridge.ts](../src/bridge/agent-bridge.ts), [question-decision.ts](../src/jobs/question-decision.ts), [question-expiry.ts](../src/jobs/question-expiry.ts) |
 | Watches of a resumed job carry the prior job's answered-input filter. | Open defensive cleanup. No collision is known with generated question IDs. | [mcp-tasks.ts](../src/server/mcp-tasks.ts), [job-watch-progress.ts](../src/server/job-watch-progress.ts) |
 | agy tool-step handling skips inline approval sampling. | The 500 ms pump still samples approvals. | [manager.ts](../src/jobs/manager.ts) |
-| `eventDelivered` has no callers. | Open cleanup. | [watch.ts](../src/jobs/watch.ts) |
 
 ## Glossary
 

@@ -91,8 +91,6 @@ export async function buildHealthStatus(
       return r.state === 'ready' ? `${id}: ready` : `${id}: ${r.state}: ${r.message}${r.nextStep ? ` ${r.nextStep}` : ''}`;
     }),
     connectors: reports,
-    codexCli: reports.codex,
-    agyCli: reports.agy,
     issues,
   };
 }

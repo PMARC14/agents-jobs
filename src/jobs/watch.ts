@@ -6,9 +6,6 @@ export type JobEvent = 'stopped' | 'paused' | 'question' | 'approval';
 export interface AnsweredInput { qid?: string; approvalId?: string | number }
 // Shared by every manager in this process; independent processes read the same persisted seq.
 const deliveries = new Map<string, Set<number>>();
-export function eventDelivered(manager: JobManager, job: JobMeta) {
-  return deliveries.get(`${manager.store.home}\0${job.id}`)?.has(job.seq ?? 0) ?? false;
-}
 const inputKey = (job: JobMeta) => JSON.stringify([job.awaitingInput?.qid, job.pendingApproval?.id, job.pendingApproval?.requestedAt]);
 
 export function nextJobEvent(job: JobMeta, answered: AnsweredInput = {}): JobEvent | undefined {
