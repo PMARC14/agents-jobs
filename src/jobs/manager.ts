@@ -135,6 +135,9 @@ export function compactDiagnostics(stderr: string, stdout: string): string {
   return lines.join('\n').slice(-4000);
 }
 
+/** Records from before `ownSession` count as job-started when they resumed nothing. */
+const ownSession = (job: Pick<JobMeta, 'ownSession' | 'resumeSession'>) => job.ownSession ?? !job.resumeSession;
+
 export class JobManager {
   readonly store: JobStore;
   readonly config: JobsConfig;
@@ -196,7 +199,7 @@ export class JobManager {
             await this.recoverOrphan(job, Date.now());
           }
         }
-        this.store.prune(Date.now(), this.config.retentionDays);
+        this.forgetSessions(this.store.prune(Date.now(), this.config.retentionDays));
       });
       this.timer = setInterval(
         () => void this.pump().catch(error => this.logger.warn('Job queue error', error)),
@@ -463,6 +466,8 @@ export class JobManager {
         effort,
         label: options.label,
         resumeSession,
+        ownSession: !resumeSession || this.store.list().some(other =>
+          other.connector === connector && other.sessionId === resumeSession && ownSession(other)),
         handoffFrom,
         transport: options.transport ?? this.config.connectors[this.connector.id]?.defaultTransport ?? this.connector.defaultTransport ?? 'exec',
         approvalTimeoutMin: options.approvalTimeoutMin ?? 30,
@@ -517,6 +522,7 @@ export class JobManager {
             verifyCommand: original.verifyCommand,
             verifyTimeoutMin: original.verifyTimeoutMin,
             resumeSession: original.sessionId,
+            ownSession: ownSession(original),
             transport: original.transport ?? 'exec',
             approvalTimeoutMin: original.approvalTimeoutMin ?? 30,
             approvals: options.approvals ?? original.approvals ?? 'never',
@@ -761,11 +767,29 @@ export class JobManager {
     }));
   }
 
+  /**
+   * Runs under the shared lock: a session is forgotten only when a job started it and no remaining
+   * record names it.
+   */
+  private forgetSessions(pruned: JobMeta[]): void {
+    if (!pruned.length) return;
+    const kept = new Set<string>();
+    for (const job of this.store.list()) for (const id of [job.sessionId, job.resumeSession]) if (id) kept.add(`${job.connector}:${id}`);
+    const forgotten = new Set<string>();
+    for (const job of pruned) {
+      const key = `${job.connector}:${job.sessionId}`;
+      if (!job.sessionId || !ownSession(job) || kept.has(key) || forgotten.has(key)) continue;
+      forgotten.add(key);
+      try { this.connectorFor(job.connector)?.forgetSession?.(job.sessionId); }
+      catch (error) { this.logger.warn(`Forgetting session ${job.sessionId} failed`, error); }
+    }
+  }
+
   private async pruneDue(): Promise<void> {
     if (Date.now() - this.lastPrune < PRUNE_INTERVAL_MS) return;
     this.lastPrune = Date.now();
     try {
-      await withLock(this.config.home, () => this.store.prune(Date.now(), this.config.retentionDays));
+      await withLock(this.config.home, () => this.forgetSessions(this.store.prune(Date.now(), this.config.retentionDays)));
     } catch (error) { this.logger.warn('Job retention sweep failed', error); }
   }
 
@@ -1584,6 +1608,7 @@ export class JobManager {
         sessionId: undefined,
         // A native session belongs to one CLI; another connector must start fresh.
         resumeSession: agent === original.connector ? original.resumeSession : undefined,
+        ownSession: agent === original.connector ? ownSession(original) : true,
         transport: agent === original.connector ? original.transport : (this.config.connectors[agent]?.defaultTransport ?? this.connectorFor(agent)?.defaultTransport ?? 'exec'),
         orphanPreserved: undefined,
         pendingApproval: undefined,
