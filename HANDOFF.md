@@ -38,6 +38,7 @@ Missing numbers shipped in #25–#32. Spot-checked items are marked ✓.
 6. **Quota sources (M):**
    - Connectors declare the cache source and window lookup for their pools.
    - Derive default pools from connectors, with `models.json` as an override; standalone installs get empty advisories today.
+   - `recordRateLimit` still writes outside the usage-cache lock; a probe that ran meanwhile now yields to it (#39), but two live writers can still race.
 7. **MCP Tasks dialect (M):** emit `com.anthropic/agent-task` only to Claude Code. `tasks/list` should read records without starting watchers. Add `wait:false` to `selftest`.
 8. **Schema pruning (M):**
    - Drop single-value `transport`/`approvals` and `approvalTimeoutMin` where unsupported.
