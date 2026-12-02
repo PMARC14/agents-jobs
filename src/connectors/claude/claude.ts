@@ -32,10 +32,11 @@ export class ClaudeConnector implements Connector {
   readonly label = 'Claude';
   readonly loginHint = 'Run `claude` once interactively and sign in with /login, then call health again.';
   readonly usagePools = { claude: { cache: 'claude' } };
-  readonly capabilities = { steering: 'next-turn', approvals: 'none', resume: true } as const;
+  readonly capabilities = { steering: 'next-turn', approvals: 'native', resume: true } as const;
+  /** on-request permission prompts reach the bridge's `approve` tool, which writes the mailbox. */
+  readonly approvalMailbox = true;
   readonly defaultTransport = 'exec' as const;
   readonly unsupportedOptions = {
-    approvals: ['on-request'],
     transport: ['app-server'],
     effort: ['ultra'],
   };
@@ -75,10 +76,8 @@ export class ClaudeConnector implements Connector {
   }
 
   validateLaunch(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'>) {
-    if (job.approvals === 'on-request')
-      throw new Error(
-        'claude does not support approvals: on-request yet; approvals arrive in a later version. Use mode write or trusted instead.'
-      );
+    if (job.approvals === 'on-request' && !(Number.isFinite(job.approvalTimeoutMin ?? 30) && (job.approvalTimeoutMin ?? 30) > 0))
+      throw new Error('approvalTimeoutMin must be a positive number of minutes');
   }
 
   isNoise(line: string): boolean {
@@ -207,7 +206,7 @@ export class ClaudeConnector implements Connector {
     mkdirSync(dirname(mcpConfigPath), { recursive: true });
     atomicWrite(
       mcpConfigPath,
-      bridgeMcpConfig({ nodePath: process.execPath, bridgeEntry: this.bridgeEntry, home, jobId: job.id })
+      bridgeMcpConfig({ nodePath: process.execPath, bridgeEntry: this.bridgeEntry, home, jobId: job.id, approvals: job.approvals === 'on-request' })
     );
     return {
       exe: CLAUDE_EXE,
@@ -218,6 +217,7 @@ export class ClaudeConnector implements Connector {
         mcpConfigPath,
         addDirs: this.sandboxDirs(job),
         resumeSession: job.resumeSession,
+        approvals: job.approvals,
       }),
       stdin: claudeUserLine(`${BRIDGE_PREAMBLE}\n\n${job.prompt}`),
       stdinPlan: createClaudeStdinPlan(),

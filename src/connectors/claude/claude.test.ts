@@ -140,7 +140,7 @@ test('claude: normalizeOptions defaults to sonnet and validates the model and ef
   assert.throws(() => connector.normalizeOptions({ model: '-p' }), /opus, sonnet, haiku/);
   assert.throws(() => connector.normalizeOptions({ effort: 'ultra' }), /does not support effort: ultra/);
   assert.deepEqual(connector.unsupportedOptions, {
-    approvals: ['on-request'], transport: ['app-server'], effort: ['ultra'],
+    transport: ['app-server'], effort: ['ultra'],
   });
 });
 
@@ -151,12 +151,12 @@ test('claude: quotaPauseScope is claude for every model', () => {
   assert.equal(connector.quotaPauseScope(), 'claude');
 });
 
-test('claude: validateLaunch rejects on-request approvals', () => {
+test('claude: validateLaunch accepts on-request approvals with a positive timeout', () => {
   const connector = new ClaudeConnector();
-  assert.throws(
-    () => connector.validateLaunch({ approvals: 'on-request' }),
-    /approvals.*later version.*mode write or trusted/i
-  );
+  connector.validateLaunch({ approvals: 'on-request' });
+  connector.validateLaunch({ approvals: 'on-request', approvalTimeoutMin: 5 });
+  assert.throws(() => connector.validateLaunch({ approvals: 'on-request', approvalTimeoutMin: 0 }), /positive/);
+  assert.equal(connector.approvalMailbox, true);
   connector.validateLaunch({ approvals: 'never' });
   connector.validateLaunch({});
 });
@@ -164,7 +164,7 @@ test('claude: validateLaunch rejects on-request approvals', () => {
 test('claude: capabilities, resume command and sandbox dirs', () => {
   const connector = new ClaudeConnector();
   assert.equal(connector.id, 'claude');
-  assert.deepEqual(connector.capabilities, { steering: 'next-turn', approvals: 'none', resume: true });
+  assert.deepEqual(connector.capabilities, { steering: 'next-turn', approvals: 'native', resume: true });
   assert.equal(connector.defaultTransport, 'exec');
   assert.equal(connector.resumeCommand('abc'), 'claude --resume abc');
   assert.deepEqual(connector.sandboxDirs({ worktree: undefined } as JobSpec), []);

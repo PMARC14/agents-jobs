@@ -88,7 +88,7 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
       assert.deepEqual(launchProps('codex').effort.enum.slice(-1), ['ultra']);
       assert.deepEqual(launchProps('agy').transport.enum, ['exec']);
       assert.ok(!launchProps('agy').effort.enum.includes('ultra'));
-      assert.deepEqual(launchProps('claude').approvals.enum, ['never']);
+      assert.deepEqual(launchProps('claude').approvals.enum, ['never', 'on-request']);
       assert.ok(!launchProps('claude').effort.enum.includes('ultra'));
       for (const prefix of ['codex', 'agy', 'claude']) assert.ok(launchProps(prefix).wait, `${prefix}_agent keeps wait`);
       for (const prefix of ['codex', 'agy']) {

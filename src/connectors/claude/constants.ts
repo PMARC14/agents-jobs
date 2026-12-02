@@ -35,6 +35,8 @@ export const CLAUDE_ENV_PASSTHROUGH = [
 ] as const;
 
 /** Bridge tools every non-full job may call without a permission prompt. */
+/** The bridge tool Claude Code calls for each permission prompt when approvals are on-request. */
+export const APPROVAL_TOOL = 'mcp__agent_bridge__approve';
 export const BRIDGE_TOOLS = [
   'mcp__agent_bridge__ask_orchestrator',
   'mcp__agent_bridge__report_progress',

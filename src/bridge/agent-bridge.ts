@@ -18,6 +18,7 @@ import {
   readAnswerFile,
   releaseQuestionAsync,
 } from "../jobs/question-claim.js";
+import { requestApproval, type ApprovalKind } from "../jobs/approvals.js";
 
 const askSchema = z.object({
   question: z.string().trim().min(1).max(20000),
@@ -25,8 +26,25 @@ const askSchema = z.object({
   timeoutSec: z.number().positive().max(86400).default(1800),
 });
 const noteSchema = z.object({ note: z.string().trim().min(1).max(20000) });
+const approveSchema = z.object({
+  tool_name: z.string().min(1).max(200),
+  input: z.record(z.string(), z.unknown()).default({}),
+  tool_use_id: z.string().optional(),
+});
+const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
-export function createBridge(home?: string, jobId?: string) {
+/** How a Claude permission prompt reads in the approval mailbox. */
+export function approvalFor(tool: string, input: Record<string, unknown>): { kind: ApprovalKind; summary: string } {
+  const text = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value ?? ""));
+  if (SHELL_TOOLS.has(tool)) return { kind: "commandExecution", summary: `${tool}: ${text(input.command)}`.slice(0, 2000) };
+  if (EDIT_TOOLS.has(tool))
+    return { kind: "fileChange", summary: `${tool}: ${text(input.file_path ?? input.notebook_path)}`.slice(0, 2000) };
+  return { kind: "permissions", summary: `${tool}: ${JSON.stringify(input)}`.slice(0, 2000) };
+}
+
+/** `approvals` adds `approve`, the Claude worker's `--permission-prompt-tool`. */
+export function createBridge(home?: string, jobId?: string, bridgeOptions: { approvals?: boolean } = {}) {
   if (!home || !jobId) {
     const server = new Server(
       { name: "agent-bridge", version: "1" },
@@ -79,6 +97,25 @@ export function createBridge(home?: string, jobId?: string) {
         },
         annotations: { destructiveHint: false, openWorldHint: false },
       },
+      ...(bridgeOptions.approvals
+        ? [
+            {
+              name: "approve",
+              description:
+                "Permission prompt for this worker: the orchestrator allows or denies the tool call. Called by Claude Code, not by the model.",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  tool_name: { type: "string" },
+                  input: { type: "object" },
+                  tool_use_id: { type: "string" },
+                },
+                required: ["tool_name", "input"],
+              },
+              annotations: { destructiveHint: false, openWorldHint: false },
+            },
+          ]
+        : []),
     ],
   }));
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -89,6 +126,28 @@ export function createBridge(home?: string, jobId?: string) {
         JSON.stringify({ ts: Date.now(), note }) + "\n",
       );
       return { content: [{ type: "text", text: "Progress reported." }] };
+    }
+    if (request.params.name === "approve" && bridgeOptions.approvals) {
+      const { tool_name, input } = approveSchema.parse(request.params.arguments);
+      const metaPath = join(dir, "meta.json");
+      const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+      let lastCheck = Date.now();
+      // Read errors count as still running; the deadline still bounds the wait.
+      const stillRunning = () => {
+        if (Date.now() - lastCheck < 2000) return true;
+        lastCheck = Date.now();
+        try {
+          const state = JSON.parse(readFileSync(metaPath, "utf8")).state;
+          return state === "running" || state === "queued";
+        } catch {
+          return true;
+        }
+      };
+      const outcome = await requestApproval(dir, approvalFor(tool_name, input), (meta.approvalTimeoutMin ?? 30) * 60000, stillRunning);
+      const reply = outcome.allow
+        ? { behavior: "allow", updatedInput: input }
+        : { behavior: "deny", message: `${outcome.reason}. Do not retry this call; continue without it or ask the orchestrator.` };
+      return { content: [{ type: "text", text: JSON.stringify(reply) }] };
     }
     if (request.params.name !== "ask_orchestrator")
       throw new McpError(ErrorCode.MethodNotFound, "Unknown bridge tool");
@@ -201,7 +260,7 @@ export function createBridge(home?: string, jobId?: string) {
 
 async function main() {
   const { AGENTS_JOBS_HOME: home, AGENT_JOB_ID: id } = process.env;
-  const server = createBridge(home, id);
+  const server = createBridge(home, id, { approvals: process.env.AGENTS_JOBS_APPROVALS === "1" });
   process.stdin.once("end", () => void server.close());
   process.stdin.once("close", () => void server.close());
   process.stdout.once("error", () => void server.close());

@@ -122,3 +122,23 @@ test('stdin plan sends several steers one per turn', () => {
   assert.deepEqual(handler(RESULT, 'stdout'), { write: claudeUserLine('b') });
   assert.deepEqual(handler(RESULT, 'stdout'), { close: true, done: true });
 });
+
+test('buildClaudeArgs routes prompts to the bridge approve tool with on-request approvals', () => {
+  const at = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+  const base = { mcpConfigPath: 'c.json', approvals: 'on-request' as const };
+  const read = buildClaudeArgs({ ...base, mode: 'read' });
+  assert.equal(at(read, '--permission-prompts'), 'host');
+  assert.equal(at(read, '--permission-prompt-tool'), 'mcp__agent_bridge__approve');
+  assert.equal(at(read, '--permission-mode'), 'default');
+  assert.ok(read.includes('Edit') && read.includes('Bash'), 'read mode still denies edits and shell');
+  const write = buildClaudeArgs({ ...base, mode: 'write' });
+  assert.equal(at(write, '--permission-mode'), 'acceptEdits');
+  assert.ok(!write.includes('--disallowedTools'), 'write mode asks before shell instead of denying it');
+  const full = buildClaudeArgs({ ...base, mode: 'full' });
+  assert.equal(at(full, '--permission-prompts'), 'none');
+  assert.ok(!full.includes('--permission-prompt-tool'), 'full mode never prompts');
+  assert.equal(at(buildClaudeArgs({ mode: 'write', mcpConfigPath: 'c.json' }), '--permission-prompts'), 'none');
+  const env = (approvals?: boolean) => JSON.parse(bridgeMcpConfig({ nodePath: 'n', bridgeEntry: 'b', home: 'h', jobId: 'j', approvals })).mcpServers.agent_bridge.env;
+  assert.equal(env(true).AGENTS_JOBS_APPROVALS, '1');
+  assert.equal(env().AGENTS_JOBS_APPROVALS, undefined);
+});

@@ -40,7 +40,7 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 
 | Tool | Behavior |
 | --- | --- |
-| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. The schema is built per connector: the enum values a connector lists in `unsupportedOptions` (`effort: ultra`, `transport: app-server`, `approvals: on-request`) are absent from its schema, and its `transport` and `approvals` text describes that connector. The `effort` on `agent_message` and `agent_resume` stays broad, because those tools dispatch by job; the connector rejects unsupported values. Pass `wait: false` to return `{ jobId, state, advisory }` at once (see [Non-blocking calls](#non-blocking-calls)). |
+| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. The schema is built per connector: the enum values a connector lists in `unsupportedOptions` (`effort: ultra`, `transport: app-server`) are absent from its schema, and its `transport` and `approvals` text describes that connector. The `effort` on `agent_message` and `agent_resume` stays broad, because those tools dispatch by job; the connector rejects unsupported values. Pass `wait: false` to return `{ jobId, state, advisory }` at once (see [Non-blocking calls](#non-blocking-calls)). |
 | `agent_status` | Read compact state, capabilities, latest `seq` and last activity. Set `verbose: true` for raw events and stderr. Omit `jobId` for compact live jobs across connectors. |
 | `agent_result` | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line. `waitSec` is 0–10. Marks stopped output collected. |
 | `agent_follow` | Wait for the next stop, pause, question or approval. `maxWaitSec` defaults to 1800 seconds and allows up to 7200. |
@@ -97,7 +97,7 @@ Launching on an unavailable connector returns the same reason.
 | `mode` | Defaults to `read`. See [Execution modes](#execution-modes). Request `full` explicitly. |
 | `model`, `effort` | Omission uses connector defaults. With explicit effort, agy drops the model's `-low`, `-medium`, `-high`, `-xhigh` or `-max` suffix and passes effort separately. Codex preserves the pair. Metadata and immediate results report the resolved pair. Agy and Claude reject `ultra`. |
 | `transport` | Codex defaults to `app-server` and also accepts `exec`. Agy and Claude accept only `exec`. |
-| `approvals` | Defaults to `never`. `on-request` uses native Codex approvals or the experimental [agy approval hook](#agy-approval-hook); Claude rejects it. |
+| `approvals` | Defaults to `never`. `on-request` uses native Codex approvals, Claude's permission prompts (see [Claude connector](#claude-connector)) or the experimental [agy approval hook](#agy-approval-hook). |
 | `approvalTimeoutMin` | Decline unanswered approvals and Codex MCP elicitations after 30 minutes by default. Agy rejects values above the registered hook ceiling. |
 | `timeoutMin` | Positive wall-clock limit. The default is 120 minutes. Cleanup covers descendants. |
 | `stallTimeoutMin`, `onStall` | Defaults to 15 minutes (R10) and `report`. Set the timeout to zero to disable stall detection or set `onStall` to `kill` to stop stalled jobs. |
@@ -133,7 +133,7 @@ Launch, status and result report the job's `capabilities`. `health` reports each
 | Codex / app-server | `mid-turn` | `native` | `true` |
 | Codex / exec | `none` | `none` | `true` |
 | agy / exec | `next-turn` | `experimental` | `true` |
-| Claude / exec | `next-turn` | `none` | `true` |
+| Claude / exec | `next-turn` | `native` | `true` |
 
 Set `approvals` to select the job's policy within the transport's capabilities. Codex `exec` preserves headless permissions and native resume without interactive approvals. `agent_message` rejects steering on `none` jobs and acknowledges `next-turn` messages as queued for the next turn (agy read jobs keep input open through the recovery turn). If a running job's input has already closed, the message waits for the stop and resumes the session, returning `delivered: "resume-after-stop"` and `resumedJobId`. A cross-connector `agent_retry` checks that the target connector is enabled and available before superseding the source job. The server that runs the retry owns the new job, so its wakes reach the calling client.
 
@@ -294,8 +294,9 @@ The CLI refuses `--dangerously-skip-permissions` when it runs as root, as in man
 
 Every mode but `full` also allows `mcp__agent_bridge__ask_orchestrator` and `mcp__agent_bridge__report_progress`.
 
-- **Isolation.** Workers load only the worker bridge (`--strict-mcp-config` with a per-job MCP config), so the `agents` server and the user's other MCP servers are absent. User hooks are disabled with `--settings '{"disableAllHooks":true}'`. Launches pass `--permission-prompts none`, so a call that would prompt is denied and the model continues.
-- **Capabilities.** `steering: next-turn` (a steer becomes the next stdin user line), `approvals: none` (`on-request` is rejected), `resume: true`. Approvals through `--permission-prompt-tool` are future work.
+- **Isolation.** Workers load only the worker bridge (`--strict-mcp-config` with a per-job MCP config), so the `agents` server and the user's other MCP servers are absent. User hooks are disabled with `--settings '{"disableAllHooks":true}'`. With `approvals: never`, launches pass `--permission-prompts none`, so a call that would prompt is denied and the model continues.
+- **Capabilities.** `steering: next-turn` (a steer becomes the next stdin user line), `approvals: native`, `resume: true`.
+- **Approvals.** With `approvals: on-request` (any mode but `full`), launches pass `--permission-prompts host --permission-prompt-tool mcp__agent_bridge__approve` instead of `none`. Each call that would prompt reaches the bridge's `approve` tool, which writes the job's approval mailbox like the agy hook (`commandExecution` for shell, `fileChange` for edits, `permissions` otherwise), and the job reports `pendingApproval`. `accept` and `acceptForSession` allow that call; `decline`, `cancel` and timeout deny it with a reason. `read` uses `--permission-mode default` and still denies edits and shell. `write` asks before shell instead of denying it. Claude Code itself still allows harmless commands (for example `echo`, or `mkdir` inside the workspace in `acceptEdits`) without a prompt.
 - **Models.** Any CLI model alias (`opus`, `sonnet`, `haiku`, `opusplan`, `sonnet[1m]`, ...) or full model ID: one token of letters, digits and `._:[]@-` that starts with a letter or digit. The CLI rejects unknown models. IDs starting with `gpt-` or `gemini-` are rejected up front, because `claude` cannot run other vendors' models. The default is `sonnet`. `effort` accepts `low`, `medium`, `high`, `xhigh` and `max`. `transport` is not used.
 - **Quota.** `claude_usage` runs the zero-token `claude -p /usage` probe. Live `rate_limit_event` updates refresh the 5-hour and weekly windows during a job. Only a `rejected` status pauses the plan-wide `claude` scope (every model shares one pool). Warning statuses do not pause. A usage-limit result with no known reset becomes a plain error, not a pause.
 

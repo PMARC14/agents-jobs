@@ -1,5 +1,5 @@
 import type { StdinAction, StdinHandler, StdinPlan, SteerResult } from '../../jobs/stdin.js';
-import { BRIDGE_TOOLS } from './constants.js';
+import { APPROVAL_TOOL, BRIDGE_TOOLS } from './constants.js';
 
 export type ClaudeMode = 'read' | 'write' | 'trusted' | 'full';
 
@@ -10,6 +10,8 @@ export interface ClaudeArgsOptions {
   mcpConfigPath: string;
   addDirs?: string[];
   resumeSession?: string;
+  /** on-request sends every permission prompt to the orchestrator through the bridge. */
+  approvals?: 'never' | 'on-request';
 }
 
 /** One stream-json user message, newline terminated. */
@@ -19,15 +21,20 @@ export const claudeUserLine = (text: string): string =>
 const SHELL_TOOLS = ['Bash', 'PowerShell'];
 const READ_DENIED_TOOLS = ['Edit', 'Write', 'NotebookEdit', ...SHELL_TOOLS];
 
-/** Arguments after the executable. The prompt goes on stdin, not argv. */
+/**
+ * Arguments after the executable. The prompt goes on stdin, not argv. With on-request approvals,
+ * read mode still never edits or runs shell; write mode asks before shell instead of denying it;
+ * anything else that would prompt goes to the orchestrator.
+ */
 export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
+  const ask = opts.approvals === 'on-request' && opts.mode !== 'full';
   const args = [
     '-p',
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
     '--verbose',
     '--settings', JSON.stringify({ disableAllHooks: true }),
-    '--permission-prompts', 'none',
+    ...(ask ? ['--permission-prompts', 'host', '--permission-prompt-tool', APPROVAL_TOOL] : ['--permission-prompts', 'none']),
     '--mcp-config', opts.mcpConfigPath,
     '--strict-mcp-config',
   ];
@@ -37,19 +44,21 @@ export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
     case 'read':
       // Not plan mode: plan mode denies the bridge tools even when allowed. dontAsk allows Read, Glob, Grep and
       // the allowed bridge tools and denies the rest; the explicit deny list (which beats allow) keeps edits and
-      // shell out of read mode, matching agy.
+      // shell out of read mode, matching agy. With on-request, default mode sends other prompts to the orchestrator.
       args.push(
-        '--permission-mode', 'dontAsk',
+        '--permission-mode', ask ? 'default' : 'dontAsk',
         '--disallowedTools', ...READ_DENIED_TOOLS,
         '--allowedTools', ...BRIDGE_TOOLS
       );
       break;
     case 'write':
-      args.push(
-        '--permission-mode', 'acceptEdits',
-        '--disallowedTools', ...SHELL_TOOLS,
-        '--allowedTools', ...BRIDGE_TOOLS
-      );
+      if (ask) args.push('--permission-mode', 'acceptEdits', '--allowedTools', ...BRIDGE_TOOLS);
+      else
+        args.push(
+          '--permission-mode', 'acceptEdits',
+          '--disallowedTools', ...SHELL_TOOLS,
+          '--allowedTools', ...BRIDGE_TOOLS
+        );
       break;
     case 'trusted':
       args.push('--permission-mode', 'acceptEdits', '--allowedTools', ...SHELL_TOOLS, ...BRIDGE_TOOLS);
@@ -71,13 +80,14 @@ export function bridgeMcpConfig(opts: {
   bridgeEntry: string;
   home: string;
   jobId: string;
+  approvals?: boolean;
 }): string {
   return JSON.stringify({
     mcpServers: {
       agent_bridge: {
         command: opts.nodePath,
         args: [opts.bridgeEntry],
-        env: { AGENTS_JOBS_HOME: opts.home, AGENT_JOB_ID: opts.jobId },
+        env: { AGENTS_JOBS_HOME: opts.home, AGENT_JOB_ID: opts.jobId, ...(opts.approvals ? { AGENTS_JOBS_APPROVALS: '1' } : {}) },
       },
     },
   });
