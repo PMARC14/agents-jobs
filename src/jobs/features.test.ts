@@ -66,17 +66,14 @@ test('stall reports and clears on output, and kill permits requeue', async () =>
 });
 
 test('idempotency reuses jobs and high usage remains advisory', async () => {
-  const f = fixture(); let reads = 0; let used = 95;
-  const connector = { ...fakeConnector(f.script), async usagePercent() { reads++; return used; } };
-  const manager = new JobManager(connector, f.config);
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
     const first = await manager.start({ prompt: 'hello', cwd: f.home, idempotencyKey: 'same' });
     const again = await manager.start({ prompt: 'other', cwd: f.home, idempotencyKey: 'same' });
     assert.equal(again.jobId, first.jobId);
     await manager.start({ prompt: 'x', cwd: f.home });
-    used = 0;
     await manager.start({ prompt: 'x', cwd: f.home });
-    assert.equal(reads, 0);
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
@@ -129,7 +126,7 @@ test('stopped failure categories and partial output are persisted', async () => 
 });
 
 test('concurrent idempotency keys create only one job and unknown usage fails open', async () => {
-  const f = fixture(); const manager = new JobManager({ ...fakeConnector(f.script), async usagePercent() { return undefined; } }, f.config);
+  const f = fixture(); const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
     const jobs = await Promise.all(Array.from({ length: 3 }, () => manager.start({ prompt: 'hello', cwd: f.home, idempotencyKey: 'one' })));
     assert.equal(new Set(jobs.map(job => job.jobId)).size, 1);

@@ -153,8 +153,6 @@ export interface Connector {
     state?: ConnectorDetectState;
   }>;
   models(): Promise<string[]>;
-  /** Usage for the resolved model's quota pool; omitted model means the connector default. */
-  usagePercent?(model?: string): Promise<number | undefined>;
   /** Shared quota scope for a model (omission uses the connector default). Without this hook,
    * model-less quota errors pause the connector and named errors pause that model. */
   quotaPauseScope?(model?: string): string;

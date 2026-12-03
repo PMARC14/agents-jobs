@@ -155,3 +155,21 @@ test('battery readers reuse timestamped power state without taking the usage loc
     assert.equal(probes, 2, 'battery does not extend quota freshness past the battery interval');
   } finally { fs.linkSync = original; syncBuiltinESMExports(); f.cleanup(); }
 });
+
+test('a live update written while a probe runs is not overwritten by the probe', async () => {
+  const f = fixture();
+  let clock = 1_000_000;
+  const opts = { home: f.home, onBattery: false, now: () => clock };
+  const cache = join(f.home, 'cache', 'fake-usage.json');
+  const live = { takenAt: 0, ok: true, raw: null, parsed: { percent: 70 } };
+  const result = await getUsage('fake', async () => {
+    clock += 1000;
+    live.takenAt = clock;
+    writeFileSync(cache, JSON.stringify(live));
+    clock += 1000;
+    return { ok: true, raw: 'probe', parsed: { percent: 40 } };
+  }, opts);
+  assert.equal((result?.parsed as { percent: number }).percent, 70);
+  assert.equal(JSON.parse(readFileSync(cache, 'utf8')).parsed.percent, 70);
+  f.cleanup();
+});

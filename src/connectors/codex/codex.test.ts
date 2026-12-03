@@ -65,7 +65,6 @@ test('Codex detection, usage guard and usage tool share one disk probe across co
       b = make();
     assert.equal((await a.detect()).available, true);
     assert.equal(commands, 0);
-    assert.equal(await b.usagePercent(), 42);
     const tool = createUsageTool({
       id: 'codex',
       prefix: 'codex',
