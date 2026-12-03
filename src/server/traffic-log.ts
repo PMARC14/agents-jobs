@@ -2,13 +2,14 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { toMcpError } from './errors.js';
@@ -167,6 +168,18 @@ export class TrafficLog {
       size: 0,
       summary: bounded(JSON.stringify(describeError(error)), this.full ? 16384 : 4096),
     });
+  }
+  /** Delete rotated traffic logs no server has written for maxAgeMs; per-pid files are never reused. */
+  prune(maxAgeMs = 3 * 24 * 60 * 60 * 1000, now = Date.now()) {
+    const dir = dirname(this.path), own = basename(this.path);
+    let names: string[];
+    try { names = readdirSync(dir); } catch { return; }
+    for (const name of names) {
+      if (name.startsWith(own) || !/^[\w.-]+-\d+\.ndjson(\.[12])?$/.test(name)) continue;
+      try {
+        if (now - statSync(join(dir, name)).mtimeMs > maxAgeMs) unlinkSync(join(dir, name));
+      } catch { /* Another server pruned or is writing it. */ }
+    }
   }
   tail(lines: number) {
     // Read at most the three bounded files, oldest first. No worker files are read.

@@ -238,6 +238,7 @@ async function main() {
   process.stdout.once('error', disconnect);
   await server.connect(transport);
   Logger.debug('agents-jobs listening on stdio');
+  trafficLog.prune();
   // Discovery must be served before recovery/lock/process inspection can delay startup.
   // Job tools and task handlers await the same idempotent initialization promise.
   // A locked job record must not take the server down; each manager's start can be retried.
