@@ -191,14 +191,6 @@ export class CodexConnector implements Connector {
     return local.available ? local : (snapshot?.parsed ?? local);
   }
 
-  async usagePercent(_model?: string): Promise<number | undefined> {
-    const usage = await this.usage();
-    const values = [usage.fiveHour?.usedPercent, usage.weekly?.usedPercent].filter(
-      (value): value is number => typeof value === 'number'
-    );
-    return values.length ? Math.max(...values) : undefined;
-  }
-
   private async checkLogin(
     command: string,
     explicit = false

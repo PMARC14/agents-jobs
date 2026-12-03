@@ -350,7 +350,6 @@ test('detect, quota guard and usage tool share the machine cache and failure bac
   };
   const c = new AgyConnector(options);
   assert.equal((await c.detect()).available, true);
-  assert.equal(await c.usagePercent(), 25);
   const quota = await fetchAgyQuota({ usageCache, now, run: options.runUsage });
   assert.equal(quota.available, true);
   assert.equal(calls, 1);
@@ -367,123 +366,6 @@ test('detect, quota guard and usage tool share the machine cache and failure bac
   now++;
   await c.detect();
   assert.equal(calls, 3);
-});
-
-test('usagePercent returns max used percent across 5h and weekly for Gemini model group', async () => {
-  const usageJsonWeeklyMax = JSON.stringify({
-    status: 'SUCCESS',
-    command: {
-      data: {
-        groups: [
-          {
-            name: 'Gemini Models',
-            buckets: [
-              {
-                id: 'gemini-weekly',
-                window: 'weekly',
-                remaining_fraction: 0.75, // 25% used
-                reset_time: '2026-11-01T00:17:22Z',
-              },
-              {
-                id: 'gemini-5h',
-                window: '5h',
-                remaining_fraction: 0.98, // 2% used
-                reset_time: '2026-10-31T20:39:33Z',
-              },
-            ],
-          },
-          {
-            name: 'Claude and GPT models',
-            buckets: [
-              {
-                id: '3p-weekly',
-                window: 'weekly',
-                remaining_fraction: 0.05, // 95% used (should NOT be used, jobs use Gemini)
-                reset_time: '2026-11-07T15:48:01Z',
-              },
-            ],
-          },
-        ],
-      },
-    },
-  });
-
-  const c1 = new AgyConnector({
-    usageCache: testUsageCache(),
-    runUsage: async () => usageJsonWeeklyMax,
-  });
-  const percent1 = await c1.usagePercent();
-  assert.equal(percent1, 25);
-
-  const usageJson5hMax = JSON.stringify({
-    status: 'SUCCESS',
-    command: {
-      data: {
-        groups: [
-          {
-            name: 'Gemini Models',
-            buckets: [
-              {
-                id: 'gemini-weekly',
-                window: 'weekly',
-                remaining_fraction: 0.75, // 25% used
-                reset_time: '2026-11-01T00:17:22Z',
-              },
-              {
-                id: 'gemini-5h',
-                window: '5h',
-                remaining_fraction: 0.15, // 85% used
-                reset_time: '2026-10-31T20:39:33Z',
-              },
-            ],
-          },
-        ],
-      },
-    },
-  });
-
-  const c2 = new AgyConnector({
-    usageCache: testUsageCache(),
-    runUsage: async () => usageJson5hMax,
-  });
-  const percent2 = await c2.usagePercent();
-  assert.equal(percent2, 85);
-});
-
-test('usagePercent returns undefined on any error', async () => {
-  // Scenario 1: runUsage throws
-  const cErr = new AgyConnector({
-    usageCache: testUsageCache(),
-    runUsage: async () => {
-      throw new Error('timed out');
-    },
-  });
-  assert.equal(await cErr.usagePercent(), undefined);
-
-  // Scenario 2: malformed JSON
-  const cBadJson = new AgyConnector({
-    usageCache: testUsageCache(),
-    runUsage: async () => 'not a json string',
-  });
-  assert.equal(await cBadJson.usagePercent(), undefined);
-
-  // Scenario 3: error status / sign in required
-  const cSign = new AgyConnector({
-    usageCache: testUsageCache(),
-    runUsage: async () => JSON.stringify({ status: 'ERROR', response: 'please sign in' }),
-  });
-  assert.equal(await cSign.usagePercent(), undefined);
-
-  // Scenario 4: empty groups
-  const cEmpty = new AgyConnector({
-    usageCache: testUsageCache(),
-    runUsage: async () =>
-      JSON.stringify({
-        status: 'SUCCESS',
-        command: { data: { groups: [] } },
-      }),
-  });
-  assert.equal(await cEmpty.usagePercent(), undefined);
 });
 
 test('bridge preamble requires a global entry; worker identity is supplied only in spawn env', () => {
@@ -544,50 +426,6 @@ test('detect does not check isUnauthenticated when usage.ok is true even if raw 
   });
   const res = await c.detect();
   assert.equal(res.available, true);
-});
-
-test('usagePercent picks group matching the job model: Claude/GPT, or Gemini (including Carbon)', async () => {
-  const usageJson = JSON.stringify({
-    status: 'SUCCESS',
-    command: {
-      data: {
-        groups: [
-          {
-            name: 'Gemini Models',
-            buckets: [
-              {
-                window: '5h',
-                remaining_fraction: 0.8,
-                reset_time: '2026-11-08T00:00:00Z',
-              },
-            ],
-          },
-          {
-            name: 'Claude and GPT models',
-            buckets: [
-              {
-                window: '5h',
-                remaining_fraction: 0.4,
-                reset_time: '2026-11-08T00:00:00Z',
-              },
-            ],
-          },
-        ],
-      },
-    },
-  });
-  const c = new AgyConnector({
-    usageCache: testUsageCache(),
-    runUsage: async () => usageJson,
-  });
-  // Default (Gemini): 100 - 80 = 20%
-  assert.equal(await c.usagePercent(), 20);
-  assert.equal(await c.usagePercent('gemini-4-hydrogen-high'), 20);
-  // Claude / GPT (3p): 100 - 40 = 60%
-  assert.equal(await c.usagePercent('claude-3-7-sonnet'), 60);
-  assert.equal(await c.usagePercent('gpt-4o'), 60);
-  // Carbon shares the Gemini group: 20%
-  assert.equal(await c.usagePercent('gemini-4-carbon'), 20);
 });
 
 test('detect caches --version across invocations within the usage interval', async () => {

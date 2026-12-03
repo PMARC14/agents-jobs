@@ -8,10 +8,8 @@ import { processStartTime, safeSpawn } from './proc.js';
 
 test('advisory usage never refuses launches or follow-ups', async t => {
   const f = fixture();
-  let reads = 0;
   f.config.connectors.codex = { defaultModel: 'gemini' };
-  const connector = { ...fakeConnector(f.script), async usagePercent() { reads++; return 100; } };
-  const manager = new JobManager(connector, f.config);
+  const manager = new JobManager(fakeConnector(f.script), f.config);
   t.mock.method(manager as any, 'pump', async () => {});
   const options = { cwd: f.home, prompt: 'p' };
   try {
@@ -20,7 +18,6 @@ test('advisory usage never refuses launches or follow-ups', async t => {
     manager.store.create(meta(f.home, { id: 'original', state: 'completed', model: 'carbon', sessionId: 'native' }), 'first');
     const resumed = await manager.start(options, 'original');
     assert.equal(manager.store.get(resumed.jobId).model, 'carbon');
-    assert.equal(reads, 0, 'launches do not probe quota to decide whether to proceed');
   } finally { await manager.dispose(); f.cleanup(); }
 });
 

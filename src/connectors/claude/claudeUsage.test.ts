@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { observe } from '../../jobs/scheduling.js';
@@ -162,4 +162,13 @@ test('claude usage: recordRateLimit ignores events without windows and survives 
     writeFileSync(path, '{ not json');
     recordRateLimit(home, live(0.2), NOW);
     assert.equal(cacheOf(home).parsed.fiveHour.usedPercent, 20);
+  }));
+
+test('claude usage: a live event clears an older probe failure', () =>
+  withHome(async home => {
+    const failure = join(home, 'cache', 'claude-usage.failure.json');
+    mkdirSync(join(home, 'cache'), { recursive: true });
+    writeFileSync(failure, JSON.stringify({ takenAt: NOW - 1000, ok: false, raw: 'network', parsed: null }));
+    recordRateLimit(home, live(0.3), NOW);
+    assert.equal(existsSync(failure), false);
   }));

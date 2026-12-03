@@ -232,46 +232,6 @@ export class AgyConnector implements Connector {
     };
   }
 
-  /**
-   * Returns the max used percent across the 5-hour and weekly windows of the
-   * model group matching the job's model. Claude/GPT jobs use 3p;
-   * others (Gemini, including Carbon) use the Gemini group.
-   * Returns undefined on any error.
-   */
-  async usagePercent(model?: string): Promise<number | undefined> {
-    try {
-      const quota = await fetchAgyQuota({
-        run: this.runUsage,
-        now: this.now(),
-        usageCache: this.usageCache,
-      });
-      if (!quota?.available) return undefined;
-      const scope = this.quotaPauseScope(model);
-      let group: UsageGroup | undefined;
-      if (scope === '3p') {
-        group =
-          quota.groups.find(g => g.short === '3p') ??
-          quota.groups.find(g => /claude|gpt/i.test(g.name));
-      } else {
-        group =
-          quota.groups.find(g => g.short === 'gem') ??
-          quota.groups.find(g => /gemini/i.test(g.name));
-      }
-      group = group ?? quota.groups[0];
-      if (!group) return undefined;
-      const percents: number[] = [];
-      if (typeof group.fiveHour?.usedPercent === 'number') {
-        percents.push(group.fiveHour.usedPercent);
-      }
-      if (typeof group.weekly?.usedPercent === 'number') {
-        percents.push(group.weekly.usedPercent);
-      }
-      return percents.length ? Math.max(...percents) : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
   activity(event: unknown): string | undefined {
     const data = event as { event?: unknown; step_update?: { tool_name?: unknown }; result?: { response?: unknown } } | null;
     const tool = data?.step_update?.tool_name;

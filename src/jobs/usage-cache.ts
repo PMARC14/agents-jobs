@@ -131,11 +131,15 @@ export async function getUsage<T>(
       try { if (await onBattery({ ...opts, home })) return saved; } catch { /* Power status unavailable: normal TTL. */ }
     }
     let result: UsageProbe<T>;
+    // Wall clock, not opts.now: callers may pass a fixed time, and the live writer's file time is real.
+    const probeStarted = Date.now();
     try { result = await probe(); }
     catch (error) { result = { ok: false, raw: String((error as Error)?.message ?? error), parsed: saved?.parsed ?? null }; }
     const latest = readSnapshot<T>(path);
     // A newer successful writer (including an older server) wins over a failed in-flight probe.
     if (!result.ok && latest?.ok && latest.takenAt > (saved?.takenAt ?? -Infinity)) return latest;
+    // A live update written while the probe ran (Claude's rate_limit_event) is newer than the probe.
+    if (latest?.ok && (() => { try { return statSync(path).mtimeMs >= probeStarted; } catch { return false; } })()) return latest;
     const snapshot: UsageSnapshot<T> = { takenAt: now(), ok: result.ok, raw: result.raw ?? null, parsed: result.parsed ?? latest?.parsed ?? saved?.parsed ?? null };
     atomicWrite(!result.ok && latest?.ok ? failurePath : path, JSON.stringify(snapshot));
     if (result.ok) {

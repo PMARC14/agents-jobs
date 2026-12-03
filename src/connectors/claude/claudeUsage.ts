@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnCommand } from '../../server/processSpawner.js';
@@ -128,4 +128,6 @@ export function recordRateLimit(home: string, info: RateLimitInfo, nowMs: number
   const parsed = { ...(valid && previous.parsed && typeof previous.parsed === 'object' ? previous.parsed : {}), ...windows };
   mkdirSync(dir, { recursive: true });
   atomicWrite(path, JSON.stringify({ takenAt: nowMs, ok: true, raw: valid ? previous.raw : null, parsed }));
+  // Live windows prove the plan works; an older probe failure must no longer win the read.
+  try { rmSync(join(dir, `${SOURCE}-usage.failure.json`), { force: true }); } catch { /* Advisory cache. */ }
 }
