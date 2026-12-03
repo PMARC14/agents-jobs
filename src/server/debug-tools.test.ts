@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { runSelftest } from './debug-tools.js';
 import { TrafficLog, installRequestErrorReporting } from './traffic-log.js';
 import {
@@ -177,6 +177,25 @@ test('traffic log redacts task arrays and unknown string fields', () => {
       log.message('in', { method: 'tools/call', params: { name: 'fake', arguments: args } });
     assert.doesNotMatch(log.tail(10).join(' '), /secret/);
     assert.match(log.tail(10).join(' '), /redacted/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('traffic log prune removes only stale per-pid logs from other servers', () => {
+  const home = mkdtempSync(join(tmpdir(), 'traffic-prune-'));
+  try {
+    const log = new TrafficLog('agents', home);
+    log.error('start', new Error('x'));
+    const dir = join(home, 'logs');
+    for (const name of ['agents-1.ndjson', 'agents-1.ndjson.1', 'agents-2.ndjson', 'notes.txt'])
+      writeFileSync(join(dir, name), '{}\n');
+    const old = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
+    for (const name of ['agents-1.ndjson', 'agents-1.ndjson.1', 'notes.txt', basename(log.path)])
+      utimesSync(join(dir, name), old, old);
+    log.prune();
+    const left = readdirSync(dir).sort();
+    assert.deepEqual(left, ['agents-2.ndjson', `agents-${process.pid}.ndjson`, 'notes.txt'].sort());
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

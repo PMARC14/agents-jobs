@@ -55,7 +55,7 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 | `<p>_usage` | Read cached quota, used percentages, reset times and meters, plus the advisory `scheduling` summary. |
 | `health` | Check state, models and capabilities for all connectors. |
 | `selftest` | Check every prefix with isolated fake jobs over stdio. |
-| `debug_log` | Read the bounded, redacted server traffic log. |
+| `debug_log` | Read the bounded, redacted server traffic log (one per server process; logs idle for 3 days are deleted at server start). |
 
 Management tools look up `jobId` in the shared store and dispatch to its connector. Connector prefixes apply only to launch and usage. Recent/live list entries contain `jobId`, `connector`, `label`, `state`, `model` and elapsed or finished time. Single-job status adds `reason`, `effort`, elapsed seconds, latest `seq`, `capabilities`, pending input, worktree path and one activity line of at most 200 characters.
 
