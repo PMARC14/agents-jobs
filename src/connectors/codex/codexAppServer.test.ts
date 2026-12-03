@@ -331,7 +331,7 @@ test('app-server cancel falls back after three seconds if interrupt is ignored',
   }
 });
 
-test('app-server rejects foreign control, blank messages and non-completion steer errors', async () => {
+test('app-server: a foreign server cannot steer; blank messages and non-completion steer errors are rejected', async () => {
   const f = setup();
   const foreign = new JobManager(f.manager.connector, f.config);
   try {
@@ -342,7 +342,7 @@ test('app-server rejects foreign control, blank messages and non-completion stee
     });
     await f.ready(jobId);
     await assert.rejects(() => foreign.steer(jobId, 'hello'), /owning server/);
-    await assert.rejects(() => foreign.respond(jobId, 'accept'), /owning server/);
+    assert.deepEqual(await foreign.respond(jobId, 'accept'), { responded: false, expired: true }, 'nothing pending, as for the owner');
     await assert.rejects(() => f.manager.steer(jobId, '  '), /blank/);
     await assert.rejects(() => f.manager.steer(jobId, 'hello'), /Steering is disabled/);
     assert.equal(f.messages().filter(m => m.method === 'turn/start').length, 1);

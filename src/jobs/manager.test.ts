@@ -53,7 +53,6 @@ test('two managers own their jobs exclusively and share the machine limit across
     const two = await b.start({ prompt: JSON.stringify({ log, waitMs: 500 }), cwd: f.home });
     const three = await a.start({ prompt: JSON.stringify({ log, waitMs: 500 }), cwd: f.home });
     assert.equal(two.state, 'queued');
-    await assert.rejects(() => observer.cancel(one.jobId), /owning server/);
     assert.equal((await observer.result(one.jobId)).state, 'running');
     let peak = 0;
     await until(() => {
@@ -681,6 +680,76 @@ test('a job that resumes a session no job started does not own it', async () => 
     assert.equal(manager.store.get(fresh.jobId).ownSession, true);
   } finally {
     await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('another server stops a running job through its owner and ends a queued one directly', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    await other.initialize();
+    const gate = join(f.home, 'gate');
+    const running = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+    await until(() => owner.store.get(running.jobId).state === 'running');
+    const queued = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+    assert.equal(owner.store.get(queued.jobId).state, 'queued', 'one slot: the second job waits');
+    const ended = await other.cancel(queued.jobId) as { state: string };
+    assert.equal(ended.state, 'killed');
+    const stopped = await other.cancel(running.jobId) as { state: string };
+    assert.equal(stopped.state, 'killed');
+    assert.equal(owner.store.get(running.jobId).reason, 'cancelled');
+    assert.equal(existsSync(join(owner.store.dir(running.jobId), 'control.json')), false, 'the owner consumed the request');
+  } finally {
+    await owner.dispose();
+    await other.dispose();
+    f.cleanup();
+  }
+});
+
+test('another server delivers a mailbox approval decision to the worker', async () => {
+  const f = fixture();
+  const connector = () => ({ ...fakeConnector(f.script, 'agy'), approvalMailbox: true });
+  const owner = new JobManager(connector(), f.config);
+  const other = new JobManager(connector(), f.config);
+  try {
+    await owner.initialize();
+    await other.initialize();
+    const gate = join(f.home, 'gate');
+    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home, approvals: 'on-request' });
+    await until(() => owner.store.get(jobId).state === 'running');
+    const dir = owner.store.dir(jobId);
+    writeFileSync(join(dir, 'approval.json'), JSON.stringify({ id: 'a1', kind: 'commandExecution', summary: 'Bash: ls', requestedAt: Date.now(), timeoutMs: 60000 }));
+    await until(() => owner.store.get(jobId).pendingApproval?.id === 'a1');
+    assert.deepEqual(await other.respond(jobId, 'accept'), { responded: true });
+    const { readAnswerFile } = await import('./question-claim.js');
+    assert.equal(readAnswerFile(join(dir, 'answer-approval-a1.json')), 'accept');
+    writeFileSync(gate, '');
+  } finally {
+    await owner.dispose();
+    await other.dispose();
+    f.cleanup();
+  }
+});
+
+test('the owner ignores and removes a stop request older than its caller would wait', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    const gate = join(f.home, 'gate');
+    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+    await until(() => owner.store.get(jobId).state === 'running');
+    const control = join(owner.store.dir(jobId), 'control.json');
+    writeFileSync(control, JSON.stringify({ kind: 'stop', requestedAt: Date.now() - 600_000 }));
+    await until(() => !existsSync(control));
+    assert.equal(owner.store.get(jobId).state, 'running', 'a void request does not stop the job');
+    writeFileSync(gate, '');
+    await until(() => owner.store.get(jobId).state === 'completed');
+  } finally {
+    await owner.dispose();
     f.cleanup();
   }
 });
