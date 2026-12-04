@@ -158,7 +158,12 @@ export async function getUsage<T>(
     const probeStarted = Date.now();
     try { result = await probe(); }
     catch (error) { result = { ok: false, raw: String((error as Error)?.message ?? error), parsed: saved?.parsed ?? null }; }
-    const unwritten = (): UsageSnapshot<T> => ({ takenAt: now(), ok: result.ok, raw: result.raw ?? null, parsed: result.parsed ?? saved?.parsed ?? null });
+    const unwritten = (): UsageSnapshot<T> => {
+      // Lock busy: a newer successful snapshot still beats a failed probe.
+      const latest = readSnapshot<T>(path);
+      if (!result.ok && latest?.ok && latest.takenAt > (saved?.takenAt ?? -Infinity)) return latest;
+      return { takenAt: now(), ok: result.ok, raw: result.raw ?? null, parsed: result.parsed ?? saved?.parsed ?? null };
+    };
     // Check and write under the snapshot write lock, so a live update cannot land in between.
     return withSnapshotWrite(path, () => {
       const latest = readSnapshot<T>(path);
