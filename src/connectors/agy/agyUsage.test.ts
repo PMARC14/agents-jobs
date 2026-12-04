@@ -193,6 +193,6 @@ test('negative sign-in results expire after 60s and re-probe immediately on expl
 
 test('probes and helper calls turn off the agy background updater, which opens console windows', () => {
   const env = agyUsageEnv({ PATH: 'p', AGY_CLI_DISABLE_AUTO_UPDATE: '0' });
-  assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, '1');
+  assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
   assert.equal(env.AGENTS_JOBS_PROBE, '1');
 });
