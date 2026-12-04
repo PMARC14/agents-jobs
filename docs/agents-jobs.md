@@ -201,7 +201,7 @@ Clients without MCP Tasks support (for example agy, plain Codex CLI and most oth
 - **`wait: false`:** return at once with `{ jobId, state, advisory? }` (plus the launch's own fields such as `warning`, and `delivered` for `agent_message`) without waiting for the next stop, pause, question or approval. For `agent_answer` that resumes an expired question, `jobId` is the new job. Steering messages already return immediately.
 - **`wait: true`:** wait for the next event, as before.
 - **Omitted:** use the server default. It is waiting, unless `config.json` sets `"defaultWait": false` or the environment sets `AGENTS_JOBS_WAIT=0` (`1`, `true` and `false` also work; the environment wins). Set the default for a whole client in its MCP `env`.
-- **Tasks clients:** an explicit `wait: false` also wins over automatic task creation: the client gets the plain result, not a task. The `defaultWait` setting does not suppress tasks.
+- **Tasks clients:** `wait` is ignored; every launch and advancing call becomes a task, which returns at once and wakes the client.
 
 Polling pattern: launch with `wait: false`, keep the `jobId`, then call `agent_follow` with `maxWaitSec` below the client's tool timeout (or `agent_status`) until the state is final, and read it with `agent_result`. `agent_follow` returns `timedOut: true` when the window passes with no event, so repeat it. Cancelling or timing out a follow never stops the job.
 

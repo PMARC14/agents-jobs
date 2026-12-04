@@ -209,7 +209,7 @@ test('wait is accepted by every launch and advancing schema, described for non-T
   }
 });
 
-test('a Tasks-capable client is not sent a task when it passes wait:false; otherwise it is', async () => {
+test('a Tasks-capable client always gets a task, even when it passes wait:false', async () => {
   const seen: unknown[] = [];
   const input = new PassThrough();
   const replies = new Map<number, (value: any) => void>();
@@ -254,7 +254,7 @@ test('a Tasks-capable client is not sent a task when it passes wait:false; other
     await rpc({ cwd: '.', prompt: 'x' });
     await rpc({ cwd: '.', prompt: 'x', wait: false });
     await rpc({ cwd: '.', prompt: 'x', wait: true });
-    assert.deepEqual(seen, [{}, undefined, {}]);
+    assert.deepEqual(seen, [{}, {}, {}]);
   } finally {
     await server.close();
     input.destroy();
