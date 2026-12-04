@@ -45,5 +45,5 @@ Missing numbers shipped in #25–#32. Spot-checked items are marked ✓.
    - Drop the no-op `refresh` and the agy-only `tallies`.
    - Make `agent_retry.connector` an enum.
    - Merge `agent_resume` into `agent_message`.
-9. **Cross-process control (M):** another live server can now stop any job and answer its approvals (`control.json` relays what needs the owner's process). Left: steering a foreign job, and per-worktree locks so `agent_collect` stops holding the global lock during long git calls.
+9. **Cross-process control (M):** another live server can now stop any job and answer its approvals (`control.json` relays what needs the owner's process). `agent_collect` reserves its worktree with a marker in `~/.agents-jobs/collecting/` and runs git outside the shared lock. Left: steering a foreign job.
 11. **Before Claude approvals (M): done.** A connector declares `approvalMailbox` (agy does), and the manager routes `on-request` approvals by it instead of by connector name. `eventDelivered`, the `Connector.bridgeConfig` hook and the legacy `codexCli`/`agyCli` health keys are gone. The `answer-<qid>` hard link stays: workers read it directly.

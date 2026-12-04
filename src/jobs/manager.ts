@@ -1,8 +1,8 @@
 import { bridgeSampler, answerBridge } from './bridge.js';
 import { answerApproval, hookAcknowledged, sampleApproval } from './approvals.js';
 import { HOOK_MARKER } from '../hooks/agy-pretool.js';
-import { randomUUID } from 'node:crypto';
-import { appendFileSync, readFileSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve, win32 } from 'node:path';
 import { existsSync } from 'node:fs';
 import type {
@@ -577,6 +577,29 @@ export class JobManager {
       other.id !== exceptJobId && other.worktree?.path === path && !other.worktree.removed &&
       (other.reserved || (!terminal(other) && !(other.state === 'paused' && other.pauseCleared))));
     if (busy) throw new Error(`Job ${busy.id} already continues in this worktree; wait for it to stop or stop it first`);
+    if (existsSync(this.collectMark(path)))
+      throw new Error('This worktree is being collected; retry after agent_collect returns');
+  }
+
+  /** Marker that reserves a worktree while agent_collect runs its git calls outside the shared lock. */
+  private collectMark(worktreePath: string) {
+    return join(this.config.home, 'collecting', `${createHash('sha256').update(worktreePath).digest('hex').slice(0, 16)}.json`);
+  }
+
+  /** Worktree paths reserved by live collects. Drops markers of servers that exited mid-collect. */
+  private async liveCollects(reap: boolean): Promise<Set<string>> {
+    const dir = join(this.config.home, 'collecting'), paths = new Set<string>();
+    let names: string[];
+    try { names = readdirSync(dir); } catch { return paths; }
+    for (const name of names) {
+      const file = join(dir, name);
+      try {
+        const mark = JSON.parse(readFileSync(file, 'utf8')) as { path: string; owner: Owner };
+        if (reap && !sameOwner(mark.owner, this.owner) && !(await ownerAlive(mark.owner))) { unlinkSync(file); continue; }
+        paths.add(mark.path);
+      } catch { /* Partly written or already removed. */ }
+    }
+    return paths;
   }
 
   async send(
@@ -952,6 +975,7 @@ export class JobManager {
         if (pauses.length !== saved.length) this.store.writePauses(pauses);
         let slots = jobs.filter(job => job.state === 'running' || job.reserved).length;
         const busyWorktrees = new Set(jobs.filter(job => (job.state === 'running' || job.reserved) && job.worktree && !job.worktree.removed).map(job => job.worktree!.path));
+        for (const path of await this.liveCollects(sweepForeign)) busyWorktrees.add(path);
         for (const job of jobs.reverse()) {
           if (job.connector !== this.connector.id || terminal(job)) continue;
           if (!job.owner && job.state === 'queued') {
@@ -1737,12 +1761,13 @@ export class JobManager {
     return result;
   }
 
-  // The whole collect runs under the shared lock. That is the reservation: promotion, requeue and
-  // other collects cannot start a job in this worktree while it is saved and possibly removed.
-  // Trade-off: the git calls (10 minute timeout each) stall both forks' queues while they run.
+  // The shared lock is held only to claim and to record. The claim writes a per-worktree marker that
+  // promotion, follow-ups, requeue and other collects treat as busy, so the git calls (10 minute
+  // timeout each) run without stalling every server's queue.
   async collect(jobId: string, remove: 'none' | 'worktree' | 'worktree+branch' = 'none') {
     await this.initialize();
-    return withLock(this.config.home, async () => {
+    const mark = { path: '', file: '' };
+    const job = await withLock(this.config.home, async () => {
       const job = this.store.get(jobId);
       if (!job.worktree) throw new Error('This job has no worktree');
       if (job.state === 'running' || job.reserved || job.state === 'queued')
@@ -1751,38 +1776,53 @@ export class JobManager {
         throw new Error('Only the same connector can collect a terminal job; non-terminal jobs require the owning server');
       // Requeue copies the worktree reference, so every job that points at it must be idle.
       // A paused job that was requeued will never resume and does not count.
-      const sharing = this.store
-        .list()
-        .filter(other => other.id !== job.id && other.worktree?.path === job.worktree!.path);
-      const busy = sharing.find(
+      const busy = this.store.list().find(
         other =>
-          other.reserved || (!terminal(other) && !(other.state === 'paused' && other.pauseCleared))
+          other.id !== job.id && other.worktree?.path === job.worktree!.path &&
+          (other.reserved || (!terminal(other) && !(other.state === 'paused' && other.pauseCleared)))
       );
       if (busy)
         throw new Error(`Job ${busy.id} still uses this worktree; wait for it to stop first`);
-      const root = job.worktree.root;
+      if ((await this.liveCollects(true)).has(job.worktree.path))
+        throw new Error('This worktree is already being collected');
+      mark.path = job.worktree.path;
+      mark.file = this.collectMark(mark.path);
+      mkdirSync(dirname(mark.file), { recursive: true });
+      atomicWrite(mark.file, JSON.stringify({ path: mark.path, jobId, owner: this.owner, ts: Date.now() }));
+      return job;
+    });
+    try {
+      const worktree = job.worktree!;
+      const root = worktree.root;
       const start = Date.now();
       const before = await mainCheckoutState(root, this.config.home).catch(() => undefined);
-      const result = await collectWorktree(job.worktree, this.store.path(jobId, 'patch'), remove, this.config.home);
+      const result = await collectWorktree(worktree, this.store.path(jobId, 'patch'), remove, this.config.home);
       if (result.gitDirTampered && result.warning) this.logger.warn(`Job ${jobId}: ${result.warning}`);
       const after = before && await mainCheckoutState(root, this.config.home, Object.keys(before.entries)).catch(() => undefined);
-      if (before && after) {
-        const diff = diffMainCheckout(before, after);
-        if (diff.changed.length || diff.headMoved) {
-          const horizon = start - 7 * 86400000;
-          atomicWrite(this.collectWindows, JSON.stringify([...this.readWindows().filter(window => window.end > horizon), { start, end: Date.now(), root, ...diff }]));
+      return await withLock(this.config.home, async () => {
+        if (before && after) {
+          const diff = diffMainCheckout(before, after);
+          if (diff.changed.length || diff.headMoved) {
+            const horizon = start - 7 * 86400000;
+            atomicWrite(this.collectWindows, JSON.stringify([...this.readWindows().filter(window => window.end > horizon), { start, end: Date.now(), root, ...diff }]));
+          }
         }
-      }
-      if (job.worktree.removed && job.state === 'paused') job.pauseCleared = true;
-      this.store.write(job);
-      if (job.worktree.removed)
-        for (const other of sharing) {
-          if (!other.worktree) continue;
-          other.worktree.removed = true;
-          this.store.write(other);
-        }
-      return result;
-    });
+        // Re-read: other fields may have changed while the git calls ran; only the worktree is ours.
+        const fresh = this.store.get(jobId);
+        fresh.worktree = worktree;
+        if (worktree.removed && fresh.state === 'paused') fresh.pauseCleared = true;
+        this.store.write(fresh);
+        if (worktree.removed)
+          for (const other of this.store.list()) {
+            if (other.id === jobId || other.worktree?.path !== mark.path) continue;
+            other.worktree.removed = true;
+            this.store.write(other);
+          }
+        return result;
+      });
+    } finally {
+      try { unlinkSync(mark.file); } catch { /* Reaped or never written. */ }
+    }
   }
 
   async dispose(): Promise<void> {

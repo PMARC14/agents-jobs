@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fixture, fakeConnector, meta } from './test-helpers.js';
+import { fixture, fakeConnector, meta, until } from './test-helpers.js';
+import { withLock } from './lock.js';
 import { JobManager } from './manager.js';
 import { runCommand, runCommandBuffer } from './proc.js';
 import { createWorktree, collectWorktree, sanitizeLabel } from './worktree.js';
@@ -183,4 +184,54 @@ test('worktree operations disable hooks and configured filters while preserving 
     assert.equal(existsSync(hookMarker), false);
     assert.equal(existsSync(filterMarker), false);
   } finally { f.cleanup(); }
+});
+
+test('a collect marker reserves its worktree; markers of exited servers are reaped', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    const { root } = await repo(f.home);
+    const worktree = await createWorktree(root, 'marked', 'marked', 'codex', f.home);
+    manager.store.create(meta(f.home, { id: 'done', state: 'failed', worktree, owner: (manager as any).owner }), 'first');
+    const mark = (manager as any).collectMark(worktree.path) as string;
+    mkdirSync(join(f.home, 'collecting'), { recursive: true });
+    // A live collect elsewhere: requeue, a second collect and promotion all treat the worktree as busy.
+    writeFileSync(mark, JSON.stringify({ path: worktree.path, jobId: 'done', owner: (manager as any).owner, ts: Date.now() }));
+    await assert.rejects(manager.requeue('done'), /being collected/);
+    await assert.rejects(manager.collect('done'), /already being collected/);
+    manager.store.create(meta(f.home, { id: 'waiting', state: 'queued', worktree }), 'second');
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.equal(manager.store.get('waiting').state, 'queued', 'promotion skips a worktree being collected');
+    await manager.cancel('waiting');
+    // A marker left by a server that exited mid-collect does not block the next collect.
+    writeFileSync(mark, JSON.stringify({ path: worktree.path, jobId: 'done', owner: { pid: 2147483647, startTime: 'gone' }, ts: Date.now() }));
+    writeFileSync(join(worktree.path, 'tracked.txt'), 'collected past a dead marker\n');
+    const result = await manager.collect('done');
+    assert.match(result.patch, /collected past a dead marker/);
+    assert.equal(existsSync(mark), false, 'collect removes its marker');
+  } finally { await manager.dispose(); f.cleanup(); }
+});
+
+test('collect runs its git calls without holding the shared lock', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    const { root, git } = await repo(f.home);
+    const worktree = await createWorktree(root, 'slow', 'slow', 'codex', f.home);
+    manager.store.create(meta(f.home, { id: 'slow', state: 'completed', worktree }), 'first');
+    // Every git status/diff in the worktree waits on this hook, keeping collect inside its git calls.
+    const hook = join(f.home, 'slow-fsmonitor.sh');
+    writeFileSync(hook, '#!/bin/sh\nsleep 1\nexit 1\n');
+    await git('config', 'core.fsmonitor', hook.replace(/\\/g, '/'));
+    writeFileSync(join(worktree.path, 'tracked.txt'), 'slow collect\n');
+    let finished = false;
+    const collecting = manager.collect('slow').finally(() => { finished = true; });
+    const mark = (manager as any).collectMark(worktree.path) as string;
+    await until(() => existsSync(mark), 'collect claimed its worktree');
+    await withLock(f.home, async () => {});
+    assert.equal(finished, false, 'the shared lock was free while collect ran git');
+    assert.match((await collecting).patch, /slow collect/);
+  } finally { await manager.dispose(); f.cleanup(); }
 });
