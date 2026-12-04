@@ -49,7 +49,7 @@ function isAgentsMcpCall(name: string, args: Record<string, unknown>): boolean {
 export function isOtherMcpCall(name: string, args: Record<string, unknown>): boolean {
   if (name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource')
     return (args.ServerName ?? args.serverName) !== 'agent_bridge';
-  return /^mcp_{1,2}/i.test(name) && !/^mcp_{1,2}agent_bridge_{1,2}/i.test(name);
+  return /^mcp_{1,2}/i.test(name) && !/^mcp_{1,2}agent_bridge_{1,2}(?:ask_orchestrator|report_progress)$/i.test(name);
 }
 
 export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {

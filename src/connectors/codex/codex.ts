@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { codexBridge } from './codexBridge.js';
@@ -25,7 +25,7 @@ type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => strin
 const runMcpList: McpListRunner = (exe, cwd, env) => {
   // Only the Codex CLI itself: on Windows any other file (a test's fake worker script) would open
   // in its associated app.
-  if (!/^codex(\.exe|\.cmd)?$/i.test(basename(exe))) return null;
+  if (!/^codex/i.test(basename(exe)) || /\.[cm]?js$/i.test(exe)) return null;
   // A missing binary cannot run a worker either; the launch reports that error itself.
   if (isAbsolute(exe) && !existsSync(exe)) return null;
   return runCommandSync(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000 });
@@ -46,7 +46,10 @@ export const clearMcpListCache = () => listed.clear();
  * worker's own bridge is disabled, because no Codex mode limits what MCP tools do.
  */
 export function orchestratorServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, run: McpListRunner = runMcpList, now = Date.now(), all = false): string[] {
-  const key = [exe, cwd, env.CODEX_HOME ?? ''].join('\u0000');
+  // An edited user or project config invalidates the listing at once.
+  const stamp = [join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'), join(cwd, '.codex', 'config.toml')]
+    .map(file => { try { return String(statSync(file).mtimeMs); } catch { return '-'; } });
+  const key = [exe, cwd, env.CODEX_HOME ?? '', ...stamp].join('\u0000');
   const hit = listed.get(key);
   let servers: ListedServer[];
   if (hit && now - hit.at >= 0 && now - hit.at < MCP_LIST_TTL_MS) servers = hit.servers;

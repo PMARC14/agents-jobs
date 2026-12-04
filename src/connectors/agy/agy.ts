@@ -137,7 +137,10 @@ export class AgyConnector implements Connector {
     try {
       const config = JSON.parse(readFileSync(this.mcpConfigPath, 'utf8').replace(/^﻿/, ''));
       return Object.keys(config?.mcpServers ?? {}).some(name => name !== 'agents' && name !== 'agent_bridge');
-    } catch { return false; }
+    } catch (error) {
+      // Only a missing config means no servers; one agy reads but JSON.parse rejects still counts.
+      return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+    }
   }
 
   async refreshUsage(): Promise<void> {
