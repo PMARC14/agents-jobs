@@ -34,7 +34,7 @@ Missing numbers shipped in #25–#32. Spot-checked items are marked ✓.
 
 3. **One `JobManager` (L): not worth it.** Its concrete costs had small fixes (#34): a handoff retry runs on the target connector's manager, so the calling server owns the new job, and a server's connectors share one idle scan (about 54 ms of CPU per second per server, now about 5). Revisit only if per-connector state causes another bug.
 4. **Non-blocking default (M):** for clients without Tasks, default to `wait: false` and keep `agent_follow` as the only blocking wait. 2025-11-25 `task: {}` calls bypass `wait`.
-5. **Mode contract (M):** Claude `write` has no shell and no OS sandbox. Claude `read` still allows Agent, WebFetch and WebSearch, and user allow rules merge in. Codex workers keep the user's other MCP servers. Document per-connector mode capabilities, or align them.
+5. **Mode contract (M):** documented in [What a worker can do](docs/agents-jobs.md#what-a-worker-can-do). Open gaps, each a behaviour change for the owner to approve: Claude `read` allows the `Agent` tool and the user's allow rules; Claude `write` has no shell, unlike Codex and agy `write`; Codex and agy workers keep the user's other MCP servers, whose tools no mode restricts.
 6. **Quota sources (M):**
    - Connectors declare the cache source and window lookup for their pools.
    - Derive default pools from connectors, with `models.json` as an override; standalone installs get empty advisories today.
