@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnCommand } from '../../server/processSpawner.js';
 import { atomicWrite } from '../../jobs/store.js';
-import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
+import { getUsage, withSnapshotWrite, type UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { probeEnv } from '../../jobs/worker-env.js';
 import { CLAUDE_ENV_PASSTHROUGH, CLAUDE_EXE } from './constants.js';
 import {
@@ -123,11 +123,15 @@ export function recordRateLimit(home: string, info: RateLimitInfo, nowMs: number
   if (!windows.fiveHour && !windows.weekly) return;
   const dir = join(resolve(home), 'cache');
   const path = join(dir, `${SOURCE}-usage.json`);
-  const previous = existsSync(path) ? readCache(path) : undefined;
-  const valid = previous && Number.isFinite(previous.takenAt) && 'raw' in previous;
-  const parsed = { ...(valid && previous.parsed && typeof previous.parsed === 'object' ? previous.parsed : {}), ...windows };
-  mkdirSync(dir, { recursive: true });
-  atomicWrite(path, JSON.stringify({ takenAt: nowMs, ok: true, raw: valid ? previous.raw : null, parsed }));
-  // Live windows prove the plan works; an older probe failure must no longer win the read.
-  try { rmSync(join(dir, `${SOURCE}-usage.failure.json`), { force: true }); } catch { /* Advisory cache. */ }
+  // Merge under the snapshot write lock: another server's live update or a finishing probe
+  // would otherwise read the same old file and drop this event's windows. A busy lock skips
+  // this event; the next one carries current windows again.
+  withSnapshotWrite(path, () => {
+    const previous = existsSync(path) ? readCache(path) : undefined;
+    const valid = previous && Number.isFinite(previous.takenAt) && 'raw' in previous;
+    const parsed = { ...(valid && previous.parsed && typeof previous.parsed === 'object' ? previous.parsed : {}), ...windows };
+    atomicWrite(path, JSON.stringify({ takenAt: nowMs, ok: true, raw: valid ? previous.raw : null, parsed }));
+    // Live windows prove the plan works; an older probe failure must no longer win the read.
+    try { rmSync(join(dir, `${SOURCE}-usage.failure.json`), { force: true }); } catch { /* Advisory cache. */ }
+  }, () => undefined);
 }
