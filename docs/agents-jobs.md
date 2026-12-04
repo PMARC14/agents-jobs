@@ -120,6 +120,22 @@ Launching on an unavailable connector returns the same reason.
 
 Every agy launch outside `full` passes `--mode` explicitly (R10). The agy terminal sandbox in `write` blocks `~/.config` and `AppData\Roaming` except common developer-tool settings.
 
+### What a worker can do
+
+The same mode grants different powers per connector. This table is the contract; the HANDOFF lists the open gaps.
+
+| Mode | Codex | agy | Claude |
+| --- | --- | --- | --- |
+| `read` | Shell in the read-only Codex sandbox; no edits. | File-read tools and a file map; no shell, no edits. | `Read`, `Grep`, `Glob` and the `Agent` tool; no edits or shell. `WebFetch` and `WebSearch` work only where the user's allow rules permit them. |
+| `write` | Edits and shell inside the workspace (and a worktree's Git directory), in the Codex sandbox. | Edits, and shell in agy's terminal sandbox. | Edits; no shell (so no tests), and no OS sandbox. |
+| `trusted` | Edits and shell, unsandboxed. | Edits and shell, unsandboxed. | Edits and shell, unsandboxed. |
+| `full` | Everything, with no approval prompts. | Everything; permission checks bypassed. | Everything (`--dangerously-skip-permissions`). |
+
+| Also loaded | Codex | agy | Claude |
+| --- | --- | --- | --- |
+| User MCP servers | Yes, except `agents`. | Yes; `agents` loads as a zero-tool stub. | No; only the worker bridge. |
+| User config and rules | `~/.codex/config.toml`. | Global agy config and the approval hook. | Permission allow rules merge in; hooks are disabled. |
+
 Both `trusted` and `full` run unsandboxed. The supervisor has no confinement or multi-account isolation. Workers receive the allowlisted environment described in [Store and configuration](#store-and-configuration), not the full server environment. See [Worker bridge](#worker-bridge) for job identity.
 
 Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim resolution and process-tree cleanup. Agy read mode puts a file map of the job's `cwd` in the first turn, because agy 1.5.15 has no directory-listing tool and read mode denies shell commands. The map is a breadth-first walk capped at 1,500 files and depth 8; it skips VCS, dependency and build folders and does not follow links. It's left out for resumed sessions and never built for the home folder or a drive root. Agy read mode requests a recovery turn only after an empty first response or denied actions. An empty recovery response preserves earlier text.
