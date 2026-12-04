@@ -19,12 +19,13 @@ export const claudeUserLine = (text: string): string =>
   JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n';
 
 const SHELL_TOOLS = ['Bash', 'PowerShell'];
-const READ_DENIED_TOOLS = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', ...SHELL_TOOLS];
+// Agent (formerly Task) starts subagents, which read workers must not do.
+const READ_DENIED_TOOLS = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Agent', 'Task', ...SHELL_TOOLS];
 
 /**
  * Arguments after the executable. The prompt goes on stdin, not argv. With on-request approvals,
- * read mode still never edits or runs shell; write mode asks before shell instead of denying it;
- * anything else that would prompt goes to the orchestrator.
+ * read mode still never edits, runs shell or starts subagents; anything else that would prompt goes
+ * to the orchestrator. Claude has no OS sandbox, so `write` and `trusted` are the same: edits and shell.
  */
 export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
   const ask = opts.approvals === 'on-request' && opts.mode !== 'full';
@@ -52,14 +53,6 @@ export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
       );
       break;
     case 'write':
-      if (ask) args.push('--permission-mode', 'acceptEdits', '--allowedTools', ...BRIDGE_TOOLS);
-      else
-        args.push(
-          '--permission-mode', 'acceptEdits',
-          '--disallowedTools', ...SHELL_TOOLS,
-          '--allowedTools', ...BRIDGE_TOOLS
-        );
-      break;
     case 'trusted':
       args.push('--permission-mode', 'acceptEdits', '--allowedTools', ...SHELL_TOOLS, ...BRIDGE_TOOLS);
       break;

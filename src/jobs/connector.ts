@@ -135,7 +135,7 @@ export interface Connector {
   readonly capabilities: ConnectorCapabilities;
   capabilitiesFor?(job: Pick<JobSpec, 'transport'>): ConnectorCapabilities;
   normalizeOptions?(options: Pick<JobSpec, 'model' | 'effort'>): Pick<JobSpec, 'model' | 'effort'>;
-  validateLaunch?(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'>): void;
+  validateLaunch?(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>): void;
   readonly unsupportedOptions?: Record<string, readonly unknown[]>;
   /** Transport used when neither the call, the environment nor config.json names one. */
   readonly defaultTransport?: 'exec' | 'app-server';

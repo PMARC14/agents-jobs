@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { codexBridge } from './codexBridge.js';
@@ -25,14 +25,15 @@ type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => strin
 const runMcpList: McpListRunner = (exe, cwd, env) => {
   // Only the Codex CLI itself: on Windows any other file (a test's fake worker script) would open
   // in its associated app.
-  if (!/^codex(\.exe|\.cmd)?$/i.test(basename(exe))) return null;
+  if (!/^codex/i.test(basename(exe)) || /\.[cm]?js$/i.test(exe)) return null;
   // A missing binary cannot run a worker either; the launch reports that error itself.
   if (isAbsolute(exe) && !existsSync(exe)) return null;
   return runCommandSync(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000 });
 };
 /** build() is synchronous on the server's thread, so a listing is reused for a few minutes. */
 export const MCP_LIST_TTL_MS = 5 * 60_000;
-const listed = new Map<string, { at: number; names: string[] }>();
+type ListedServer = { name: string; enabled?: boolean; transport?: { type?: string; command?: string; args?: unknown } };
+const listed = new Map<string, { at: number; servers: ListedServer[] }>();
 export const clearMcpListCache = () => listed.clear();
 
 /**
@@ -41,25 +42,31 @@ export const clearMcpListCache = () => listed.clear();
  * worker's environment, so `AGENT_JOB_ID` cannot make them the stub; workers disable them instead.
  * Codex itself lists them (`codex mcp list --json`, user and project config): an override for an
  * undefined server stops Codex from starting. A failed listing throws, so the job fails
- * (`spawn_error`) instead of running unguarded.
+ * (`spawn_error`) instead of running unguarded. With `all` (read jobs), every enabled server but the
+ * worker's own bridge is disabled, because no Codex mode limits what MCP tools do.
  */
-export function orchestratorServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, run: McpListRunner = runMcpList, now = Date.now()): string[] {
-  const key = [exe, cwd, env.CODEX_HOME ?? ''].join('\u0000');
+export function orchestratorServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, run: McpListRunner = runMcpList, now = Date.now(), all = false): string[] {
+  // An edited user or project config invalidates the listing at once.
+  const stamp = [join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'), join(cwd, '.codex', 'config.toml')]
+    .map(file => { try { return String(statSync(file).mtimeMs); } catch { return '-'; } });
+  const key = [exe, cwd, env.CODEX_HOME ?? '', ...stamp].join('\u0000');
   const hit = listed.get(key);
-  if (hit && now - hit.at >= 0 && now - hit.at < MCP_LIST_TTL_MS) return hit.names;
-  const output = run(exe, cwd, env);
-  if (output === null) return [];
-  let servers: unknown;
-  try { servers = JSON.parse(output ?? ''); } catch { servers = undefined; }
-  if (!Array.isArray(servers))
-    throw new Error('Could not list Codex MCP servers (`codex mcp list --json` failed); a Codex worker is not started without knowing which servers to disable');
-  const names = servers
-    .filter(server => server && typeof server.name === 'string' && server.enabled !== false && server.name !== 'agent_bridge')
-    .filter(server => server.name === 'agents' || (server.transport?.type === 'stdio' &&
+  let servers: ListedServer[];
+  if (hit && now - hit.at >= 0 && now - hit.at < MCP_LIST_TTL_MS) servers = hit.servers;
+  else {
+    const output = run(exe, cwd, env);
+    if (output === null) return [];
+    let parsed: unknown;
+    try { parsed = JSON.parse(output ?? ''); } catch { parsed = undefined; }
+    if (!Array.isArray(parsed))
+      throw new Error('Could not list Codex MCP servers (`codex mcp list --json` failed); a Codex worker is not started without knowing which servers to disable');
+    servers = parsed.filter(server => server && typeof server.name === 'string' && server.enabled !== false && server.name !== 'agent_bridge');
+    listed.set(key, { at: now, servers });
+  }
+  return servers
+    .filter(server => all || server.name === 'agents' || (server.transport?.type === 'stdio' &&
       /agents-jobs/i.test([server.transport.command, ...(Array.isArray(server.transport.args) ? server.transport.args : [])].join(' '))))
-    .map(server => server.name as string);
-  listed.set(key, { at: now, names });
-  return names;
+    .map(server => server.name);
 }
 
 /**
@@ -70,7 +77,7 @@ export function orchestratorServers(exe: string, cwd: string, env: NodeJS.Proces
 export function disableServerArgs(names: string[]): string[] {
   const dotted = names.find(name => name.includes('.'));
   if (dotted)
-    throw new Error(`Codex MCP server "${dotted}" runs the agents server, and Codex cannot disable a server whose name contains a dot for one job. Rename it in your Codex config.`);
+    throw new Error(`Codex MCP server "${dotted}" must be disabled for this job (it runs the agents server, or the job is read-only), and Codex cannot disable a server whose name contains a dot for one job. Rename it in your Codex config.`);
   return names.flatMap(name => ['-c', `mcp_servers.${name}.enabled=false`]);
 }
 
@@ -274,8 +281,8 @@ export class CodexConnector implements Connector {
   }
 
   /** Overridable in tests; production asks the Codex CLI. */
-  listServers(exe: string, cwd: string, env: NodeJS.ProcessEnv): string[] {
-    return orchestratorServers(exe, cwd, env);
+  listServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, all = false): string[] {
+    return orchestratorServers(exe, cwd, env, undefined, undefined, all);
   }
 
   bridgeConfig(job: JobSpec) {
@@ -296,7 +303,8 @@ export class CodexConnector implements Connector {
       CODEX_ENV_PASSTHROUGH
     );
     const exe = this.resolve().command;
-    const guard = disableServerArgs(this.listServers(exe, job.cwd, env));
+    // Read jobs get no user MCP servers: no Codex mode limits what their tools do.
+    const guard = disableServerArgs(this.listServers(exe, job.cwd, env, job.mode === 'read'));
     if (job.transport === 'app-server') {
       const app = buildAppServer(job, exe, this.bridgeConfig(job));
       return { ...app, args: [...guard, ...app.args], env };
