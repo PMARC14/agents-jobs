@@ -853,3 +853,19 @@ if (process.platform === 'win32') {
     }
   });
 }
+
+test('read launches need the hook only when agy loads other MCP servers', () => {
+  const f = fixture();
+  try {
+    const hooksConfigPath = join(f.home, 'missing-hooks.json');
+    const mcpConfigPath = join(f.home, 'mcp.json');
+    const agy = new AgyConnector({ hooksConfigPath, mcpConfigPath });
+    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { agents: {}, agent_bridge: {} } }));
+    agy.validateLaunch({ mode: 'read', approvals: 'never' });
+    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { agents: {}, docs: {} } }));
+    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+    agy.validateLaunch({ mode: 'write', approvals: 'never' });
+  } finally {
+    f.cleanup();
+  }
+});

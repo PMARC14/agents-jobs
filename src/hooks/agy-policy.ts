@@ -45,6 +45,13 @@ function isAgentsMcpCall(name: string, args: Record<string, unknown>): boolean {
   return /^mcp_{1,2}agents_{1,2}/i.test(name);
 }
 
+/** An MCP call to any server but the worker's own bridge. Read jobs deny these (no mode limits MCP tools). */
+export function isOtherMcpCall(name: string, args: Record<string, unknown>): boolean {
+  if (name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource')
+    return (args.ServerName ?? args.serverName) !== 'agent_bridge';
+  return /^mcp_{1,2}/i.test(name) && !/^mcp_{1,2}agent_bridge_{1,2}/i.test(name);
+}
+
 export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {
   const { name, args } = payload.toolCall;
   if (typeof name !== 'string' || !args || typeof args !== 'object' || Array.isArray(args))

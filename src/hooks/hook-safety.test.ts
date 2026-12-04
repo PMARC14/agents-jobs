@@ -91,3 +91,28 @@ test('installed shim denies only an identified on-request job when the hook cann
     f.cleanup();
   }
 });
+
+test('read agy jobs are denied MCP calls to servers other than the worker bridge, with or without approvals', () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  try {
+    const mcp = (server: string, tool = 'search') => JSON.stringify({ toolCall: { name: 'call_mcp_tool', args: { ServerName: server, ToolName: tool } } });
+    for (const approvals of ['never', 'on-request'] as const) {
+      const job = meta(f.home, { id: `read-${approvals}`, connector: 'agy', mode: 'read', approvals, state: 'running' });
+      store.create(job, 'fake');
+      const env = { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home };
+      for (const input of [mcp('docs'), mcp('agents'), JSON.stringify({ toolCall: { name: 'mcp_docs_search', args: {} } })]) {
+        const result = run(process.execPath, [entry, 'hook', 'agy-pretool'], env, input);
+        assert.equal(JSON.parse(result.stdout).decision, 'deny', `${approvals}: ${input}`);
+      }
+      const bridge = run(process.execPath, [entry, 'hook', 'agy-pretool'], env, mcp('agent_bridge', 'report_progress'));
+      assert.notEqual(bridge.stdout && JSON.parse(bridge.stdout).decision, 'deny', 'the bridge stays available');
+    }
+    // Write jobs keep the user's servers (no opinion without approvals).
+    const write = meta(f.home, { id: 'write-never', connector: 'agy', mode: 'write', approvals: 'never', state: 'running' });
+    store.create(write, 'fake');
+    assert.equal(run(process.execPath, [entry, 'hook', 'agy-pretool'], { AGENT_JOB_ID: write.id, AGENTS_JOBS_HOME: f.home }, mcp('docs')).stdout, '');
+  } finally {
+    f.cleanup();
+  }
+});

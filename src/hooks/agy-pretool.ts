@@ -72,6 +72,16 @@ export async function main(input?: string) {
       return;
     }
     const job = read.job;
+    // Read jobs never reach other MCP servers, whatever their approval setting.
+    if (job.mode === 'read' && job.connector === 'agy' && job.id === id) {
+      let call: { name?: unknown; args?: unknown } | undefined;
+      try { call = (JSON.parse(raw) as { toolCall?: typeof call }).toolCall; } catch { /* handled below */ }
+      const { isOtherMcpCall } = await import('./agy-policy.js');
+      if (call && typeof call.name === 'string' && isOtherMcpCall(call.name, (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>)) {
+        print({ decision: 'deny', reason: 'agents-jobs: read jobs can call only the worker bridge, not other MCP servers' });
+        return;
+      }
+    }
     if (job.approvals !== 'on-request') {
       print({});
       return;

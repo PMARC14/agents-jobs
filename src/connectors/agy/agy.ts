@@ -126,9 +126,18 @@ export class AgyConnector implements Connector {
     return /claude|gpt/i.test(model) ? '3p' : 'gem';
   }
 
-  validateLaunch(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'>) {
-    if (job.approvals === 'on-request')
+  /** The hook enforces approvals, and keeps read jobs off the user's other MCP servers. */
+  validateLaunch(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>) {
+    if (job.approvals === 'on-request' || (job.mode === 'read' && this.hasUserMcpServers()))
       requireAgyHook(this.hooksConfigPath ?? agyHooksPath(), job.approvalTimeoutMin ?? 30);
+  }
+
+  /** Servers in agy's global MCP config besides `agents` and the worker bridge. */
+  private hasUserMcpServers(): boolean {
+    try {
+      const config = JSON.parse(readFileSync(this.mcpConfigPath, 'utf8').replace(/^﻿/, ''));
+      return Object.keys(config?.mcpServers ?? {}).some(name => name !== 'agents' && name !== 'agent_bridge');
+    } catch { return false; }
   }
 
   async refreshUsage(): Promise<void> {

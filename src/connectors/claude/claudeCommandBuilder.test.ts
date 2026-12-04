@@ -39,12 +39,11 @@ test('buildClaudeArgs maps each mode', () => {
   const read = buildClaudeArgs({ ...base, mode: 'read' });
   assert.equal(read[read.indexOf('--permission-mode') + 1], 'dontAsk');
   assert.deepEqual(values(read, '--allowedTools'), [...BRIDGE_TOOLS]);
-  assert.deepEqual(values(read, '--disallowedTools'), ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell']);
+  assert.deepEqual(values(read, '--disallowedTools'), ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Agent', 'Task', 'Bash', 'PowerShell']);
 
   const write = buildClaudeArgs({ ...base, mode: 'write' });
-  assert.equal(write[write.indexOf('--permission-mode') + 1], 'acceptEdits');
-  assert.deepEqual(values(write, '--disallowedTools'), ['Bash', 'PowerShell']);
-  assert.deepEqual(values(write, '--allowedTools'), [...BRIDGE_TOOLS]);
+  // No OS sandbox for Claude, so write gets the shell like trusted.
+  assert.deepEqual(write.slice(write.indexOf('--permission-mode')), buildClaudeArgs({ ...base, mode: 'trusted' }).slice(write.indexOf('--permission-mode')));
 
   const trusted = buildClaudeArgs({ ...base, mode: 'trusted' });
   assert.equal(trusted[trusted.indexOf('--permission-mode') + 1], 'acceptEdits');
@@ -130,11 +129,12 @@ test('buildClaudeArgs routes prompts to the bridge approve tool with on-request 
   assert.equal(at(read, '--permission-prompts'), 'host');
   assert.equal(at(read, '--permission-prompt-tool'), 'mcp__agent_bridge__approve');
   assert.equal(at(read, '--permission-mode'), 'default');
-  for (const tool of ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'PowerShell'])
+  for (const tool of ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Agent', 'Bash', 'PowerShell'])
     assert.ok(read.includes(tool), `read mode still denies ${tool}`);
   const write = buildClaudeArgs({ ...base, mode: 'write' });
   assert.equal(at(write, '--permission-mode'), 'acceptEdits');
-  assert.ok(!write.includes('--disallowedTools'), 'write mode asks before shell instead of denying it');
+  assert.ok(!write.includes('--disallowedTools'));
+  assert.ok(write.includes('Bash'), 'write mode allows shell');
   const full = buildClaudeArgs({ ...base, mode: 'full' });
   assert.equal(at(full, '--permission-prompts'), 'none');
   assert.ok(!full.includes('--permission-prompt-tool'), 'full mode never prompts');
