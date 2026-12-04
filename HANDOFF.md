@@ -27,6 +27,8 @@
 
 1. Add a read-only patch viewer, role presets and a PR feedback loop.
 2. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
+3. A task's watch claims each non-final event (question, approval, pause), so a client that also polls `agent_follow` sees only `timedOut` until the job stops. Tasks clients should not poll; consider letting `agent_follow` report claimed events.
+4. A Codex connector pointed at a `.js` entry skips `codex mcp list`, so its workers keep the `agents` server (and read jobs keep user servers). Resolve JS entries through node, or fail the launch.
 
 ## Design pass (Neon, 2026-11-27): ranked follow-ups
 
