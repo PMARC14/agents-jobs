@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { observe } from '../../jobs/scheduling.js';
@@ -171,4 +171,29 @@ test('claude usage: a live event clears an older probe failure', () =>
     writeFileSync(failure, JSON.stringify({ takenAt: NOW - 1000, ok: false, raw: 'network', parsed: null }));
     recordRateLimit(home, live(0.3), NOW);
     assert.equal(existsSync(failure), false);
+  }));
+
+test('claude usage: live updates and probe writes share a short snapshot write lock', () =>
+  withHome(async home => {
+    const path = join(home, 'cache', 'claude-usage.json');
+    const lock = `${path}.write`;
+    mkdirSync(join(home, 'cache'), { recursive: true });
+    recordRateLimit(home, live(0.1, 0.4), NOW);
+    // Another process holds the lock: the event is skipped within the wait, not written past it.
+    writeFileSync(lock, 'other-process');
+    const started = Date.now();
+    recordRateLimit(home, live(0.9), NOW + 1000);
+    assert.ok(Date.now() - started < 2000);
+    assert.equal(cacheOf(home).parsed.fiveHour.usedPercent, 10);
+    // A probe finishing under the held lock returns its result without writing it.
+    const probed = await getClaudeUsage({ run: async () => wrapper(fixture('claude-usage.txt')), now: NOW + 3_600_000, usageCache: options(home) });
+    assert.equal(probed?.ok, true);
+    assert.equal(cacheOf(home).takenAt, NOW, 'the held lock kept the probe from writing');
+    // A lock abandoned by a crashed holder is reclaimed after it goes stale.
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    recordRateLimit(home, live(0.7), NOW + 2000);
+    assert.equal(cacheOf(home).parsed.fiveHour.usedPercent, 70);
+    assert.equal(cacheOf(home).parsed.weekly.usedPercent, 40);
+    assert.equal(existsSync(lock), false, 'the writer releases the lock');
   }));

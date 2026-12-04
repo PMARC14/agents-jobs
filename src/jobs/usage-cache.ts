@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { atomicWrite } from './store.js';
-import { tryAcquireMutex, type MutexHandle } from './lock.js';
+import { reclaimStale, releaseOwned, tryAcquire, tryAcquireMutex, type MutexHandle } from './lock.js';
 import { runCommand, systemBinary } from './proc.js';
 import { usageIntervals } from './config.js';
 
@@ -74,6 +74,29 @@ async function onBattery(opts: UsageCacheOptions): Promise<boolean> {
  * Probes should have a timeout shorter than staleLockMs. Failures retain the last
  * parsed value and back off; callers can distinguish it with ok/takenAt.
  */
+const WRITE_LOCK_STALE_MS = 5000;
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Runs one read-merge-write of a usage snapshot under `<snapshot>.write`, a lock held for
+ * milliseconds and shared by probes and live updates (the probe lock is held for the whole probe).
+ * Returns `busy()` without writing when another process keeps the lock past `waitMs`.
+ */
+export function withSnapshotWrite<T>(snapshot: string, write: () => T, busy: () => T, waitMs = 250): T {
+  const lock = `${snapshot}.write`, token = randomUUID(), deadline = Date.now() + waitMs;
+  mkdirSync(resolve(snapshot, '..'), { recursive: true });
+  while (!tryAcquire(lock, token)) {
+    try {
+      const judged = readFileSync(lock, 'utf8');
+      if (Date.now() - statSync(lock).mtimeMs > WRITE_LOCK_STALE_MS && reclaimStale(lock, judged) === 'reclaimed') continue;
+    } catch { /* Released meanwhile: retry. */ }
+    if (Date.now() >= deadline) return busy();
+    pause(5);
+  }
+  try { return write(); }
+  finally { try { releaseOwned(lock, content => content === token); } catch { /* Reclaimed as stale. */ } }
+}
+
 export async function getUsage<T>(
   connector: string,
   probe: () => Promise<UsageProbe<T>>,
@@ -135,17 +158,26 @@ export async function getUsage<T>(
     const probeStarted = Date.now();
     try { result = await probe(); }
     catch (error) { result = { ok: false, raw: String((error as Error)?.message ?? error), parsed: saved?.parsed ?? null }; }
-    const latest = readSnapshot<T>(path);
-    // A newer successful writer (including an older server) wins over a failed in-flight probe.
-    if (!result.ok && latest?.ok && latest.takenAt > (saved?.takenAt ?? -Infinity)) return latest;
-    // A live update written while the probe ran (Claude's rate_limit_event) is newer than the probe.
-    if (latest?.ok && (() => { try { return statSync(path).mtimeMs >= probeStarted; } catch { return false; } })()) return latest;
-    const snapshot: UsageSnapshot<T> = { takenAt: now(), ok: result.ok, raw: result.raw ?? null, parsed: result.parsed ?? latest?.parsed ?? saved?.parsed ?? null };
-    atomicWrite(!result.ok && latest?.ok ? failurePath : path, JSON.stringify(snapshot));
-    if (result.ok) {
-      try { unlinkSync(failurePath); } catch {}
-    }
-    return snapshot;
+    const unwritten = (): UsageSnapshot<T> => {
+      // Lock busy: a newer successful snapshot still beats a failed probe.
+      const latest = readSnapshot<T>(path);
+      if (!result.ok && latest?.ok && latest.takenAt > (saved?.takenAt ?? -Infinity)) return latest;
+      return { takenAt: now(), ok: result.ok, raw: result.raw ?? null, parsed: result.parsed ?? saved?.parsed ?? null };
+    };
+    // Check and write under the snapshot write lock, so a live update cannot land in between.
+    return withSnapshotWrite(path, () => {
+      const latest = readSnapshot<T>(path);
+      // A newer successful writer (including an older server) wins over a failed in-flight probe.
+      if (!result.ok && latest?.ok && latest.takenAt > (saved?.takenAt ?? -Infinity)) return latest;
+      // A live update written while the probe ran (Claude's rate_limit_event) is newer than the probe.
+      if (latest?.ok && (() => { try { return statSync(path).mtimeMs >= probeStarted; } catch { return false; } })()) return latest;
+      const snapshot: UsageSnapshot<T> = { takenAt: now(), ok: result.ok, raw: result.raw ?? null, parsed: result.parsed ?? latest?.parsed ?? saved?.parsed ?? null };
+      atomicWrite(!result.ok && latest?.ok ? failurePath : path, JSON.stringify(snapshot));
+      if (result.ok) {
+        try { unlinkSync(failurePath); } catch {}
+      }
+      return snapshot;
+    }, unwritten);
   } catch { return saved; } // Cache/lock unavailable: fail open without an uncoordinated probe.
   finally {
     if (mutex) {
