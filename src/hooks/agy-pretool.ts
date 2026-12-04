@@ -72,8 +72,19 @@ export async function main(input?: string) {
       return;
     }
     const job = read.job;
+    // Read jobs never reach other MCP servers, whatever their approval setting. A call that cannot
+    // be classified (oversized or malformed) is denied rather than allowed.
+    const readDenied = async () => {
+      if (job.mode !== 'read' || job.connector !== 'agy' || job.id !== id) return false;
+      let call: { name?: unknown; args?: unknown } | undefined;
+      try { call = (JSON.parse(raw) as { toolCall?: typeof call }).toolCall; } catch { /* unclassifiable */ }
+      const { isOtherMcpCall } = await import('./agy-policy.js');
+      return !call || typeof call.name !== 'string' ||
+        isOtherMcpCall(call.name, (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>);
+    };
+    const READ_DENY = { decision: 'deny', reason: 'agents-jobs: read jobs can call only the worker bridge, not other MCP servers' };
     if (job.approvals !== 'on-request') {
-      print({});
+      print((await readDenied()) ? READ_DENY : {});
       return;
     }
     owned = job.id === id && job.connector === 'agy';
@@ -85,6 +96,10 @@ export async function main(input?: string) {
       key = `${typeof payload.conversationId === 'string' ? payload.conversationId : ''}:${typeof payload.stepIdx === 'number' ? payload.stepIdx : -1}`;
     } catch { /* malformed input is denied below; the step key stays blank */ }
     appendFileSync(marker, `${key}\n`);
+    if (await readDenied()) {
+      print(READ_DENY);
+      return;
+    }
     // The child can call a hook before asynchronous process identity capture marks it running.
     if (!isRunning(job)) throw new Error('Job is not running');
     if (raw.length > MAX_INPUT) throw new Error('Hook input exceeds 1 MiB');

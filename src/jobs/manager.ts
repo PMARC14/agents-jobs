@@ -449,6 +449,7 @@ export class JobManager {
       const targetConnector = this.connectorFor(connector);
       const { model, effort } = targetConnector?.normalizeOptions?.(requested) ?? requested;
       targetConnector?.validateLaunch?.({
+        mode: options.mode ?? original?.mode ?? 'read',
         approvals: options.approvals ?? original?.approvals ?? 'never',
         approvalTimeoutMin: original?.approvalTimeoutMin ?? options.approvalTimeoutMin ?? 30,
       });

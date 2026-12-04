@@ -73,6 +73,12 @@ test('installed shim denies only an identified on-request job when the hook cann
     const source = readFileSync(shim, 'utf8');
     writeFileSync(shim, source.replace(/const target = ".*";/, 'const target = "file:///nonexistent/agy-pretool.js";'));
     const shimRun = (env: Record<string, string | undefined>) => run(process.execPath, [shim], { AGENT_JOB_ID: undefined, AGENTS_JOBS_HOME: undefined, ...env }, call());
+    const read = meta(f.home, { id: 'job-read', connector: 'agy', mode: 'read', approvals: 'never', state: 'running' });
+    store.create(read, 'fake');
+    const readCall = (input: string) => run(process.execPath, [shim], { AGENT_JOB_ID: read.id, AGENTS_JOBS_HOME: f.home }, input);
+    assert.equal(JSON.parse(readCall(JSON.stringify({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'docs' } } })).stdout).decision, 'deny', 'read: other MCP server');
+    assert.equal(JSON.parse(readCall('not json').stdout).decision, 'deny', 'read: unparseable call');
+    assert.equal(readCall(call()).stdout, '', 'read: a file read stays no opinion');
     const denied = shimRun({ AGENT_JOB_ID: onRequest.id, AGENTS_JOBS_HOME: f.home });
     assert.equal(denied.status, 0, denied.stderr);
     assert.equal(JSON.parse(denied.stdout).decision, 'deny');
@@ -87,6 +93,33 @@ test('installed shim denies only an identified on-request job when the hook cann
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stdout, '', JSON.stringify(env));
     }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('read agy jobs are denied MCP calls to servers other than the worker bridge, with or without approvals', () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  try {
+    const mcp = (server: string, tool = 'search') => JSON.stringify({ toolCall: { name: 'call_mcp_tool', args: { ServerName: server, ToolName: tool } } });
+    for (const approvals of ['never', 'on-request'] as const) {
+      const job = meta(f.home, { id: `read-${approvals}`, connector: 'agy', mode: 'read', approvals, state: 'running' });
+      store.create(job, 'fake');
+      const env = { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home };
+      for (const input of [mcp('docs'), mcp('agents'), JSON.stringify({ toolCall: { name: 'mcp_docs_search', args: {} } })]) {
+        const result = run(process.execPath, [entry, 'hook', 'agy-pretool'], env, input);
+        assert.equal(JSON.parse(result.stdout).decision, 'deny', `${approvals}: ${input}`);
+      }
+      assert.equal(JSON.parse(run(process.execPath, [entry, 'hook', 'agy-pretool'], env, 'x'.repeat(16)).stdout).decision, 'deny', 'unparseable calls are denied in read');
+      assert.equal(JSON.parse(run(process.execPath, [entry, 'hook', 'agy-pretool'], env, JSON.stringify({ toolCall: { name: 'mcp_agent_bridge_docs_search', args: {} } })).stdout).decision, 'deny', 'only the two bridge tools pass');
+      const bridge = run(process.execPath, [entry, 'hook', 'agy-pretool'], env, mcp('agent_bridge', 'report_progress'));
+      assert.notEqual(bridge.stdout && JSON.parse(bridge.stdout).decision, 'deny', 'the bridge stays available');
+    }
+    // Write jobs keep the user's servers (no opinion without approvals).
+    const write = meta(f.home, { id: 'write-never', connector: 'agy', mode: 'write', approvals: 'never', state: 'running' });
+    store.create(write, 'fake');
+    assert.equal(run(process.execPath, [entry, 'hook', 'agy-pretool'], { AGENT_JOB_ID: write.id, AGENTS_JOBS_HOME: f.home }, mcp('docs')).stdout, '');
   } finally {
     f.cleanup();
   }

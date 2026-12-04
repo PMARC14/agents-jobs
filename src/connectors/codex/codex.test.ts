@@ -366,6 +366,8 @@ test('Codex workers disable listed MCP servers that run the agents server, befor
   assert.deepEqual(seen, ['/repo'], 'listed from the job directory, so project config counts');
   orchestratorServers('codex', '/repo', {}, list, 2000);
   assert.equal(seen.length, 1, 'reused within the TTL');
+  assert.deepEqual(orchestratorServers('codex', '/repo', {}, list, 2000, true), ['agents', 'my.jobs', 'docs', 'web'], 'read jobs disable every enabled user server but the bridge');
+  assert.equal(seen.length, 1, 'one listing serves both filters');
   orchestratorServers('codex', '/repo', {}, list, 1000 + MCP_LIST_TTL_MS);
   assert.equal(seen.length, 2, 'listed again after the TTL');
   for (const output of [undefined, 'not json', '{}'])
@@ -375,13 +377,16 @@ test('Codex workers disable listed MCP servers that run the agents server, befor
   assert.deepEqual(disableServerArgs(['agents', 'my jobs']), ['-c', 'mcp_servers.agents.enabled=false', '-c', 'mcp_servers.my jobs.enabled=false']);
   assert.throws(() => disableServerArgs(['my.jobs']), /contains a dot/);
   class Guarded extends CodexConnector {
-    listServers() { return ['agents']; }
+    listServers(_exe: string, _cwd: string, _env: NodeJS.ProcessEnv, all = false) { return all ? ['agents', 'docs'] : ['agents']; }
   }
   const guarded = new Guarded(undefined, binary);
-  const exec = guarded.build(spec);
+  const exec = guarded.build({ ...spec, mode: 'write' });
   assert.deepEqual(exec.args.slice(0, 2), ['-c', 'mcp_servers.agents.enabled=false']);
+  assert.ok(!exec.args.includes('mcp_servers.docs.enabled=false'), 'write jobs keep user servers');
   assert.ok(exec.args.indexOf('exec') > 1);
-  const app = guarded.build({ ...spec, transport: 'app-server' });
+  const app = guarded.build({ ...spec, mode: 'write', transport: 'app-server' });
   assert.deepEqual(app.args, ['-c', 'mcp_servers.agents.enabled=false', 'app-server']);
+  const read = guarded.build({ ...spec, mode: 'read' });
+  assert.deepEqual(read.args.slice(0, 4), ['-c', 'mcp_servers.agents.enabled=false', '-c', 'mcp_servers.docs.enabled=false']);
   assert.ok(!connector.build(spec).args.some(arg => String(arg).includes('enabled=false')), 'nothing listed, no overrides');
 });

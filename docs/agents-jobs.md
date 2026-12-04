@@ -126,14 +126,14 @@ The same mode grants different powers per connector. This table is the contract;
 
 | Mode | Codex | agy | Claude |
 | --- | --- | --- | --- |
-| `read` | Shell in the read-only Codex sandbox; no edits. | File-read tools and a file map; no shell, no edits. | `Read`, `Grep`, `Glob` and the `Agent` tool; no edits or shell. `WebFetch` and `WebSearch` work only where the user's allow rules permit them. |
-| `write` | Edits and shell inside the workspace (and a worktree's Git directory), in the Codex sandbox. | Edits, and shell in agy's terminal sandbox. | Edits; no shell (so no tests), and no OS sandbox. |
+| `read` | Shell in the read-only Codex sandbox; no edits. | File-read tools and a file map; no shell, no edits. | `Read`, `Grep` and `Glob`; no edits, shell or subagents. `WebFetch` and `WebSearch` work only where the user's allow rules permit them. |
+| `write` | Edits and shell inside the workspace (and a worktree's Git directory), in the Codex sandbox. | Edits, and shell in agy's terminal sandbox. | Edits and shell, unsandboxed: Claude has no OS sandbox, so `write` is `trusted`. |
 | `trusted` | Edits and shell, unsandboxed. | Edits and shell, unsandboxed. | Edits and shell, unsandboxed. |
 | `full` | Everything, with no approval prompts. | Everything; permission checks bypassed. | Everything (`--dangerously-skip-permissions`). |
 
 | Also loaded | Codex | agy | Claude |
 | --- | --- | --- | --- |
-| User MCP servers | Yes, except `agents`. | Yes; `agents` loads as a zero-tool stub. | No; only the worker bridge. |
+| User MCP servers | Not in `read`; other modes load all but `agents`. | Loaded, but in `read` the approval hook denies every MCP call except the worker bridge; `agents` loads as a zero-tool stub. | No; only the worker bridge. |
 | User config and rules | `~/.codex/config.toml`. | Global agy config and the approval hook. | Permission allow rules merge in; hooks are disabled. |
 
 Both `trusted` and `full` run unsandboxed. The supervisor has no confinement or multi-account isolation. Workers receive the allowlisted environment described in [Store and configuration](#store-and-configuration), not the full server environment. See [Worker bridge](#worker-bridge) for job identity.
@@ -285,7 +285,7 @@ Workers and headless probes load the same global agy config. The `agents` server
 
 Agy `on-request` approvals are experimental. A missing hook can allow a call to run before the server detects it. Use Codex for approval-dependent work.
 
-Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final checkout to register `agents-jobs-approvals` in `~/.gemini/config/hooks.json` with `PreToolUse` matcher `*`. The installer backs up changed config and preserves unrelated hooks. Pass `--uninstall` to remove the registration and shim, including the launcher on Windows. `AGY_HOOKS_CONFIG_PATH` and `AGY_HOOKS_SHIM_PATH` redirect both the installer and launch check for tests.
+`read` jobs need the hook whenever `~/.gemini/config/mcp_config.json` lists servers besides `agents` and `agent_bridge`: it denies their MCP calls (agy has no per-run switch to unload them). Run `npm run build`, then `bash scripts/install-agy-hooks.sh` from the final checkout to register `agents-jobs-approvals` in `~/.gemini/config/hooks.json` with `PreToolUse` matcher `*`. The installer backs up changed config and preserves unrelated hooks. Pass `--uninstall` to remove the registration and shim, including the launcher on Windows. `AGY_HOOKS_CONFIG_PATH` and `AGY_HOOKS_SHIM_PATH` redirect both the installer and launch check for tests.
 
 - **Shim.** The hook invokes `~/.agents-jobs/hooks/agy-pretool.mjs` (Node built-ins only), which reads stdin fully and imports the checkout's `dist/hooks/agy-pretool.js` (embedded at install). If import fails, it prints nothing and exits 0 (agy treats `{}` as deny), unless `AGENT_JOB_ID` and `AGENTS_JOBS_HOME` identify an `on-request` job, which receives a deny with a reason.
 - **Timeouts.** The registered handler has a 24-hour outer timeout (`AGENTS_JOBS_AGY_HOOK_TIMEOUT_SEC` overrides at install). Each job enforces its `approvalTimeoutMin` inside the hook. Launches require an enabled registration of the shim command with sufficient timeout.
@@ -301,8 +301,8 @@ Claude activity shows assistant text, `tool: <name>`, `thinking` or the result t
 
 | Mode | Flags |
 | --- | --- |
-| `read` | `--permission-mode dontAsk --disallowedTools Edit MultiEdit Write NotebookEdit Bash PowerShell`, bridge tools allowed. Inspect with `Read`, `Grep` and `Glob` only; no edits or shell. Plan mode denied the bridge tools, so it is not used. |
-| `write` | `--permission-mode acceptEdits --disallowedTools Bash PowerShell` |
+| `read` | `--permission-mode dontAsk --disallowedTools Edit MultiEdit Write NotebookEdit Agent Task Bash PowerShell`, bridge tools allowed. Inspect with `Read`, `Grep` and `Glob` only; no edits, shell or subagents. Plan mode denied the bridge tools, so it is not used. |
+| `write` | Same as `trusted`: Claude has no OS sandbox to confine a shell. |
 | `trusted` | `--permission-mode acceptEdits --allowedTools Bash PowerShell` |
 | `full` | `--dangerously-skip-permissions` |
 
@@ -312,7 +312,7 @@ Every mode but `full` also allows `mcp__agent_bridge__ask_orchestrator` and `mcp
 
 - **Isolation.** Workers load only the worker bridge (`--strict-mcp-config` with a per-job MCP config), so the `agents` server and the user's other MCP servers are absent. User hooks are disabled with `--settings '{"disableAllHooks":true}'`. With `approvals: never`, launches pass `--permission-prompts none`, so a call that would prompt is denied and the model continues.
 - **Capabilities.** `steering: next-turn` (a steer becomes the next stdin user line), `approvals: native`, `resume: true`.
-- **Approvals.** With `approvals: on-request` (any mode but `full`), launches pass `--permission-prompts host --permission-prompt-tool mcp__agent_bridge__approve` instead of `none`. Each call that would prompt reaches the bridge's `approve` tool, which writes the job's approval mailbox like the agy hook (`commandExecution` for shell, `fileChange` for edits, `permissions` otherwise), and the job reports `pendingApproval`. `accept` and `acceptForSession` allow that call; `decline`, `cancel` and timeout deny it with a reason. `read` uses `--permission-mode default` and still denies edits and shell; tools `dontAsk` would deny (such as `WebFetch`, `WebSearch` and `Agent`) become approvals. `write` asks before shell instead of denying it. `trusted` allows shell, so it asks only for other tools. Claude Code itself still allows harmless commands (for example `echo`, or `mkdir` inside the workspace in `acceptEdits`) without a prompt. A prompt Claude cancels is withdrawn from the mailbox. Workers get `MCP_TOOL_TIMEOUT` of 25 hours, so bridge waits outlast the CLI's tool timeout.
+- **Approvals.** With `approvals: on-request` (any mode but `full`), launches pass `--permission-prompts host --permission-prompt-tool mcp__agent_bridge__approve` instead of `none`. Each call that would prompt reaches the bridge's `approve` tool, which writes the job's approval mailbox like the agy hook (`commandExecution` for shell, `fileChange` for edits, `permissions` otherwise), and the job reports `pendingApproval`. `accept` and `acceptForSession` allow that call; `decline`, `cancel` and timeout deny it with a reason. `read` uses `--permission-mode default` and still denies edits, shell and subagents; tools `dontAsk` would deny (such as `WebFetch` and `WebSearch`) become approvals. `write` and `trusted` allow shell, so they ask only for other tools. Claude Code itself still allows harmless commands (for example `echo`, or `mkdir` inside the workspace in `acceptEdits`) without a prompt. A prompt Claude cancels is withdrawn from the mailbox. Workers get `MCP_TOOL_TIMEOUT` of 25 hours, so bridge waits outlast the CLI's tool timeout.
 - **Models.** Any CLI model alias (`opus`, `sonnet`, `haiku`, `opusplan`, `sonnet[1m]`, ...) or full model ID: one token of letters, digits and `._:[]@-` that starts with a letter or digit. The CLI rejects unknown models. IDs starting with `gpt-` or `gemini-` are rejected up front, because `claude` cannot run other vendors' models. The default is `sonnet`. `effort` accepts `low`, `medium`, `high`, `xhigh` and `max`. `transport` is not used.
 - **Quota.** `claude_usage` runs the zero-token `claude -p /usage` probe. Live `rate_limit_event` updates refresh the 5-hour and weekly windows during a job. Only a `rejected` status pauses the plan-wide `claude` scope (every model shares one pool). Warning statuses do not pause. A usage-limit result with no known reset becomes a plain error, not a pause.
 

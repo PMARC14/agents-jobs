@@ -643,7 +643,7 @@ function runHook(env: NodeJS.ProcessEnv, input: string | Buffer) {
 test('hook no-op paths drain a large stdin payload instead of exiting early', async () => {
   const f = fixture();
   const store = new JobStore(f.home);
-  store.create(meta(f.home, { connector: 'agy', approvals: 'never', state: 'running' }), 'fake');
+  store.create(meta(f.home, { connector: 'agy', mode: 'write', approvals: 'never', state: 'running' }), 'fake');
   try {
     const big = Buffer.alloc(8 * 1024 * 1024, 'a');
     const env = { AGENT_JOB_ID: 'test-job', AGENTS_JOBS_HOME: f.home };
@@ -853,3 +853,21 @@ if (process.platform === 'win32') {
     }
   });
 }
+
+test('read launches need the hook only when agy loads other MCP servers', () => {
+  const f = fixture();
+  try {
+    const hooksConfigPath = join(f.home, 'missing-hooks.json');
+    const mcpConfigPath = join(f.home, 'mcp.json');
+    const agy = new AgyConnector({ hooksConfigPath, mcpConfigPath });
+    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { agents: {}, agent_bridge: {} } }));
+    agy.validateLaunch({ mode: 'read', approvals: 'never' });
+    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { agents: {}, docs: {} } }));
+    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+    agy.validateLaunch({ mode: 'write', approvals: 'never' });
+    writeFileSync(mcpConfigPath, '{ "mcpServers": { "docs": {}, } }');
+    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/, 'an unparseable config counts as having servers');
+  } finally {
+    f.cleanup();
+  }
+});
