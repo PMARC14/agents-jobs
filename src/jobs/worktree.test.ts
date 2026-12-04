@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { withLock } from './lock.js';
 import { JobManager } from './manager.js';
-import { runCommand, runCommandBuffer } from './proc.js';
+import { processStartTime, runCommand, runCommandBuffer } from './proc.js';
 import { createWorktree, collectWorktree, sanitizeLabel } from './worktree.js';
 
 test('worktree labels are safe, bounded and never empty', () => {
@@ -197,13 +197,18 @@ test('a collect marker reserves its worktree; markers of exited servers are reap
     const mark = (manager as any).collectMark(worktree.path) as string;
     mkdirSync(join(f.home, 'collecting'), { recursive: true });
     // A live collect elsewhere: requeue, a second collect and promotion all treat the worktree as busy.
-    writeFileSync(mark, JSON.stringify({ path: worktree.path, jobId: 'done', owner: (manager as any).owner, ts: Date.now() }));
+    const elsewhere = { pid: process.ppid, startTime: (await processStartTime(process.ppid))! };
+    writeFileSync(mark, JSON.stringify({ path: worktree.path, jobId: 'done', owner: elsewhere, ts: Date.now() }));
     await assert.rejects(manager.requeue('done'), /being collected/);
     await assert.rejects(manager.collect('done'), /already being collected/);
     manager.store.create(meta(f.home, { id: 'waiting', state: 'queued', worktree }), 'second');
     await new Promise(resolve => setTimeout(resolve, 1500));
     assert.equal(manager.store.get('waiting').state, 'queued', 'promotion skips a worktree being collected');
     await manager.cancel('waiting');
+    // This server's own marker with no collect running (a failed unlink) is reaped.
+    writeFileSync(mark, JSON.stringify({ path: worktree.path, jobId: 'done', owner: (manager as any).owner, ts: Date.now() }));
+    assert.equal((await (manager as any).liveCollects(true)).size, 0);
+    assert.equal(existsSync(mark), false);
     // A marker left by a server that exited mid-collect does not block the next collect.
     writeFileSync(mark, JSON.stringify({ path: worktree.path, jobId: 'done', owner: { pid: 2147483647, startTime: 'gone' }, ts: Date.now() }));
     writeFileSync(join(worktree.path, 'tracked.txt'), 'collected past a dead marker\n');

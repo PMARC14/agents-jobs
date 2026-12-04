@@ -581,6 +581,9 @@ export class JobManager {
       throw new Error('This worktree is being collected; retry after agent_collect returns');
   }
 
+  /** Worktree paths this server is collecting now. */
+  private readonly collecting = new Set<string>();
+
   /** Marker that reserves a worktree while agent_collect runs its git calls outside the shared lock. */
   private collectMark(worktreePath: string) {
     return join(this.config.home, 'collecting', `${createHash('sha256').update(worktreePath).digest('hex').slice(0, 16)}.json`);
@@ -595,7 +598,9 @@ export class JobManager {
       const file = join(dir, name);
       try {
         const mark = JSON.parse(readFileSync(file, 'utf8')) as { path: string; owner: Owner };
-        if (reap && !sameOwner(mark.owner, this.owner) && !(await ownerAlive(mark.owner))) { unlinkSync(file); continue; }
+        // This server's own marker outlives its collect only if the final unlink failed.
+        const mine = sameOwner(mark.owner, this.owner);
+        if (reap && (mine ? !this.collecting.has(mark.path) : !(await ownerAlive(mark.owner)))) { unlinkSync(file); continue; }
         paths.add(mark.path);
       } catch { /* Partly written or already removed. */ }
     }
@@ -1789,6 +1794,7 @@ export class JobManager {
       mark.file = this.collectMark(mark.path);
       mkdirSync(dirname(mark.file), { recursive: true });
       atomicWrite(mark.file, JSON.stringify({ path: mark.path, jobId, owner: this.owner, ts: Date.now() }));
+      this.collecting.add(mark.path);
       return job;
     });
     try {
@@ -1808,10 +1814,13 @@ export class JobManager {
           }
         }
         // Re-read: other fields may have changed while the git calls ran; only the worktree is ours.
-        const fresh = this.store.get(jobId);
-        fresh.worktree = worktree;
-        if (worktree.removed && fresh.state === 'paused') fresh.pauseCleared = true;
-        this.store.write(fresh);
+        // A job pruned meanwhile has no record left to update; its siblings still do.
+        const fresh = this.store.list().find(job => job.id === jobId);
+        if (fresh) {
+          fresh.worktree = worktree;
+          if (worktree.removed && fresh.state === 'paused') fresh.pauseCleared = true;
+          this.store.write(fresh);
+        }
         if (worktree.removed)
           for (const other of this.store.list()) {
             if (other.id === jobId || other.worktree?.path !== mark.path) continue;
@@ -1821,7 +1830,9 @@ export class JobManager {
         return result;
       });
     } finally {
-      try { unlinkSync(mark.file); } catch { /* Reaped or never written. */ }
+      this.collecting.delete(mark.path);
+      // A failed unlink (a scanner holding the file) is retried by the next reap.
+      try { unlinkSync(mark.file); } catch { /* Reaped, never written, or reaped later. */ }
     }
   }
 
