@@ -26,6 +26,8 @@ test('agy resolves explicit effort against suffixed models; Codex retains the re
 test('cross-connector retries normalize the target pair before returning and persisting', async () => {
   const f = fixture();
   const target = new AgyConnector();
+  // Only normalization is under test; CI machines have no agy to detect.
+  target.detect = async () => ({ available: true }) as Awaited<ReturnType<AgyConnector['detect']>>;
   const manager = new JobManager(fakeConnector(f.script), f.config, undefined, {
     connectorFor: id => (id === 'agy' ? target : undefined),
   });

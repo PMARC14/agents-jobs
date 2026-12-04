@@ -317,6 +317,8 @@ test('saved pauses survive restart and can be handed to the sibling connector un
     }),
     'saved full prompt'
   );
+  // Without a saved pause the queue resumes the job itself, racing the requeue on slow machines.
+  store.writePauses([{ connector: 'codex', since: Date.now(), resetAt: Date.now() + 3_600_000 }]);
   const a = new JobManager(fakeConnector(f.script), f.config);
   const b = new JobManager(fakeConnector(f.script, 'agy'), f.config);
   try {

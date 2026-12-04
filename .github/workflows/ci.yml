@@ -1,11 +1,12 @@
 name: CI
 
-# On demand only (private repo, free plan; Windows minutes bill double):
-# - add the `run-ci` label to a PR for lint/build/pack on Linux, `run-ci-full` for the Windows test suite too;
-# - or Actions > CI > Run workflow (tick "full" for the Windows test suite).
+# Private repo, limited minutes; Windows minutes bill double:
+# - every non-draft PR update runs lint/build/pack on Linux (docs-only changes skip CI);
+# - the `run-ci-full` label, or Actions > CI > Run workflow with "full", adds the Windows test suite.
 on:
   pull_request:
-    types: [labeled]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths-ignore: ['**/*.md', 'docs/**', 'LICENSE']
   workflow_dispatch:
     inputs:
       full:
@@ -17,12 +18,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # Label events get their own group, so an unrelated label cannot cancel a running check.
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name || 'update' }}
   cancel-in-progress: true
 
 jobs:
   quick-check:
-    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-ci' || github.event.label.name == 'run-ci-full'
+    if: github.event_name == 'workflow_dispatch' || (github.event.action != 'labeled' && !github.event.pull_request.draft) || github.event.label.name == 'run-ci' || github.event.label.name == 'run-ci-full'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
