@@ -69,8 +69,8 @@ export class TaskStdioTransport extends StdioServerTransport {
           isModern &&
           message.method === 'tools/call' &&
           supportsTask(this.prefix, String(params?.name)) &&
-          // An explicit wait: false asks for the immediate plain result instead of a task.
-          (params?.arguments as { wait?: unknown } | undefined)?.wait !== false &&
+          // wait: false is for clients without Tasks. A task never blocks the caller, and dropping it
+          // would cost a Tasks client its task entry and its wake, so a Tasks client always gets one.
           capabilities?.extensions?.[TASK_EXTENSION] !== undefined
         ) {
           message = { ...message, params: { ...params, task: {} } };
