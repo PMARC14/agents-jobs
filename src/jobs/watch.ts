@@ -6,6 +6,8 @@ export type JobEvent = 'stopped' | 'paused' | 'question' | 'approval';
 export interface AnsweredInput { qid?: string; approvalId?: string | number }
 // Shared by every manager in this process; independent processes read the same persisted seq.
 const deliveries = new Map<string, Set<number>>();
+// Events a direct agent_follow call has returned. Separate from claims: a task's claim must not hide a pending question from a poller.
+const followed = new Map<string, Set<number>>();
 const inputKey = (job: JobMeta) => JSON.stringify([job.awaitingInput?.qid, job.pendingApproval?.id, job.pendingApproval?.requestedAt]);
 
 export function nextJobEvent(job: JobMeta, answered: AnsweredInput = {}): JobEvent | undefined {
@@ -26,6 +28,8 @@ export interface WatchOptions {
   untilNextEvent?: AnsweredInput;
   /** Explicit follow tool collection; internal waits leave wake markers untouched. */
   markCollected?: boolean;
+  /** Direct agent_follow: when it starts or times out, also return, once, a pause or input event another watch claimed. */
+  surfaceClaimed?: boolean;
   onProgress?: (message: string) => void;
   /** Internal task reconciliation: this watch reserved an event and is assembling its result. */
   onEvent?: () => void;
@@ -100,6 +104,10 @@ export async function watchJob(
   const deliveryKey = `${manager.store.home}\0${jobId}`;
   const claimed = deliveries.get(deliveryKey) ?? new Set<number>();
   deliveries.set(deliveryKey, claimed);
+  const shown = followed.get(deliveryKey) ?? new Set<number>();
+  if (options.surfaceClaimed) followed.set(deliveryKey, shown);
+  let claimedHere = false;
+  let starting = true;
   let seq: number | undefined;
   let alreadyDelivered = false;
   const alreadyFinal = nextJobEvent(manager.store.get(jobId)) === 'stopped';
@@ -130,9 +138,15 @@ export async function watchJob(
           const nextEvent = options.untilNextEvent;
           const candidate = nextEvent ? nextJobEvent(job, nextEvent) : (!autoRetries(job) && job.state !== 'queued' && job.state !== 'running' ? nextJobEvent(job) : undefined);
           const currentSeq = job.seq ?? 0;
-          if (candidate && (options.observeOnly || !claimed.has(currentSeq))) {
+          // Not in between: one event wakes one of several waiting calls.
+          const surfaced = !!options.surfaceClaimed && (starting || timeout) && candidate !== 'stopped' && !shown.has(currentSeq);
+          if (candidate && (options.observeOnly || !claimed.has(currentSeq) || surfaced)) {
             seq = currentSeq;
-            if (!options.observeOnly) claimed.add(seq); // Reserve before result assembly yields.
+            if (!options.observeOnly && !claimed.has(seq)) {
+              claimed.add(seq); // Reserve before result assembly yields.
+              claimedHere = true;
+            }
+            if (options.surfaceClaimed) shown.add(seq);
             options.onEvent?.();
             event = candidate;
             eventState = job.state;
@@ -143,6 +157,7 @@ export async function watchJob(
             finish(false);
           }
           else if (timeout) finish(true);
+          starting = false;
         } catch (error) {
           cleanup();
           reject(error);
@@ -177,7 +192,10 @@ export async function watchJob(
     result = await manager.result(jobId);
     checkAbort();
   } catch (error) {
-    if (seq !== undefined && !options.observeOnly) claimed.delete(seq);
+    if (seq !== undefined) {
+      if (claimedHere) claimed.delete(seq);
+      if (options.surfaceClaimed) shown.delete(seq);
+    }
     throw error;
   }
   const response = { ...result, ...input, ...(event ? { event, seq: seq!, state: eventState! } : {}), ...(alreadyFinal ? { alreadyFinal: true } : {}), ...(alreadyDelivered ? { alreadyDelivered: true } : {}), watchedSec: (Date.now() - started) / 1000, timedOut };

@@ -45,6 +45,13 @@ export function readPools(home: string): Pool[] {
   }));
 }
 
+/** The registry's first `frontier-review` model for a connector, so health needs no code change when models move on. */
+export function registryReviewModel(home: string, connector: string): string | undefined {
+  const entry = readJson(join(home, 'models.json'))?.categories?.['frontier-review']?.[connector];
+  const model = Array.isArray(entry) ? entry[0] : entry;
+  return typeof model === 'string' && model ? model : undefined;
+}
+
 /** Prefer declared pools for model matches. A model-less launch uses the configured pool named for its connector. */
 export function poolsFor(home: string, sources: UsagePoolLookup, connector: string, model?: string): Pool[] {
   const pools = readPools(home);

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { connectors, type ConnectorEntry } from '../connectors/index.js';
 import { readConfig } from '../jobs/config.js';
 import type { Connector, ConnectorDetectState } from '../jobs/connector.js';
+import { registryReviewModel } from '../jobs/scheduling.js';
 import type { UnifiedTool } from './registry.js';
 
 export type ConnectorState = 'ready' | 'needs_login' | 'cli_missing' | 'cli_unusable' | 'error';
@@ -53,7 +54,7 @@ export async function buildHealthStatus(
               described.state === 'ready' ? true : described.state === 'needs_login' ? false : null,
             launchable: detected.available && jobsEnabled,
             models: await connector.models(),
-            reviewModel: settings?.reviewModel ?? connector.reviewModel,
+            reviewModel: settings?.reviewModel ?? registryReviewModel(config.home, entry.id) ?? connector.reviewModel,
             defaultModel: settings?.defaultModel ?? connector.defaultModel ?? null,
             jobsEnabled: settings?.enabled !== false,
           },

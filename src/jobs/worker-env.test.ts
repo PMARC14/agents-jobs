@@ -61,6 +61,9 @@ test('workerEnv keeps default allowlist and prefixes and drops host secrets and 
     LANG: 'en_US.UTF-8',
     LC_ALL: 'en_US.UTF-8',
     XDG_CONFIG_HOME: '/home/user/.config',
+    FNM_DIR: '/home/user/.local/share/fnm',
+    NVM_DIR: '/home/user/.nvm',
+    FNM_MULTISHELL_PATH: '/run/user/1000/fnm_multishells/1',
     http_proxy: 'http://proxy:8080',
     HTTPS_PROXY: 'https://proxy:8443',
     OPENAI_API_KEY: 'sk-openai',
@@ -87,6 +90,9 @@ test('workerEnv keeps default allowlist and prefixes and drops host secrets and 
   assert.equal(env.LANG, 'en_US.UTF-8');
   assert.equal(env.LC_ALL, 'en_US.UTF-8');
   assert.equal(env.XDG_CONFIG_HOME, '/home/user/.config');
+  assert.equal(env.FNM_DIR, '/home/user/.local/share/fnm');
+  assert.equal(env.NVM_DIR, '/home/user/.nvm');
+  assert.equal(env.FNM_MULTISHELL_PATH, undefined);
   assert.equal(env.http_proxy, 'http://proxy:8080');
   assert.equal(env.HTTPS_PROXY, 'https://proxy:8443');
 

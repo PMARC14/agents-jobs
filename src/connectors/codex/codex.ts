@@ -24,8 +24,8 @@ import { runCommandSync } from '../../jobs/proc.js';
 type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => string | null | undefined;
 const runMcpList: McpListRunner = (exe, cwd, env) => {
   // Only the Codex CLI itself: on Windows any other file (a test's fake worker script) would open
-  // in its associated app.
-  if (!/^codex/i.test(basename(exe)) || /\.[cm]?js$/i.test(exe)) return null;
+  // in its associated app. A codex.js entry runs through node (resolveCommand).
+  if (!/^codex/i.test(basename(exe))) return null;
   // A missing binary cannot run a worker either; the launch reports that error itself.
   if (isAbsolute(exe) && !existsSync(exe)) return null;
   return runCommandSync(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000 });
@@ -102,7 +102,8 @@ export class CodexConnector implements Connector {
       ? { steering: 'none', approvals: 'none', resume: true } as const
       : this.capabilities;
   }
-  readonly reviewModel = 'gpt-6-astra';
+  /** Fallback; health reports the registry's frontier-review model when there is one. */
+  readonly reviewModel = MODELS.GPT6_2_ASTRA;
   readonly defaultTransport = 'app-server' as const;
 
   normalizeOptions(options: Pick<JobSpec, 'model' | 'effort'>) {

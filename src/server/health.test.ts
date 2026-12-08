@@ -44,6 +44,10 @@ test('health reports detection, model IDs and effective job configuration with f
       defaultModel: 'custom-default',
       jobsEnabled: false,
     });
+    writeFileSync(join(f.home, 'config.json'), '{}');
+    writeFileSync(join(f.home, 'models.json'), JSON.stringify({ categories: { 'frontier-review': { agy: ['registry-review', 'second'] } } }));
+    const fromRegistry = await buildHealthStatus([entry], readConfig({ AGENTS_JOBS_HOME: f.home }));
+    assert.equal((fromRegistry.connectors.agy as { reviewModel?: string }).reviewModel, 'registry-review');
     assert.deepEqual(await connector.health(), {
       available: true,
       exe: 'fake-agy',
