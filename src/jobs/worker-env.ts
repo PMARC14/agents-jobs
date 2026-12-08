@@ -42,6 +42,8 @@ const DEFAULT_ALLOW = [
   'SHELL',
   'NVM_HOME',
   'NVM_SYMLINK',
+  'NVM_DIR',
+  'FNM_DIR', // Not FNM_MULTISHELL_PATH: that link belongs to the parent shell.
   'NODE_EXTRA_CA_CERTS',
   'SSL_CERT_FILE',
   'SSL_CERT_DIR',

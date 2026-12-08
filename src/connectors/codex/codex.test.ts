@@ -376,6 +376,15 @@ test('Codex workers disable listed MCP servers that run the agents server, befor
   clearMcpListCache();
   assert.deepEqual(disableServerArgs(['agents', 'my jobs']), ['-c', 'mcp_servers.agents.enabled=false', '-c', 'mcp_servers.my jobs.enabled=false']);
   assert.throws(() => disableServerArgs(['my.jobs']), /contains a dot/);
+  const js = fixture();
+  try {
+    const entry = join(js.home, 'codex.js');
+    writeFileSync(entry, `if (process.argv.slice(2).join(' ') !== 'mcp list --json') process.exit(1); console.log(${JSON.stringify(listed)});`);
+    assert.deepEqual(orchestratorServers(entry, js.home, process.env), ['agents', 'my.jobs'], 'a codex.js entry is listed through node');
+    writeFileSync(entry, 'process.exit(1)');
+    clearMcpListCache();
+    assert.throws(() => orchestratorServers(entry, js.home, process.env), /Could not list Codex MCP servers/);
+  } finally { clearMcpListCache(); js.cleanup(); }
   class Guarded extends CodexConnector {
     listServers(_exe: string, _cwd: string, _env: NodeJS.ProcessEnv, all = false) { return all ? ['agents', 'docs'] : ['agents']; }
   }

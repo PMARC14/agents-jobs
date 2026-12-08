@@ -227,6 +227,7 @@ export function registerJobTools(
         onProgress,
         untilNextEvent: {},
         markCollected: true,
+        surfaceClaimed: true,
         showReasoning: args.showReasoning,
         signal,
         heartbeatMs: options.watchHeartbeatMs,

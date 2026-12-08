@@ -25,6 +25,12 @@ fi
 config="${AGY_MCP_CONFIG_PATH:-}"
 nvm_symlink="${NVM_SYMLINK:-}"
 fnm_dir="${FNM_DIR:-}"
+# Without a shell profile FNM_DIR is unset: use fnm's own locations, newest default first.
+if [[ -z "$fnm_dir" ]]; then
+  for dir in "${APPDATA:+$APPDATA/fnm}" "${XDG_DATA_HOME:-$HOME/.local/share}/fnm" "$HOME/Library/Application Support/fnm" "$HOME/.fnm"; do
+    if [[ -n "$dir" && -d "$dir/aliases/default" ]]; then fnm_dir="$dir"; break; fi
+  done
+fi
 if command -v cygpath >/dev/null 2>&1; then
   bridge="$(cygpath -w "$bridge")"
   orchestrator="$(cygpath -w "$orchestrator")"
