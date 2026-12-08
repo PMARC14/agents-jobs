@@ -183,7 +183,7 @@ Launch, follow, retry, resume, answer and messages support MCP tasks. A task-aug
 
 Each persisted question, approval, pause or stop advances the job's monotonic `seq` in `meta.json`. Blocking waits and tasks report `event` and `seq`:
 
-- Within a server process, one watcher claims each `(jobId, seq)`. Concurrent watchers wait for the next event. At a terminal event, waiting watchers finish with `alreadyDelivered: true` and no repeated `event`.
+- Within a server process, one watcher claims each `(jobId, seq)`. Concurrent watchers wait for the next event, except that a direct (non-task) `agent_follow` also returns a pending pause, question or approval that another watcher claimed, when it starts or times out, once per `seq`. At a terminal event, waiting watchers finish with `alreadyDelivered: true` and no repeated `event`.
 - A watch started on a finished job sets `alreadyFinal: true` and reports its final event once per process.
 - `agent_status` and `agent_result` are reads and return the latest `seq`. Other processes read the same persisted values.
 - The quota `advisory` appears only in the launch response, never in subsequent wake results. No elicitation form is emitted.
@@ -228,7 +228,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 
 - **Default wait.** `defaultWait` (`AGENTS_JOBS_WAIT` overrides; unset waits) sets what an omitted `wait` means on launch and advancing tools. See [Non-blocking calls](#non-blocking-calls).
 - **Launch cap.** `maxLaunchesPerHour` (default 40; `AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR` overrides; `0` disables) counts machine-wide job creations in a rolling 60-minute window: launches, retries, resumes and follow-ups on every connector. A launch over the cap fails fast with the count, the cap and when the oldest counted launch ages out. Management calls, idempotent duplicates and expired-question answers are exempt.
-- **Worker environment.** Workers, `verify` commands, usage probes, `--version` and `agy models` receive an allowlisted environment with OS, temp, locale, proxy, Node and nvm variables. Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` are stripped. Each connector declares the auth and config variables it passes to its CLI (`*` is a prefix).
+- **Worker environment.** Workers, `verify` commands, usage probes, `--version` and `agy models` receive an allowlisted environment with OS, temp, locale, proxy, Node, nvm and fnm variables (not `FNM_MULTISHELL_PATH`). Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` are stripped. Each connector declares the auth and config variables it passes to its CLI (`*` is a prefix).
   - `codex`: `CODEX_*`, `OPENAI_*`.
   - `agy`: `GEMINI_*`, `GOOGLE_*`, `AGY_*`. Every agy process also gets `AGY_CLI_DISABLE_AUTO_UPDATE=true`: agy's background updater runs `agy --version` in a visible console window. agy 1.5.23 accepts only `true`; `1` no longer stops it. Update agy with `agy update`.
   - `claude`: `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`, `CLAUDE_CONFIG_DIR`, `IS_SANDBOX`, `CLOUD_ML_REGION`, `VERTEX_REGION_*` and the `AWS_*` credential, region and profile variables. Nested-session markers such as `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_SSE_PORT` stay stripped.

@@ -387,6 +387,11 @@ if (process.platform === 'win32') {
       installed = JSON.parse(readFileSync(config, 'utf8'));
       assert.equal(installed.mcpServers.agent_bridge.command, join(fnmDir, 'aliases', 'default', 'node.exe'));
       assert.equal(installed.mcpServers.agents.command, join(fnmDir, 'aliases', 'default', 'node.exe'));
+      // FNM_DIR unset: fnm's default location under APPDATA is found.
+      result = runWith(fnmVersionDir, { NVM_SYMLINK: undefined, FNM_DIR: undefined, APPDATA: dir });
+      assert.equal(result.status, 0, result.stderr);
+      installed = JSON.parse(readFileSync(config, 'utf8'));
+      assert.equal(installed.mcpServers.agent_bridge.command, join(fnmDir, 'aliases', 'default', 'node.exe'));
       unlinkSync(join(fnmDir, 'aliases', 'default', 'node.exe'));
       result = runWith(fnmVersionDir, { NVM_SYMLINK: undefined, FNM_DIR: fnmDir });
       assert.equal(result.status, 0, result.stderr);

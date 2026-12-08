@@ -233,3 +233,23 @@ test('new approval wakes a watch while its answered question remains pending', a
     assert.equal(result.pendingApproval?.id, 'new');
   } finally { controller.abort(); await s.cleanup(); }
 });
+
+test('a direct follow returns a question claimed by another watch once, then waits', async () => {
+  const s = setup();
+  try {
+    await s.manager.initialize();
+    const job = meta(s.f.home, { id: 'claimed-question', connector: 'codex', state: 'running', awaitingInput: { qid: 'q1', question: 'Choose?', askedAt: Date.now() } });
+    s.manager.store.create(job, 'p');
+    const task = await s.manager.watch(job.id, 1, { untilNextEvent: {} });
+    assert.equal(task.event, 'question');
+    const follow = async () => JSON.parse(await s.watch.execute({ jobId: job.id, maxWaitSec: 0 }));
+    const first = await follow();
+    assert.equal(first.event, 'question');
+    assert.equal(first.awaitingInput.qid, 'q1');
+    const second = await follow();
+    assert.equal(second.event, undefined, 'a polling loop does not spin on one question');
+    assert.equal(second.timedOut, true);
+    const sibling = await s.manager.watch(job.id, 0, { untilNextEvent: {} });
+    assert.equal(sibling.event, undefined, 'the task claim still holds');
+  } finally { await s.cleanup(); }
+});
