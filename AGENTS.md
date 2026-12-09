@@ -9,5 +9,8 @@
 - Update `docs/agents-jobs.md` when behavior changes; keep each rule in one place.
 - Work in isolated worktrees from `origin/main` except during authorized local installation. Unlink any `node_modules` junction before removing a temporary worktree.
 - Do not commit or push unless explicitly instructed. Never commit directly to `main`.
+- Land changes by pull request: get a subagent review and fix real findings before merging; the owner says when to merge. PRs squash-merge.
+- Author commits as `pmarc14 <16502495+PMARC14@users.noreply.github.com>`, with no `Co-Authored-By` line.
+- After a merge, rebuild the main checkout (`npm run build`) and restart Claude Code; reinstall the agy hook (`bash scripts/install-agy-hooks.sh`) when its shim changes.
 
 See [HANDOFF.md](HANDOFF.md) for current state, remaining gates and next work.
