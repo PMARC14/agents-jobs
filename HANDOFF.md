@@ -1,48 +1,46 @@
 # Agents-jobs handoff
 
-`main` (#13–#48, 2026-12-04) is built on both PCs; 696 tests and the live smoke pass with Codex 0.174 and agy 1.5.25 (2026-12-08). See the [server reference](docs/agents-jobs.md) for current behavior.
+`main` (#13–#49, 2026-12-08) is the whole project: no open PRs or branches. 696 tests and the live smoke pass with Codex 0.174 and agy 1.5.25. Behavior lives in the [server reference](docs/agents-jobs.md); reasons in the [reasoning file](docs/agents-jobs.reasoning.md).
 
 ## State
 
-- **Adapted to the current CLIs:** agy 1.5.10–1.5.15 and Codex 0.171 (GPT-6.2 Astra and Sol, Gemini 4 Neon). The stall default is 15 minutes.
-- **Hardening:**
-  - Workers and `verify` commands get an allowlisted environment.
-  - Worktree git calls run without hooks, filters, fsmonitor or lazy fetch, and collection uses the recorded git dir.
-  - New jobs are capped at 40 per hour (`maxLaunchesPerHour`).
-- **Review fixes:** 15 findings from a whole-repo Neon review are fixed with regression tests. They include MCP logs on stdout, Codex `needs_login` detection, and agy steering that now resumes after a stop instead of failing with "input has closed".
-- **agy orchestration:** `install-agy-bridge.sh --with-orchestrator` registers `agents` in agy, and it is installed on this PC. A worker session (`AGENT_JOB_ID` set) or headless probe (`AGENTS_JOBS_PROBE=1`) gets a zero-tool stub, and the approval hook gates `agents` calls.
-- **Generic clients (#24):** launch and advancing tools take `wait: false` (`defaultWait`, `AGENTS_JOBS_WAIT`); each `<p>_agent` schema is built per connector; tool text says "the orchestrator". `health` reports `healthy`/`degraded`/`unhealthy`; macOS holds use `caffeinate`.
-- **Design pass, done (#25–#32):** per-connector credentials, structured errors with a stable `reason`, self-describing connectors, content-based worktree-escape checks, Codex dated resets, and agy's background updater off for every agy process (it opened `agy --version` console windows), and the Windows launcher creating its child inside the job (a tree-kill during startup had left suspended `powershell.exe` orphans).
-- **Claude connector:** `claude_agent` and `claude_usage` run `claude -p` stream-json workers. `read` uses `dontAsk` with edit and shell tools disallowed (plan mode denied the bridge tools), or `default` with `on-request`. `approvals: on-request` routes permission prompts to the orchestrator through the bridge's `approve` tool (live-tested accept and decline on haiku). `node scripts/smoke.mjs --full --require claude` passes 7/7 (health, usage, models, plain, question, stop, steer) on haiku/low. Design rationale: R11 in the [reasoning file](docs/agents-jobs.reasoning.md).
+- **Connectors:** Codex (`exec` and `app-server`), agy and Claude (`claude -p` stream-json, R11). One shared `agent_*` set manages every job; launch and usage tools are per connector.
+- **Tasks:** Claude Code clients always get an MCP task, even with `wait: false`, so jobs show in the task list and wake the chat. `wait: false` serves clients without Tasks.
+- **Modes:** per-connector contract in [What a worker can do](docs/agents-jobs.md#what-a-worker-can-do). `read` jobs get no user MCP servers (Codex disables them; the agy hook denies their calls).
+- **Cross-process control:** any live server can stop a job or answer its approvals through `control.json`; `agent_collect` reserves its worktree in `~/.agents-jobs/collecting/` and runs git outside the shared lock.
+- **agy updater:** every background agy process gets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (agy 1.5.23+ ignores `1`). Interactive agy updates itself.
+- **Tests:** stub `agy`, `codex` and `claude` commands lead `PATH` (`scripts/test-env.mjs`), so the suite never runs the real CLIs.
+- **CI:** the Linux check runs on every ready PR; the Windows suite runs on the `run-ci-full` label ([CI policy](CONTRIBUTING.md#ci)).
 
-## Remaining gates
+## Open PRs
 
-1. Passed on the desktop (2026-11-24): `health`, `agy_usage`, a queued `agent_message` steer on a read-mode agy job (`STEER-OK` in the final answer), an `on-request` approval round-trip, and the band, status line and toasts. Still open: superseded history and pending-input suppression in the UI.
-2. Try an interactive agy orchestrator session (Neon): it should list `agents` tools, launch a Hydrogen job and get its result. Workers it starts must show no `agents` tools.
-3. CI is back on from December 2026 (first Windows run green, 2026-12-03): the Linux check runs on every ready PR. See the [CI policy](CONTRIBUTING.md#ci).
-4. Test install and rollback on a clean machine and a signed-out profile (`health` reports `needs_login`; quota probes leave a working login intact).
-5. Follow the companion setup's native-first boundary design. First, test whether Codex `trusted` can use Codex's Windows sandbox.
+None.
+
+## Owner to-do and tests
+
+1. On the new PC, follow [Set up a new PC](#set-up-a-new-pc), then restart Claude Code and run `health`.
+2. Test install and rollback on a clean machine and a signed-out profile: `health` reports `needs_login`, and quota probes leave a working login intact.
+3. In Claude Code, check superseded history and pending-input suppression in the band and status line.
+4. Try an interactive agy orchestrator session (Neon): it lists `agents` tools, launches a Hydrogen job and gets its result; its workers show no `agents` tools.
+5. Test whether Codex `trusted` can use Codex's Windows sandbox (first step of the companion setup's native-first boundary design).
 
 ## Next work
 
-1. Add a read-only patch viewer, role presets and a PR feedback loop.
-2. agy 1.5.15 dropped `list_dir`. `read` jobs now get a file map in their first turn (`src/connectors/agy/fileMap.ts`), but they still have no search tool. Consider a server-side grep result or an allowlisted read-only command if reviews need search.
+Each item changes client-facing behavior; get the owner's go-ahead first.
 
-## Design pass (Neon, 2026-11-27): ranked follow-ups
+1. **Non-blocking default (M):** for clients without Tasks, default to `wait: false` and keep `agent_follow` as the only blocking wait.
+2. **Quota sources (M):** connectors declare their cache source and window lookup; default pools come from connectors, with `models.json` as an override (standalone installs get empty advisories today).
+3. **MCP Tasks dialect (M):** emit `com.anthropic/agent-task` only to Claude Code; `tasks/list` reads records without starting watchers; add `wait: false` to `selftest`.
+4. **Schema pruning (M):** drop single-value `transport`/`approvals` and unsupported `approvalTimeoutMin`; drop the no-op `refresh` and agy-only `tallies`; make `agent_retry.connector` an enum; merge `agent_resume` into `agent_message`.
+5. **Foreign steering (M):** steer a job owned by another live server.
+6. **Features:** a read-only patch viewer, role presets and a PR feedback loop; a search tool for agy `read` jobs (agy 1.5.15 dropped `list_dir`; they get a file map only).
 
-Missing numbers shipped in #25–#32. Spot-checked items are marked ✓.
+Not worth doing: one `JobManager` per machine; revisit only if per-connector state causes another bug.
 
-3. **One `JobManager` (L): not worth it.** Its concrete costs had small fixes (#34): a handoff retry runs on the target connector's manager, so the calling server owns the new job, and a server's connectors share one idle scan (about 54 ms of CPU per second per server, now about 5). Revisit only if per-connector state causes another bug.
-4. **Non-blocking default (M):** for clients without Tasks, default to `wait: false` and keep `agent_follow` as the only blocking wait. 2025-11-25 `task: {}` calls bypass `wait`.
-5. **Mode contract (M): done.** See [What a worker can do](docs/agents-jobs.md#what-a-worker-can-do). Owner decisions (2026-12-03): Claude `read` denies `Agent`; Claude `write` has the shell (same as `trusted`); Codex `read` disables every user MCP server, and agy `read` denies their calls through the hook.
-6. **Quota sources (M):**
-   - Connectors declare the cache source and window lookup for their pools.
-   - Derive default pools from connectors, with `models.json` as an override; standalone installs get empty advisories today.
-7. **MCP Tasks dialect (M):** emit `com.anthropic/agent-task` only to Claude Code. `tasks/list` should read records without starting watchers. Add `wait:false` to `selftest`.
-8. **Schema pruning (M):**
-   - Drop single-value `transport`/`approvals` and `approvalTimeoutMin` where unsupported.
-   - Drop the no-op `refresh` and the agy-only `tallies`.
-   - Make `agent_retry.connector` an enum.
-   - Merge `agent_resume` into `agent_message`.
-9. **Cross-process control (M):** another live server can now stop any job and answer its approvals (`control.json` relays what needs the owner's process). `agent_collect` reserves its worktree with a marker in `~/.agents-jobs/collecting/` and runs git outside the shared lock. Left: steering a foreign job.
-11. **Before Claude approvals (M): done.** A connector declares `approvalMailbox` (agy does), and the manager routes `on-request` approvals by it instead of by connector name. `eventDelivered`, the `Connector.bridgeConfig` hook and the legacy `codexCli`/`agyCli` health keys are gone. The `answer-<qid>` hard link stays: workers read it directly.
+## Set up a new PC
+
+Follow [Setup and installation](https://github.com/PMARC14/multi-agent/blob/main/docs/multi-agent.md#setup-and-installation) in `multi-agent`: it builds this server, registers it, and installs the agy bridge and hook. The multi-agent [HANDOFF](https://github.com/PMARC14/multi-agent/blob/main/HANDOFF.md#private-files) lists the private files and how to recreate each.
+
+## Working rules
+
+See [AGENTS.md](AGENTS.md). The main checkout's `dist` is the live server for every chat: build and test branches in `~/Git/agents-jobs.worktrees/<topic>`.
