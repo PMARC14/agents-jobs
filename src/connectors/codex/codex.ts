@@ -13,6 +13,7 @@ import {
   readCodexUsage,
   readLiveCodexUsage,
   type CodexUsage,
+  recordCodexRateLimits,
 } from './codexUsage.js';
 import { usageLimit } from '../../jobs/usage-reset.js';
 import { buildAppServer, parseAppServer } from './codexAppServer.js';
@@ -346,6 +347,17 @@ export class CodexConnector implements Connector {
   }
 
   parse(line: string, _stream: 'stdout' | 'stderr'): JobEvent | null {
+    // Rolling rate-limit updates from app-server jobs refresh the shared usage cache for free.
+    if (line.includes('"account/rateLimits/updated"')) {
+      try {
+        const note = JSON.parse(line);
+        if (note?.method === 'account/rateLimits/updated') {
+          const home = resolve(this.usageOptions.home ?? process.env.AGENTS_JOBS_HOME ?? join(homedir(), '.agents-jobs'));
+          recordCodexRateLimits(home, note.params, this.now());
+          return null;
+        }
+      } catch { /* Not JSON: fall through. */ }
+    }
     const appEvent = parseAppServer(line, _stream);
     if (appEvent) return appEvent;
     let event: Record<string, any>;
