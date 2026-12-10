@@ -95,7 +95,7 @@ export class CodexConnector implements Connector {
   readonly id = 'codex';
   readonly label = 'Codex';
   readonly loginHint = 'Run `codex login`, then call health again.';
-  readonly usagePools = { codex: { cache: 'codex' } };
+  readonly usagePools = { codex: { cache: 'codex', models: ['gpt-*'], windows: ['5h', 'weekly'] } };
   readonly capabilities = { steering: 'mid-turn', approvals: 'native', resume: true } as const;
 
   capabilitiesFor(job: Pick<JobSpec, 'transport'>) {

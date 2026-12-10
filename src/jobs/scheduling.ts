@@ -4,8 +4,8 @@ import type { JobMeta, UsagePoolLookup } from './connector.js';
 
 /**
  * Advisory scheduling. Nothing here blocks or delays a launch: every reader fails open and every
- * function returns text or numbers for the caller to weigh. Pools come from `models.json` in the
- * agents-jobs home; observed usage comes from the shared connector caches.
+ * function returns text or numbers for the caller to weigh. Connectors declare default pools, which
+ * `models.json` in the agents-jobs home can override; observed usage comes from the shared connector caches.
  */
 
 export interface Pool { name: string; models: string[]; windows: string[] }
@@ -35,7 +35,7 @@ const globToRegExp = (pattern: string) =>
 const matches = (pattern: string, model: string) =>
   globToRegExp(pattern).test(model) || (pattern.endsWith('-*') && model === pattern.slice(0, -2));
 
-export function readPools(home: string): Pool[] {
+function configuredPools(home: string): Pool[] {
   const pools = readJson(join(home, 'models.json'))?.pools;
   if (!pools || typeof pools !== 'object') return [];
   return Object.entries<any>(pools).map(([name, value]) => ({
@@ -45,6 +45,15 @@ export function readPools(home: string): Pool[] {
   }));
 }
 
+/** Configured pools, then the connector defaults whose names `models.json` does not define. */
+export function readPools(home: string, sources: UsagePoolLookup): Pool[] {
+  const configured = configuredPools(home);
+  const taken = new Set(configured.map(pool => pool.name));
+  const defaults = Array.from(sources).flatMap(([name, { models, windows }]) =>
+    !taken.has(name) && models && windows ? [{ name, models: [...models], windows: [...windows] }] : []);
+  return [...configured, ...defaults];
+}
+
 /** The registry's first `frontier-review` model for a connector, so health needs no code change when models move on. */
 export function registryReviewModel(home: string, connector: string): string | undefined {
   const entry = readJson(join(home, 'models.json'))?.categories?.['frontier-review']?.[connector];
@@ -52,15 +61,19 @@ export function registryReviewModel(home: string, connector: string): string | u
   return typeof model === 'string' && model ? model : undefined;
 }
 
-/** Prefer declared pools for model matches. A model-less launch uses the configured pool named for its connector. */
+/** Prefer declared pools for model matches. A model-less launch uses the pool named for its connector. */
 export function poolsFor(home: string, sources: UsagePoolLookup, connector: string, model?: string): Pool[] {
-  const pools = readPools(home);
+  const configured = configuredPools(home);
+  const pools = readPools(home, sources);
   if (!model) return pools.filter(pool => pool.name === connector);
-  // Pools the connector declares win, then configured pools named for it (`claude-team`), then any match.
+  // Configured pools the connector declares win, then configured pools named for it (`claude-team`),
+  // then its remaining defaults, then any configured match. Another connector's default never applies.
   const declared = (pool: Pool) => sources.get(pool.name)?.connectorId === connector;
   const named = (pool: Pool) => pool.name === connector || pool.name.startsWith(`${connector}-`);
   const hits = (pool: Pool) => pool.models.some(pattern => matches(pattern, model));
-  const found = pools.filter(declared).find(hits) ?? pools.filter(named).find(hits) ?? pools.find(hits);
+  const defaults = pools.slice(configured.length);
+  const found = configured.filter(declared).find(hits) ?? configured.filter(named).find(hits)
+    ?? defaults.filter(declared).find(hits) ?? configured.find(hits);
   return found ? [found] : [];
 }
 
@@ -101,7 +114,7 @@ const isActive = (job: JobMeta) => !!job.usage && !job.usage.released && (job.st
 
 /** Advisory summary per pool window. `proposed` is the job about to start (already included in `jobs`). */
 export function advisory(home: string, sources: UsagePoolLookup, jobs: JobMeta[], poolNames: string[], proposed?: JobMeta, now = Date.now()) {
-  const pools = readPools(home).filter(pool => poolNames.includes(pool.name));
+  const pools = readPools(home, sources).filter(pool => poolNames.includes(pool.name));
   const warnings: string[] = [];
   const windows = pools.flatMap(pool => pool.windows.map(window => {
     const observed = observe(home, sources, pool.name, window, now);

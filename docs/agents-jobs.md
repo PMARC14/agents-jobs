@@ -249,7 +249,7 @@ Usage probes share a machine cache and failure backoff. Failed snapshots honor t
 
 ## Scheduling
 
-Quota snapshots advise launch decisions. Usage percentages and priorities never block or delay a launch. Pools come from `pools` in `<home>/models.json` (model patterns and windows). Each connector declares which pools read from its shared usage cache and how to find their windows. A window without a snapshot reads as unavailable. Actual CLI usage-limit errors follow the quota pause rules in [Store and configuration](#store-and-configuration).
+Quota snapshots advise launch decisions. Usage percentages and priorities never block or delay a launch. Each connector declares default pools (model patterns and windows) that read from its shared usage cache: `codex` (`gpt-*`), `agy-gemini` (`gemini-*`), `agy-claude-gpt` (`claude-*`, `gpt-*`) and `claude` (any model), each with `5h` and `weekly` windows. A pool in `pools` in `<home>/models.json` replaces the whole default of the same name; other names add pools. A default applies only to its own connector's jobs. Without a readable `models.json`, the defaults apply. A window without a snapshot reads as unavailable. Actual CLI usage-limit errors follow the quota pause rules in [Store and configuration](#store-and-configuration).
 
 - At launch, the job records its category label, resolved model and effort, and pools. Settling releases it from the active count.
 - Launch responses include `advisory`, and `<p>_usage` includes `scheduling`. Each pool window reports observed usage, snapshot age, reset information and the count of other active jobs (`queued` or `running`). `<p>_usage` counts all active jobs.
@@ -356,7 +356,7 @@ Rerun the installed agy bridge or hook installers when paths or hooks change. Re
 | Connector | CLI adapter with a tool prefix, model catalog and usage source. |
 | Elicitation | Codex MCP interactive form or URL request surfaced via `agent_answer`. |
 | Job | Persisted queued, running, paused or terminal unit of work and its artifacts. |
-| Pool | Model pattern and quota window group configured in `models.json`. |
+| Pool | Model patterns and quota windows that share a quota ([Scheduling](#scheduling)). |
 | Sentinel | Immutable `exit.json` written on settlement to protect terminal metadata. |
 | Task | Immutable MCP observation of one job event (`seq`). |
 | Worktree | Isolated Git checkout owned by a job under `<root>.worktrees/`. |
