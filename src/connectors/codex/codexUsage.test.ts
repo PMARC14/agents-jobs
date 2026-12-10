@@ -153,9 +153,18 @@ test('rolling account/rateLimits/updated notifications merge into the shared cod
     assert.equal(snap.parsed.fiveHour.usedPercent, 15);
     assert.equal(snap.parsed.weekly.usedPercent, 40);
     assert.equal(snap.parsed.plan, 'plus');
+    // A carried window that has reset since is not reused: the update waits for a probe.
+    const later = now + 5 * 3600 * 1000;
+    recordCodexRateLimits(home, { rateLimits: { secondary: win(42, 100, 10080) } }, later);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).parsed.weekly.usedPercent, 40, 'no write with an expired carried 5h window');
+    // A stale signed-out reason does not survive next to available: true.
+    snap = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...snap, parsed: { ...snap.parsed, reason: 'signed out' } }));
+    recordCodexRateLimits(home, { rateLimits: { primary: win(16, 4, 300) } }, now + 90000);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).parsed.reason, undefined);
     // Other limit buckets (per-model aliases) never overwrite the account windows.
     recordCodexRateLimits(home, { rateLimits: { limitId: 'other', primary: win(99, 1, 300), secondary: win(99, 1, 10080) } }, now + 120000);
-    assert.equal(JSON.parse(readFileSync(file, 'utf8')).parsed.fiveHour.usedPercent, 15);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).parsed.fiveHour.usedPercent, 16);
     // The connector feeds job lines to it and emits no job event.
     const connector = new CodexConnector(undefined, undefined, () => now + 180000, { home });
     const line = JSON.stringify({ method: 'account/rateLimits/updated', params: { rateLimits: { secondary: win(41, 100, 10080) } } });

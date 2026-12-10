@@ -145,11 +145,15 @@ export function recordCodexRateLimits(home: string, params: any, nowMs: number):
     let previous: any;
     try { previous = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined; } catch { /* Rewritten below. */ }
     const old: CodexUsage | undefined = previous?.parsed && typeof previous.parsed === 'object' ? previous.parsed : undefined;
-    const fiveHour = primary ?? old?.fiveHour, weekly = secondary ?? old?.weekly;
+    // A carried window is recomputed for now; one that has reset since waits for a probe.
+    const carry = (w: UsageWindow | undefined) =>
+      w && Number.isFinite(w.resetsAt) && w.resetsAt * 1000 > nowMs ? usageWindow(w.usedPercent, w.resetsAt, nowMs, w.windowMinutes) : undefined;
+    const fiveHour = primary ?? carry(old?.fiveHour), weekly = secondary ?? carry(old?.weekly);
     if (!fiveHour || !weekly) return; // Wait for a probe to supply the other window.
     const parsed: CodexUsage = {
       ...old,
       available: true,
+      reason: undefined,
       plan: rl.planType ?? old?.plan,
       fiveHour,
       weekly,
