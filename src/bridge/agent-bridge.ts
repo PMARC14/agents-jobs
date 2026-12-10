@@ -166,11 +166,11 @@ export function createBridge(home?: string, jobId?: string, bridgeOptions: { app
       const cwd = await searchCwd();
       if (!cwd)
         throw new McpError(ErrorCode.MethodNotFound, "search_files is available only to agy read jobs");
-      const query = searchSchema.parse(request.params.arguments);
       try {
+        const query = searchSchema.parse(request.params.arguments);
         return { content: [{ type: "text", text: formatSearch(searchFiles(cwd, query)) }] };
       } catch (error) {
-        // A bad pattern or path is the model's to fix.
+        // A bad pattern, path or argument is the model's to fix.
         return { isError: true, content: [{ type: "text", text: `search_files: ${(error as Error).message}` }] };
       }
     }
