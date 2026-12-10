@@ -1,6 +1,8 @@
-import { closeSync, fstatSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { atomicWrite } from '../../jobs/store.js';
+import { withSnapshotWrite } from '../../jobs/usage-cache.js';
 import type { ChildProcess } from 'node:child_process';
 import { safeSpawn } from '../../jobs/proc.js';
 import { probeEnv } from '../../jobs/worker-env.js';
@@ -95,6 +97,14 @@ const bar = (percent: number) => {
   return '#'.repeat(filled) + '.'.repeat(20 - filled);
 };
 
+const meterOf = (fiveHour: UsageWindow, weekly: UsageWindow) => {
+  const line = (label: string, w: UsageWindow) =>
+    `${label.padEnd(7)} [${bar(w.usedPercent)}] ${String(w.usedPercent).padStart(5)}%  resets ${w.resetIn === 'reset' ? '(window has reset since)' : `${w.resetAtIso} (${w.resetIn})`}`;
+  return `codex 5h ${fiveHour.usedPercent}% · wk ${weekly.usedPercent}%
+${line('5-hour', fiveHour)}
+${line('weekly', weekly)}`;
+};
+
 function usageFromLimits(limits: Record<string, any>, at: number, nowMs: number): CodexUsage {
   const fiveHour = windowOf(limits.primary, nowMs);
   const weekly = windowOf(limits.secondary, nowMs);
@@ -112,6 +122,47 @@ function usageFromLimits(limits: Record<string, any>, at: number, nowMs: number)
 ${line('5-hour', fiveHour)}
 ${line('weekly', weekly)}`,
   };
+}
+
+/**
+ * Merges a sparse `account/rateLimits/updated` notification from a running Codex job into the shared
+ * snapshot that `getUsage('codex')` writes, so the band and scheduler stay current without a probe.
+ * Windows the update omits keep their last values; buckets other than `codex` are ignored.
+ */
+export function recordCodexRateLimits(home: string, params: any, nowMs: number): void {
+  const rl = params?.rateLimits;
+  if (!rl || (rl.limitId != null && rl.limitId !== 'codex')) return;
+  const live = (w: any) =>
+    Number.isFinite(w?.usedPercent) && Number.isFinite(w?.resetsAt)
+      ? usageWindow(Number(w.usedPercent), Number(w.resetsAt), nowMs, w.windowDurationMins ?? undefined)
+      : undefined;
+  const primary = live(rl.primary), secondary = live(rl.secondary);
+  if (!primary && !secondary) return;
+  const dir = join(resolve(home), 'cache');
+  const path = join(dir, 'codex-usage.json');
+  // Same write lock as probes and other servers; a busy lock skips this update, and the next carries current values.
+  withSnapshotWrite(path, () => {
+    let previous: any;
+    try { previous = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined; } catch { /* Rewritten below. */ }
+    const old: CodexUsage | undefined = previous?.parsed && typeof previous.parsed === 'object' ? previous.parsed : undefined;
+    const fiveHour = primary ?? old?.fiveHour, weekly = secondary ?? old?.weekly;
+    if (!fiveHour || !weekly) return; // Wait for a probe to supply the other window.
+    const parsed: CodexUsage = {
+      ...old,
+      available: true,
+      plan: rl.planType ?? old?.plan,
+      fiveHour,
+      weekly,
+      rateLimitReached: rl.rateLimitReachedType !== undefined ? rl.rateLimitReachedType : (old?.rateLimitReached ?? null),
+      snapshotAt: new Date(nowMs).toISOString(),
+      snapshotAgeSec: 0,
+      meter: meterOf(fiveHour, weekly),
+      source: 'live',
+    };
+    atomicWrite(path, JSON.stringify({ takenAt: nowMs, ok: true, raw: previous?.raw ?? null, parsed }));
+    // Live windows prove the account works; an older probe failure must no longer win the read.
+    try { rmSync(join(dir, 'codex-usage.failure.json'), { force: true }); } catch { /* Advisory cache. */ }
+  }, () => undefined);
 }
 
 /** Maps a live `account/rateLimits/read` reply (camelCase) onto the usage shape; undefined if it has no windows. */
