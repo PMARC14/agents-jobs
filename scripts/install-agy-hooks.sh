@@ -111,7 +111,7 @@ const shimSource = [
   `        let call; try { call = JSON.parse(raw).toolCall; } catch {}`,
   `        const name = call && typeof call.name === 'string' ? call.name : '';`,
   `        const server = call && call.args ? (call.args.ServerName ?? call.args.serverName) : undefined;`,
-  `        const mcp = /^(call_mcp_tool|list_resources|read_resource)$/.test(name) ? server !== 'agent_bridge' : /^mcp_{1,2}/i.test(name) && !/^mcp_{1,2}agent_bridge_{1,2}(ask_orchestrator|report_progress)$/i.test(name);`,
+  `        const mcp = /^(call_mcp_tool|list_resources|read_resource)$/.test(name) ? server !== 'agent_bridge' : /^mcp_{1,2}/i.test(name) && !/^mcp_{1,2}agent_bridge_{1,2}(ask_orchestrator|report_progress|search_files)$/i.test(name);`,
   `        deny = !name || mcp;`,
   `      }`,
   `      if (deny) process.stdout.write(JSON.stringify({ decision: 'deny', reason: 'agents-jobs approval hook could not load (run npm run build)' }) + String.fromCharCode(10));`,

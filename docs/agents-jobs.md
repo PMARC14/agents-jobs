@@ -126,7 +126,7 @@ The same mode grants different powers per connector. This table is the contract;
 
 | Mode | Codex | agy | Claude |
 | --- | --- | --- | --- |
-| `read` | Shell in the read-only Codex sandbox; no edits. | File-read tools and a file map; no shell, no edits. | `Read`, `Grep` and `Glob`; no edits, shell or subagents. `WebFetch` and `WebSearch` work only where the user's allow rules permit them. |
+| `read` | Shell in the read-only Codex sandbox; no edits. | File-read tools, a file map and, with the [worker bridge](#worker-bridge) installed, `search_files`; no shell, no edits. | `Read`, `Grep` and `Glob`; no edits, shell or subagents. `WebFetch` and `WebSearch` work only where the user's allow rules permit them. |
 | `write` | Edits and shell inside the workspace (and a worktree's Git directory), in the Codex sandbox. | Edits, and shell in agy's terminal sandbox. | Edits and shell, unsandboxed: Claude has no OS sandbox, so `write` is `trusted`. |
 | `trusted` | Edits and shell, unsandboxed. | Edits and shell, unsandboxed. | Edits and shell, unsandboxed. |
 | `full` | Everything, with no approval prompts. | Everything; permission checks bypassed. | Everything (`--dangerously-skip-permissions`). |
@@ -277,6 +277,13 @@ Results of jobs with a session ID include `resume: { command, sessionId, cwd }`:
 
 Call `ask_orchestrator` for decisions and `report_progress` for milestone notes. The bridge identifies the job through `AGENT_JOB_ID` and `AGENTS_JOBS_HOME`. If either variable is missing, it advertises no tools and exits quietly on stdin EOF.
 
+Agy `read` jobs also get `search_files { pattern, path?, glob?, maxResults? }`, named in their prompt. The bridge lists and runs it only when the job's `meta.json` says `connector: agy` and `mode: read`.
+
+- **Input.** `pattern` is a JavaScript regular expression, matched line by line. `path` narrows the search to a file or folder. `glob` filters files by their path relative to `cwd`; without a `/` it matches the file name.
+- **Output.** `path:line: text` lines relative to the job's `cwd`, then `truncated: true` or `false`.
+- **Scope.** Text files under `cwd`. A `path` outside it, or through a symlink or junction, is rejected, and links are never followed. The file map's skipped folders, binary files and files over 1 MiB are not searched.
+- **Caps.** 100 matching lines by default (500 at most), 500 characters per line, 64 KiB of results and 10 seconds per call. Reaching the line count, size or time cap sets `truncated`.
+
 Codex configures the bridge per job. For agy, run `bash scripts/install-agy-bridge.sh` after building. The script registers `agent_bridge` in `~/.gemini/config/mcp_config.json`. It backs up changed config and preserves unrelated servers (it removes only the entries it owns). Pass `--with-orchestrator` to also register the `agents` server there, so interactive agy sessions can orchestrate jobs. Pass `--uninstall` to remove both entries. Set `AGY_MCP_CONFIG_PATH` to redirect only the installer for tests. Both agy installers write the stable nvm-windows Node path (`$NVM_SYMLINK/node.exe`) instead of a versioned folder, so registrations survive `nvm use`.
 
 Workers and headless probes load the same global agy config. The `agents` server therefore starts as a zero-tool stub when `AGENT_JOB_ID` is set, or when `AGENTS_JOBS_PROBE=1` is set (the agy usage probe sets it, as should any script that runs `agy -p` outside a job): it opens no store, locks, timers or wake holds. Set `AGENTS_JOBS_ALLOW_NESTED=1` to allow nested orchestration deliberately. Codex starts MCP servers without the worker's environment, so each Codex worker instead disables every enabled server that `codex mcp list --json` (run in the job's directory) reports as named `agents` or with a stdio command or argument naming `agents-jobs`, using `-c mcp_servers.<name>.enabled=false` (the worker's own `agent_bridge` excepted). The listing is reused for 5 minutes per Codex binary, directory and `CODEX_HOME`. When the listing fails, or a matching server's name contains a dot (Codex cannot disable those for one run), the job fails with `spawn_error` rather than run unguarded. For agy `on-request` jobs, the approval hook also sends every call to the `agents` server for approval, in every mode.
@@ -352,7 +359,7 @@ Rerun the installed agy bridge or hook installers when paths or hooks change. Re
 
 | Term | Meaning |
 | --- | --- |
-| Bridge | Worker-facing MCP server (`ask_orchestrator`, `report_progress`). |
+| Bridge | Worker-facing MCP server (`ask_orchestrator`, `report_progress`; `search_files` for agy `read` jobs). |
 | Connector | CLI adapter with a tool prefix, model catalog and usage source. |
 | Elicitation | Codex MCP interactive form or URL request surfaced via `agent_answer`. |
 | Job | Persisted queued, running, paused or terminal unit of work and its artifacts. |

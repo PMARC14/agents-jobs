@@ -217,8 +217,12 @@ export class AgyConnector implements Connector {
 
   build(job: JobSpec): ReturnType<Connector['build']> & { env: NodeJS.ProcessEnv } {
     this.validateLaunch(job);
+    // The bridge offers search_files to read jobs only.
+    const search = job.mode === 'read'
+      ? ' To search file contents, call `search_files` on the `agent_bridge` server (a regular expression, with optional `path` and `glob`).'
+      : '';
     const prompt = this.bridgeInstalled()
-      ? `If you need a decision or information from the orchestrator, call \`ask_orchestrator\`; use \`report_progress\` for milestone notes.\n\n${job.prompt}`
+      ? `If you need a decision or information from the orchestrator, call \`ask_orchestrator\`; use \`report_progress\` for milestone notes.${search}\n\n${job.prompt}`
       : job.prompt;
     const built = this.builder.buildSync(prompt, {
       model: job.model ?? this.defaultModel,

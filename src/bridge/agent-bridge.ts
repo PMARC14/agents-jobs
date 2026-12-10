@@ -19,6 +19,7 @@ import {
   releaseQuestionAsync,
 } from "../jobs/question-claim.js";
 import { requestApproval, type ApprovalKind } from "../jobs/approvals.js";
+import { formatSearch, searchFiles, searchSchema } from "./search.js";
 
 const askSchema = z.object({
   question: z.string().trim().min(1).max(20000),
@@ -69,6 +70,20 @@ export function createBridge(home?: string, jobId?: string, bridgeOptions: { app
   );
   let asking = false;
   const questionPath = join(dir, "question.json");
+  /** The folder `search_files` may read: the job's `cwd`, for agy read jobs only. */
+  const searchCwd = async (): Promise<string | undefined> => {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        const meta = JSON.parse(readFileSync(join(dir, "meta.json"), "utf8"));
+        const allowed = meta.id === jobId && meta.connector === "agy" && meta.mode === "read";
+        return allowed && typeof meta.cwd === "string" ? meta.cwd : undefined;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
+        await new Promise((done) => setTimeout(done, 100));
+      }
+    }
+    return undefined;
+  };
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [
       {
@@ -97,6 +112,26 @@ export function createBridge(home?: string, jobId?: string, bridgeOptions: { app
         },
         annotations: { destructiveHint: false, openWorldHint: false },
       },
+      ...((await searchCwd())
+        ? [
+            {
+              name: "search_files",
+              description:
+                "Search file contents under the working folder with a JavaScript regular expression, matched line by line. Returns `path:line: text` lines and a truncated flag. Skips VCS, dependency and build folders, links, binary files and files over 1 MB.",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  pattern: { type: "string", description: "JavaScript regular expression, without slashes or flags" },
+                  path: { type: "string", description: "File or folder inside the working folder; default is all of it" },
+                  glob: { type: "string", description: "File filter such as *.ts or src/**/*.ts" },
+                  maxResults: { type: "integer", default: 100, maximum: 500 },
+                },
+                required: ["pattern"],
+              },
+              annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+            },
+          ]
+        : []),
       ...(bridgeOptions.approvals
         ? [
             {
@@ -126,6 +161,18 @@ export function createBridge(home?: string, jobId?: string, bridgeOptions: { app
         JSON.stringify({ ts: Date.now(), note }) + "\n",
       );
       return { content: [{ type: "text", text: "Progress reported." }] };
+    }
+    if (request.params.name === "search_files") {
+      const cwd = await searchCwd();
+      if (!cwd)
+        throw new McpError(ErrorCode.MethodNotFound, "search_files is available only to agy read jobs");
+      const query = searchSchema.parse(request.params.arguments);
+      try {
+        return { content: [{ type: "text", text: formatSearch(searchFiles(cwd, query)) }] };
+      } catch (error) {
+        // A bad pattern or path is the model's to fix.
+        return { isError: true, content: [{ type: "text", text: `search_files: ${(error as Error).message}` }] };
+      }
     }
     if (request.params.name === "approve" && bridgeOptions.approvals) {
       const { tool_name, input } = approveSchema.parse(request.params.arguments);
