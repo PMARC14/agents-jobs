@@ -122,7 +122,7 @@ Every agy launch outside `full` passes `--mode` explicitly (R10). The agy termin
 
 ### What a worker can do
 
-The same mode grants different powers per connector. This table is the contract; the HANDOFF lists the open gaps.
+The same mode grants different powers per connector. This table is the contract; [ROADMAP.md](../ROADMAP.md) lists the open gaps.
 
 | Mode | Codex | agy | Claude |
 | --- | --- | --- | --- |
