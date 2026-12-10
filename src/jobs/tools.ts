@@ -9,6 +9,8 @@ export interface JobTool {
   title?: string;
   description: string;
   zodSchema: ToolSchema;
+  /** Checks raw arguments before the schema strips unknown keys (servers call it before parsing). */
+  checkArgs?(args: unknown): void;
   execute(args: any, onProgress?: (message: string) => void, signal?: AbortSignal): Promise<string>;
 }
 
@@ -42,8 +44,18 @@ export function registerJobTools(
     /** A handoff retry runs on the target connector's manager, so this server owns the new job. */
     managerForConnector?: (id: string) => JobManager | undefined;
     validateRetry?: (manager: JobManager, args: any) => void;
+    /** Registered connector IDs: `agent_retry.connector` accepts only these. */
+    connectorIds?: readonly [string, ...string[]];
   } = {}
 ): void {
+  /** The only transport, for a connector that has one (set once the connector's options are known). */
+  let single: string | undefined;
+  // A connector with one transport has no transport option; refuse any other value instead of silently dropping it.
+  const checkTransport = (args: unknown) => {
+    const value = args && typeof args === 'object' ? (args as { transport?: unknown }).transport : undefined;
+    if (single && value !== undefined && value !== single)
+      throw new Error(`${connector.id} does not support transport: ${String(value)}`);
+  };
   const jobId = z
     .string()
     .min(1)
@@ -74,8 +86,10 @@ export function registerJobTools(
       title: name === 'agent' ? `${label} agent` : `Agent: ${name.slice('agent_'.length)}`,
       description,
       zodSchema: schema,
+      ...(name === 'agent' ? { checkArgs: checkTransport } : {}),
       execute: async (args, onProgress, signal) => {
         const parsed = schema.parse(args);
+        if (name === 'agent') checkTransport(args);
         if (name === 'agent') options.validate?.(parsed);
         let selected = name === 'agent' ? manager : (options.managerForJob?.(parsed.jobId) ?? manager);
         if (name === 'agent_retry') {
@@ -91,6 +105,7 @@ export function registerJobTools(
   };
   const unsupported = connector.unsupportedOptions ?? {};
   const transports = supported(['exec', 'app-server'] as const, unsupported.transport);
+  single = transports.length === 1 ? transports[0] : undefined;
   const approvalValues = supported(['never', 'on-request'] as const, unsupported.approvals);
   const approvalsText =
     approvalValues.length === 1
@@ -152,11 +167,10 @@ export function registerJobTools(
           .optional()
           .describe('Native CLI session ID to resume, from an earlier result.'),
 
-          transport: z.enum(transports).optional().describe(
-            transports.length === 1
-              ? `${transports[0]} is the only transport this connector supports; omitted uses it.`
-              : `Use app-server for steering and interactive approvals; omitted uses the configured default (${connector.defaultTransport ?? 'exec'}).`
-          ),
+          // A connector with one transport gets no transport option.
+          ...(transports.length > 1
+            ? { transport: z.enum(transports).optional().describe(`Use app-server for steering and interactive approvals; omitted uses the configured default (${connector.defaultTransport ?? 'exec'}).`) }
+            : {}),
           approvalTimeoutMin: z.number().positive().default(30),
           approvals: z.enum(approvalValues).default('never').describe(approvalsText),
 
@@ -235,7 +249,7 @@ export function registerJobTools(
   );
   add(
     'agent_message',
-    `Steer a running agent and return immediately, or resume a stopped or question-expired session as a new job like agent_resume. Resumes return a task when supported; otherwise wait for the next event. ${WAIT_HINT} Answer pending questions or approvals with agent_answer. Optional mode, model, effort and timeoutMin apply only when resuming. Queued agents must start or stop first.`,
+    `Steer a running agent and return immediately, or resume a stopped or question-expired session as a new follow-up job (inheriting its session and settings unless overridden). Resumes return a task when supported; otherwise wait for the next event. ${WAIT_HINT} Answer pending questions or approvals with agent_answer. Optional mode, model, effort and timeoutMin apply only when resuming. Queued agents must start or stop first.`,
     z.object({
       jobId,
       message: z
@@ -250,22 +264,6 @@ export function registerJobTools(
       timeoutMin: z.number().positive().optional(),
     }),
     (manager, { jobId, message, ...overrides }) => manager.message(jobId, message, overrides)
-  );
-  add(
-    'agent_resume',
-    `Resume a stopped agent session as a new follow-up job. Inherits the session and job settings unless overridden. Returns an MCP task when supported; otherwise waits until the new job stops, pauses, or needs input. ${WAIT_HINT}`,
-    z.object({
-      jobId,
-      wait: waitField,
-      message: z.string().min(1)
-        .refine(message => message.trim().length > 0, 'Message must not be blank')
-        .describe('Follow-up instructions for the stopped session.'),
-      mode: z.enum(['read', 'write', 'trusted', 'full']).optional(),
-      model: z.string().optional(),
-      effort: z.enum(EFFORTS).optional().describe(EFFORT_NOTE),
-      timeoutMin: z.number().positive().optional(),
-    }),
-    (manager, { jobId, message, ...overrides }) => manager.send(jobId, message, overrides)
   );
   add(
     'agent_answer',
@@ -323,8 +321,7 @@ export function registerJobTools(
       jobId,
       wait: waitField,
       model: z.string().optional().describe('Explicit replacement model.'),
-      connector: z
-        .string()
+      connector: (options.connectorIds ? z.enum(options.connectorIds) : z.string())
         .optional()
         .describe(
           'Optional target connector ID for a handoff. Omitted stays on this connector.'

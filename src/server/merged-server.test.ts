@@ -25,7 +25,6 @@ const suffixes = [
   'agent_result',
   'agent_follow',
   'agent_message',
-  'agent_resume',
   'agent_answer',
   'agent_stop',
   'agent_list',
@@ -77,16 +76,15 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
           'debug_log',
         ].sort()
       );
-      // Only the usage tools and the shared agent_* tools have one schema; each launch tool is built per connector.
-      for (const other of ['agy', 'claude'])
-        assert.deepEqual(
-          tools.find(tool => tool.name === 'codex_usage')!.inputSchema,
-          tools.find(tool => tool.name === `${other}_usage`)!.inputSchema
-        );
+      // Codex and Claude usage take no options; agy usage takes only tallies. Launch tools are built per connector.
+      const usageProps = (prefix: string) => Object.keys((tools.find(tool => tool.name === `${prefix}_usage`)!.inputSchema as any).properties ?? {});
+      assert.deepEqual(usageProps('codex'), []);
+      assert.deepEqual(usageProps('claude'), []);
+      assert.deepEqual(usageProps('agy'), ['tallies']);
       const launchProps = (prefix: string) => (tools.find(tool => tool.name === `${prefix}_agent`)!.inputSchema as any).properties;
       assert.deepEqual(launchProps('codex').transport.enum, ['exec', 'app-server']);
       assert.deepEqual(launchProps('codex').effort.enum.slice(-1), ['ultra']);
-      assert.deepEqual(launchProps('agy').transport.enum, ['exec']);
+      assert.equal(launchProps('agy').transport, undefined);
       assert.ok(!launchProps('agy').effort.enum.includes('ultra'));
       assert.deepEqual(launchProps('claude').approvals.enum, ['never', 'on-request']);
       assert.ok(!launchProps('claude').effort.enum.includes('ultra'));

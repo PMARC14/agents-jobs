@@ -15,7 +15,7 @@ test('usage preserves unavailable reports and explicit cache recovery without an
     connector: { async detect() { throw new Error('Usage must probe its own shared cache'); } },
     async usage(args: { refresh: boolean; tallies: boolean }) {
       reads++;
-      assert.deepEqual(args, { refresh: true, tallies: true });
+      assert.deepEqual(args, { refresh: false, tallies: false }, 'refresh is gone; tallies is agy-only');
       return { available: false, reason: 'CLI unavailable or not signed in' };
     },
   } as unknown as ConnectorEntry;
