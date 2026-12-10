@@ -199,7 +199,7 @@ Clients without MCP Tasks support (for example agy, plain Codex CLI and most oth
 
 - **`wait: false`:** return at once with `{ jobId, state, advisory? }` (plus the launch's own fields such as `warning`, and `delivered` for `agent_message`) without waiting for the next stop, pause, question or approval. For `agent_answer` that resumes an expired question, `jobId` is the new job. Steering messages already return immediately.
 - **`wait: true`:** wait for the next event, as before.
-- **Omitted:** use the server default. It is waiting, unless `config.json` sets `"defaultWait": false` or the environment sets `AGENTS_JOBS_WAIT=0` (`1`, `true` and `false` also work; the environment wins). Set the default for a whole client in its MCP `env`.
+- **Omitted:** use the server default. It returns at once (then poll with `agent_follow`), unless `config.json` sets `"defaultWait": true` or the environment sets `AGENTS_JOBS_WAIT=1` (`0`, `true` and `false` also work; the environment wins). Set the default for a whole client in its MCP `env`.
 - **Tasks clients:** `wait` is ignored; every launch and advancing call becomes a task, which returns at once and wakes the client.
 
 Polling pattern: launch with `wait: false`, keep the `jobId`, then call `agent_follow` with `maxWaitSec` below the client's tool timeout (or `agent_status`) until the state is final, and read it with `agent_result`. `agent_follow` returns `timedOut: true` when the window passes with no event, so repeat it. Cancelling or timing out a follow never stops the job.
@@ -215,7 +215,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
   "maxJobs": 8,
   "maxLaunchesPerHour": 40,
   "wakeHold": true,
-  "defaultWait": true,
+  "defaultWait": false,
   "workerEnv": { "allow": [] },
   "connectors": {
     "codex": { "enabled": true, "defaultTransport": "app-server" },
@@ -225,7 +225,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 }
 ```
 
-- **Default wait.** `defaultWait` (`AGENTS_JOBS_WAIT` overrides; unset waits) sets what an omitted `wait` means on launch and advancing tools. See [Non-blocking calls](#non-blocking-calls).
+- **Default wait.** `defaultWait` (`AGENTS_JOBS_WAIT` overrides; unset returns at once) sets what an omitted `wait` means on launch and advancing tools. See [Non-blocking calls](#non-blocking-calls).
 - **Launch cap.** `maxLaunchesPerHour` (default 40; `AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR` overrides; `0` disables) counts machine-wide job creations in a rolling 60-minute window: launches, retries, resumes and follow-ups on every connector. A launch over the cap fails fast with the count, the cap and when the oldest counted launch ages out. Management calls, idempotent duplicates and expired-question answers are exempt.
 - **Worker environment.** Workers, `verify` commands, usage probes, `--version` and `agy models` receive an allowlisted environment with OS, temp, locale, proxy, Node, nvm and fnm variables (not `FNM_MULTISHELL_PATH`). Names starting with `CLAUDE`, `ANTHROPIC_`, `GIT_` or `npm_` are stripped. Each connector declares the auth and config variables it passes to its CLI (`*` is a prefix).
   - `codex`: `CODEX_*`, `OPENAI_*`.

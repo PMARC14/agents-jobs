@@ -8,7 +8,7 @@ export interface JobsConfig {
   /** Maximum machine-wide job creations per 60-minute rolling window (0 disables). */
   maxLaunchesPerHour: number;
   wakeHold: boolean;
-  /** When false, launch and advancing tools that omit wait return immediately. AGENTS_JOBS_WAIT=0|1 wins; unset waits. */
+  /** When false, launch and advancing tools that omit wait return immediately. AGENTS_JOBS_WAIT=0|1 wins; unset returns immediately. */
   defaultWait?: boolean;
   /** Minutes between CLI version/sign-in checks and usage probes (AC / battery). */
   usage?: { intervalMin?: number; batteryIntervalMin?: number };

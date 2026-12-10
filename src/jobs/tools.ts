@@ -17,12 +17,12 @@ export interface JobTool {
 
 const sharedSchemas = new Map<string, ToolSchema>();
 
-const WAIT_HINT = 'Clients with MCP Tasks: leave wait unset (the task returns at once and wakes you). Clients without: pass wait: false and poll with agent_status or agent_follow (maxWaitSec below your tool timeout).';
+const WAIT_HINT = 'Clients with MCP Tasks: leave wait unset (the task returns at once and wakes you). Clients without: the call returns at once with jobId and state; poll with agent_follow (maxWaitSec below your tool timeout) or agent_status, or pass wait: true to block.';
 const waitField = z
   .boolean()
   .optional()
   .describe(
-    'false returns immediately with jobId and state instead of waiting for the next stop, pause, question or approval; then poll with agent_status or agent_follow (maxWaitSec below your tool timeout). Pass false only when your client has no MCP Tasks support or a short tool timeout; Tasks clients always get a task, which never blocks. Omitted uses the server default (config defaultWait or AGENTS_JOBS_WAIT, otherwise wait).'
+    'Clients without MCP Tasks only (Tasks clients always get a task, which never blocks). true blocks until the next stop, pause, question or approval; false or omitted returns at once with jobId and state, then poll with agent_follow or agent_status. Omitted uses the server default (config defaultWait or AGENTS_JOBS_WAIT, otherwise false).'
   );
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
