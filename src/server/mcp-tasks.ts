@@ -428,7 +428,8 @@ export function registerMcpTasks(
         manager = managerFor(manager.store.get(String(args.jobId)).connector);
       }
       const tool = registry.find(tool => tool.name === name)!;
-      (tool as { checkArgs?(args: unknown): void }).checkArgs?.(args);
+      try { tool.checkArgs?.(args); }
+      catch (error) { throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for ${name}: ${error instanceof Error ? error.message : String(error)}`, { reason: 'invalid_arguments' }); }
       const parsed = tool.zodSchema.safeParse(args);
       if (!parsed.success)
         throw new McpError(
