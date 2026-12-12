@@ -165,6 +165,12 @@ export function registerJobTools(
           .describe(
             'Create an isolated git worktree based on HEAD. Uncommitted main-checkout changes are excluded.'
           ),
+        commits: z
+          .boolean()
+          .default(false)
+          .describe(
+            'With worktree: the worker may commit, so the server omits its do-not-commit line. agent_collect captures commits since the base.'
+          ),
         resumeSession: z
           .string()
           .optional()

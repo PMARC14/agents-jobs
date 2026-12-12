@@ -1,0 +1,9 @@
+{"type":"system","subtype":"task_notification","task_id":"task1","status":"stopped","reason":"unfinished_at_resume","output_file":"","summary":"Background shell command didn't finish before the previous session ended","session_id":"sess-1"}
+{"type":"system","subtype":"init","cwd":"/fake/cwd","session_id":"sess-1"}
+{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","session_id":"sess-1","origin":{"kind":"task-notification"}}
+{"type":"system","subtype":"init","cwd":"/fake/cwd","session_id":"sess-1"}
+{"type":"system","subtype":"thinking_tokens","estimated_tokens":50,"estimated_tokens_delta":50,"session_id":"sess-1"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"git status --short"}}]},"session_id":"sess-1"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797064200,"rateLimitType":"five_hour"},"session_id":"sess-1"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":" M README.md\n"}]},"session_id":"sess-1"}
+{"type":"system","subtype":"thinking_tokens","estimated_tokens":200,"estimated_tokens_delta":150,"session_id":"sess-1"}

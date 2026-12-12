@@ -33,6 +33,12 @@ export const files = {
 export type JobFile = keyof typeof files;
 export const terminal = (job: JobMeta) =>
   ['completed', 'failed', 'killed', 'lost'].includes(job.state);
+/** The one place a quota pause is explained to callers: until when, the re-check cadence, and the override. */
+export function pauseNote(job: Pick<JobMeta, 'state' | 'reason' | 'resetAt' | 'pauseCleared'>): string | undefined {
+  if (job.state !== 'paused' || job.reason !== 'usage_limit' || job.pauseCleared) return undefined;
+  const until = job.resetAt ? `until ${new Date(job.resetAt).toLocaleString()}` : 'until the usage limit resets (reset time unknown)';
+  return `Paused by a usage limit ${until}; usage is re-checked every 5 minutes; agent_retry starts it now.`;
+}
 export const sameOwner = (a: Owner | undefined, b: Owner) =>
   a?.pid === b.pid && a.startTime === b.startTime;
 
@@ -88,7 +94,7 @@ export function failureReason(job: JobMeta): FailureReason | undefined {
   if (job.state === 'queued' || job.state === 'running' || (job.state === 'paused' && job.reason === 'question_expired')) return undefined;
   if (job.verify && !job.verify.passed && job.state === 'completed') return 'verify_failed';
   if (job.state === 'completed') return undefined;
-  const reasons: Record<string, FailureReason> = { usage_limit: 'quota_exhausted', timeout: 'timeout', cancelled: 'cancelled', stalled: 'stalled', 'kill-failed': 'kill_failed', owner_gone: 'lost', superseded: 'superseded', approval_hook_inactive: 'approval_hook_inactive' };
+  const reasons: Record<string, FailureReason> = { usage_limit: 'quota_exhausted', timeout: 'timeout', cancelled: 'cancelled', stalled: 'stalled', 'kill-failed': 'kill_failed', owner_gone: 'lost', no_result: 'cli_error', superseded: 'superseded', approval_hook_inactive: 'approval_hook_inactive' };
   const known = reasons[job.reason ?? ''] ?? (job.state === 'lost' ? 'lost' : undefined);
   if (known) return known;
   if (/\b(?:sign[-_ ]?in|log[-_ ]?in|auth|auth(?:enticat|oriz)\w*|unauthori[sz]ed|credentials|api[-_ ]?key)\b/i.test(job.error ?? '')) return 'auth';
