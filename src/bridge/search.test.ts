@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -100,6 +100,36 @@ test('search skips the file map folders, binary files and files over 1 MiB', () 
         assert.deepEqual(searchFiles(root, { pattern: 'needle', path }).matches, [], path);
     }
   );
+});
+
+const windows = { skip: process.platform !== 'win32' };
+
+test('search refuses a skipped folder above a file that shares its name', () => {
+  withTree({ 'dist/dist': 'needle\n', 'dist/other.txt': 'needle\n', 'src/dist': 'needle\n', 'src/node_modules/x.js': 'needle\n' }, root => {
+    for (const path of ['dist/dist', 'dist/other.txt', 'src/node_modules/x.js'])
+      assert.throws(() => searchFiles(root, { pattern: 'needle', path }), /never searched/, path);
+    // A skipped name as the last segment is allowed only for a file.
+    assert.deepEqual(searchFiles(root, { pattern: 'needle', path: 'src/dist' }).matches, ['src/dist:1: needle']);
+  });
+});
+
+test('search matches skipped folder names case-insensitively with trailing dots and spaces', windows, () => {
+  withTree({ '.git/config': 'needle\n', 'node_modules/x.js': 'needle\n', 'ok.txt': 'needle\n', 'deep/Build/a.txt': 'needle\n', 'deep/Dist/a.txt': 'needle\n' }, root => {
+    for (const path of ['.GIT/config', '.GIT', '.git.', '.git ', '.git. .', 'NODE_MODULES', 'Node_Modules/x.js', 'node_modules./x.js'])
+      assert.throws(() => searchFiles(root, { pattern: 'needle', path }), /never searched/, path);
+    assert.deepEqual(searchFiles(root, { pattern: 'needle' }).matches, ['ok.txt:1: needle']);
+  });
+});
+
+test('search refuses a skipped folder reached by its 8.3 short name', windows, () => {
+  withTree({ 'node_modules/x.js': 'needle\n', '.git/config': 'needle\n', 'ok.txt': 'needle\n' }, root => {
+    // Short names depend on the volume; check only the ones this one made.
+    const shorts = ['NODE_M~1', 'GIT~1'].filter(name => existsSync(join(root, name)));
+    for (const name of shorts) {
+      assert.throws(() => searchFiles(root, { pattern: 'needle', path: name }), /never searched/, name);
+      assert.throws(() => searchFiles(root, { pattern: 'needle', path: `${name}/${name === 'GIT~1' ? 'config' : 'x.js'}` }), /never searched/, name);
+    }
+  });
 });
 
 test('search caps result lines, line length and total bytes, and reports truncation', () => {

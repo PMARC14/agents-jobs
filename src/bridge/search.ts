@@ -25,6 +25,12 @@ export interface SearchResult {
   truncated: boolean;
 }
 
+const WINDOWS = process.platform === 'win32';
+// NTFS ignores case and strips trailing dots and spaces, so `.GIT.` and `Node_Modules ` name the skipped folders.
+const key = (name: string) => (WINDOWS ? name.replace(/[. ]+$/, '').toLowerCase() : name);
+const SKIPPED = new Set([...SKIP_DIRS].map(key));
+const isSkipped = (name: string) => SKIPPED.has(key(name));
+
 const escapes = (child: string) => child === '..' || child.startsWith(`..${sep}`) || isAbsolute(child);
 
 /**
@@ -40,7 +46,15 @@ function target(cwd: string, root: string, path: string): string[] {
   let current = root;
   for (const segment of segments) {
     current = join(current, segment);
-    if (lstatSync(current).isSymbolicLink()) throw new Error(`path goes through a symlink or junction: ${path}`);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch (error) {
+      // Windows may refuse a skipped folder's alias (`.git.`) as missing; say why instead.
+      if (isSkipped(segment)) throw new Error(`path is in a folder that is never searched: ${segment}`);
+      throw error;
+    }
+    if (stat.isSymbolicLink()) throw new Error(`path goes through a symlink or junction: ${path}`);
   }
   return segments;
 }
@@ -60,10 +74,17 @@ export function searchFiles(
   if (isPrivateRoot(root, home) || isPrivateRoot(cwd, home))
     throw new Error('search is off when the working folder is the home folder or a drive root');
   const start = target(cwd, root, path);
-  const skipped = start.find(segment => SKIP_DIRS.has(segment));
-  const startStat = lstatSync(join(root, ...start));
-  if (skipped && (startStat.isDirectory() || skipped !== start.at(-1)))
-    throw new Error(`path is in a folder that is never searched: ${skipped}`);
+  const startPath = join(root, ...start);
+  const startStat = lstatSync(startPath);
+  // The real path catches names the given one hides (8.3 short names, case); it must stay inside the root.
+  const real = relative(root, realpathSync.native(startPath));
+  if (escapes(real)) throw new Error(`path is outside the working folder: ${path}`);
+  for (const segments of [start, real ? real.split(sep) : []]) {
+    const skipped = segments.findIndex(isSkipped);
+    // A skipped folder anywhere above the last segment, or a skipped last segment that is a folder.
+    if (skipped >= 0 && (skipped < segments.length - 1 || startStat.isDirectory()))
+      throw new Error(`path is in a folder that is never searched: ${segments[skipped]}`);
+  }
 
   const limit = Math.min(maxResults, MAX_RESULTS);
   const matches: string[] = [];
@@ -119,7 +140,7 @@ export function searchFiles(
       for (const entry of entries) {
         const rel = dir ? `${dir}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
-          if (!SKIP_DIRS.has(entry.name)) queue.push(rel);
+          if (!isSkipped(entry.name)) queue.push(rel);
         } else if (entry.isFile() && !searchFile(rel)) return;
       }
     }
