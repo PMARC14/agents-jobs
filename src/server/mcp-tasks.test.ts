@@ -44,6 +44,8 @@ for (const prefix of ['codex', 'agy']) {
     connector.detect = async () => { appendFileSync(${JSON.stringify(detectsPath)}, 'detect\\n'); return detect(); };
     Object.assign(manager, { connector });
     manager.config.wakeHold = false;
+    // Non-Tasks setups cover the blocking dispatch, which those clients now opt into.
+    if (${options.tasks === false}) for (const m of Object.values(jobManagers)) m.config.defaultWait = true;
     for (const [id, sibling] of Object.entries(jobManagers)) {
       if (id === ${JSON.stringify(prefix)}) continue;
       Object.assign(sibling, { connector: fakeConnector(${JSON.stringify(f.script)}, id) });

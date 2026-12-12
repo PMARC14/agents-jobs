@@ -140,6 +140,8 @@ type ControlRequest = { kind: 'stop'; requestedAt: number } | { kind: 'approval'
 /** A request older than its caller's wait is void: the caller has already reported failure. */
 const CONTROL_STOP_WAIT_MS = KILL_TIMEOUT_MS + 5000;
 const CONTROL_APPROVAL_WAIT_MS = 15000;
+/** A foreign answer returns once the owner's sampler (500 ms) cleared the input, so a follow cannot re-deliver it. */
+const FOREIGN_ANSWER_CLEAR_WAIT_MS = 2000;
 
 /** Records from before `ownSession` count as job-started when they resumed nothing. */
 const ownSession = (job: Pick<JobMeta, 'ownSession' | 'resumeSession'>) => job.ownSession ?? !job.resumeSession;
@@ -750,6 +752,9 @@ export class JobManager {
           this.store.save(active.job, this.owner);
         }
       }
+      if (!recovered && qid && !this.owns(job)) {
+        await this.awaitForeign(jobId, current => current.awaitingInput?.qid !== qid || current.state !== 'running', FOREIGN_ANSWER_CLEAR_WAIT_MS);
+      }
       return { responded: true, qid };
     }
     const foreign = !this.owns(job);
@@ -774,6 +779,10 @@ export class JobManager {
         throw error;
       }
       active?.sample?.();
+      if (foreign) {
+        const approvalId = job.pendingApproval.id;
+        await this.awaitForeign(jobId, current => current.pendingApproval?.id !== approvalId || current.state !== 'running', FOREIGN_ANSWER_CLEAR_WAIT_MS);
+      }
       return { responded: true };
     }
     if (foreign) {

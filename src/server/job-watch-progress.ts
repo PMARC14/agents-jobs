@@ -5,7 +5,7 @@ import type { JobManager } from '../jobs/manager.js';
 
 /** Calls without a task must stay pending so the client can deliver their next wake. */
 export function needsJobWatch(name: string) {
-  return /_agent$/.test(name) || /^agent_(?:follow|retry|resume|answer|message)$/.test(name);
+  return /_agent$/.test(name) || /^agent_(?:follow|retry|answer|message)$/.test(name);
 }
 
 /** Watch tools supply their own heartbeat instead of the server's generic keepalive. */
@@ -54,8 +54,9 @@ export async function executeJobWatch(
     )
       return result;
     const jobId = advanced.resumedJobId ?? advanced.jobId ?? (args as any).jobId;
-    // Explicit wait wins over the server default (config defaultWait / AGENTS_JOBS_WAIT); unset waits.
-    const wait = (args as any).wait ?? manager.config?.defaultWait ?? true;
+    // Explicit wait wins over the server default (config defaultWait / AGENTS_JOBS_WAIT); unset returns at once
+    // (clients without Tasks then poll with agent_follow). Tasks clients never reach here: they always get a task.
+    const wait = (args as any).wait ?? manager.config?.defaultWait ?? false;
     if (wait === false) {
       let state = advanced.state;
       if (state === undefined) {

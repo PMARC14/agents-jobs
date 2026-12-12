@@ -55,6 +55,8 @@ process.stdin.on('end', async () => {
   const connector = fakeConnector(f.script, connectorId);
   connector.build = job => ({ exe: process.execPath,
     args: [f.script, job.finalPath, f.home, job.id, bridgePath, job.resumeSession ?? ''], stdin: job.prompt });
+  // These cases cover the blocking dispatch, which non-Tasks clients now opt into.
+  f.config.defaultWait = true;
   const manager = new JobManager(connector, f.config);
   const registry: UnifiedTool[] = [];
   registerJobTools(registry, connectorId, manager);
