@@ -1057,7 +1057,18 @@ export class JobManager {
       // A later reservation failure must not strand slots already reserved. The git baselines run
       // here, after the machine lock is released and before the workers spawn, each bounded.
       await Promise.all(ready.map(job => this.recordBaseline(job)));
-      for (const job of ready) this.launch(job);
+      if (ready.length) {
+        // A cancel can land during the baseline. Re-read each record under the lock and spawn only a
+        // job that is still queued, reserved and ours; launch() registers it before the lock is released.
+        await withLock(this.config.home, () => {
+          for (const job of ready) {
+            let stored: JobMeta | undefined;
+            try { stored = this.store.get(job.id); } catch { /* Removed meanwhile. */ }
+            // Otherwise cancel() already ended the record and released its reservation.
+            if (stored && stored.state === 'queued' && stored.reserved && this.owns(stored)) this.launch(job);
+          }
+        });
+      }
     }
   }
 
