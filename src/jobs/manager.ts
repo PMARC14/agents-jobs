@@ -780,6 +780,8 @@ export class JobManager {
       if (approvalId === undefined) throw new JobError('invalid_arguments', `approvalId is required to answer an approval; the pending approval is ${current}`);
       if (approvalId !== current) throw new JobError('invalid_arguments', `approvalId ${approvalId} does not match the pending approval ${current}; no decision delivered`);
     }
+    // A decision naming an approval that is no longer pending must not answer whatever question replaced it.
+    if (approvalId !== undefined && !job.pendingApproval) return expired;
     // A pending Codex elicitation is a question, not an approval; decline and cancel answer it.
     if ((decision === 'decline' || decision === 'cancel') && !job.pendingApproval && job.awaitingInput && job.state === 'running' && !active?.cancelled)
       return this.respond(jobId, { answer: decision });
