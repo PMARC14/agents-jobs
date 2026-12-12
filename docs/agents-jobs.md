@@ -69,7 +69,7 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | `invalid_arguments` | -32602 | Arguments fail the tool schema, or a `jobId` is malformed. |
 | `unknown_tool` | -32602 | No such tool. |
 | `unknown_job` | -32602 | No job has this `jobId`. |
-| `unknown_connector` | -32602 | The job or `agent_retry.connector` names no loaded connector. |
+| `unknown_connector` | -32602 | A stored job names no loaded connector. (An unknown `agent_retry.connector` fails schema validation with `invalid_arguments`: the option is an enum of loaded connectors.) |
 | `still_reserved`, `not_resumable` | -32603 | `agent_message` on a job that is still running, queued or cleaning up. |
 | `no_session` | -32603 | `agent_message` on a job with no session to resume. |
 
