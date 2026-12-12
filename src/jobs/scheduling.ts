@@ -35,8 +35,8 @@ const globToRegExp = (pattern: string) =>
 const matches = (pattern: string, model: string) =>
   globToRegExp(pattern).test(model) || (pattern.endsWith('-*') && model === pattern.slice(0, -2));
 
-function configuredPools(home: string): Pool[] {
-  const pools = readJson(join(home, 'models.json'))?.pools;
+function parsePools(models: any): Pool[] {
+  const pools = models?.pools;
   if (!pools || typeof pools !== 'object') return [];
   return Object.entries<any>(pools).map(([name, value]) => ({
     name,
@@ -45,12 +45,18 @@ function configuredPools(home: string): Pool[] {
   }));
 }
 
-/** Configured pools, then the connector defaults whose names `models.json` does not define. */
-export function readPools(home: string, sources: UsagePoolLookup): Pool[] {
-  const configured = configuredPools(home);
+/** One read of `models.json`: its pools, and the connector defaults whose names it does not define. */
+function loadPools(home: string, sources: UsagePoolLookup): { configured: Pool[]; defaults: Pool[] } {
+  const configured = parsePools(readJson(join(home, 'models.json')));
   const taken = new Set(configured.map(pool => pool.name));
   const defaults = Array.from(sources).flatMap(([name, { models, windows }]) =>
     !taken.has(name) && models && windows ? [{ name, models: [...models], windows: [...windows] }] : []);
+  return { configured, defaults };
+}
+
+/** Configured pools, then the connector defaults whose names `models.json` does not define. */
+export function readPools(home: string, sources: UsagePoolLookup): Pool[] {
+  const { configured, defaults } = loadPools(home, sources);
   return [...configured, ...defaults];
 }
 
@@ -63,17 +69,17 @@ export function registryReviewModel(home: string, connector: string): string | u
 
 /** Prefer declared pools for model matches. A model-less launch uses the pool named for its connector. */
 export function poolsFor(home: string, sources: UsagePoolLookup, connector: string, model?: string): Pool[] {
-  const configured = configuredPools(home);
-  const pools = readPools(home, sources);
-  if (!model) return pools.filter(pool => pool.name === connector);
+  const { configured, defaults } = loadPools(home, sources);
+  if (!model) return [...configured, ...defaults].filter(pool => pool.name === connector);
   // Configured pools the connector declares win, then configured pools named for it (`claude-team`),
-  // then its remaining defaults, then any configured match. Another connector's default never applies.
+  // then its remaining defaults, then any other configured match. A pool another connector declares
+  // never applies to this connector, so a `*` override of one connector cannot capture another's models.
   const declared = (pool: Pool) => sources.get(pool.name)?.connectorId === connector;
   const named = (pool: Pool) => pool.name === connector || pool.name.startsWith(`${connector}-`);
   const hits = (pool: Pool) => pool.models.some(pattern => matches(pattern, model));
-  const defaults = pools.slice(configured.length);
+  const foreign = (pool: Pool) => { const owner = sources.get(pool.name)?.connectorId; return owner !== undefined && owner !== connector; };
   const found = configured.filter(declared).find(hits) ?? configured.filter(named).find(hits)
-    ?? defaults.filter(declared).find(hits) ?? configured.find(hits);
+    ?? defaults.filter(declared).find(hits) ?? configured.filter(pool => !foreign(pool)).find(hits);
   return found ? [found] : [];
 }
 

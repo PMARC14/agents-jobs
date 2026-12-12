@@ -97,7 +97,7 @@ test('poolsFor prefers the job connector\'s pools over pattern matches elsewhere
     } }));
     assert.deepEqual(poolsFor(f.home, sources, 'claude', 'claude-sonnet-5-5').map(p => p.name), ['claude']);
     assert.deepEqual(poolsFor(f.home, sources, 'agy', 'claude-opus-5-5-high').map(p => p.name), ['agy-claude-gpt']);
-    assert.deepEqual(poolsFor(f.home, sources, 'codex', 'claude-opus-5-5-high').map(p => p.name), ['agy-claude-gpt']);
+    assert.deepEqual(poolsFor(f.home, sources, 'codex', 'claude-opus-5-5-high').map(p => p.name), []);
   } finally { f.cleanup(); }
 });
 
@@ -109,6 +109,30 @@ test('poolsFor counts configured pools named for the connector as its own', () =
       'claude-team': { models: ['claude-*'], windows: ['5h'] },
     } }));
     assert.deepEqual(poolsFor(f.home, sources, 'claude', 'claude-sonnet-5-5').map(p => p.name), ['claude-team']);
+  } finally { f.cleanup(); }
+});
+
+test('a claude pool overridden with * does not capture codex or agy models', () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.home, 'models.json'), JSON.stringify({ pools: { claude: { models: ['*'], windows: ['5h', 'weekly'] } } }));
+    assert.deepEqual(poolsFor(f.home, sources, 'claude', 'anything-at-all').map(p => p.name), ['claude']);
+    assert.deepEqual(poolsFor(f.home, sources, 'codex', 'gpt-6-sol').map(p => p.name), ['codex']);
+    assert.deepEqual(poolsFor(f.home, sources, 'codex', 'unlisted-model'), []);
+    assert.deepEqual(poolsFor(f.home, sources, 'agy', 'gemini-4-neon-high').map(p => p.name), ['agy-gemini']);
+    assert.deepEqual(poolsFor(f.home, sources, 'agy', 'unlisted-model'), []);
+  } finally { f.cleanup(); }
+});
+
+test('an undeclared custom pool still matches any connector, even beside a claude * override', () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.home, 'models.json'), JSON.stringify({ pools: {
+      claude: { models: ['*'], windows: ['5h'] },
+      local: { models: ['llama-*'], windows: ['5h'] },
+    } }));
+    assert.deepEqual(poolsFor(f.home, sources, 'codex', 'llama-5').map(p => p.name), ['local']);
+    assert.deepEqual(poolsFor(f.home, sources, 'agy', 'llama-5').map(p => p.name), ['local']);
   } finally { f.cleanup(); }
 });
 
