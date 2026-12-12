@@ -5,7 +5,7 @@ import type { JobManager } from '../jobs/manager.js';
 
 /** Calls without a task must stay pending so the client can deliver their next wake. */
 export function needsJobWatch(name: string) {
-  return /_agent$/.test(name) || /^agent_(?:follow|retry|resume|answer|message)$/.test(name);
+  return /_agent$/.test(name) || /^agent_(?:follow|retry|answer|message)$/.test(name);
 }
 
 /** Watch tools supply their own heartbeat instead of the server's generic keepalive. */

@@ -728,12 +728,33 @@ test('another server delivers a mailbox approval decision to the worker', async 
     assert.deepEqual(await other.respond(jobId, 'accept'), { responded: true });
     const { readAnswerFile } = await import('./question-claim.js');
     assert.equal(readAnswerFile(join(dir, 'answer-approval-a1.json')), 'accept');
+    assert.equal(owner.store.get(jobId).pendingApproval, undefined, 'a follow right after the answer cannot see the answered approval again');
     writeFileSync(gate, '');
   } finally {
     await owner.dispose();
     await other.dispose();
     f.cleanup();
   }
+});
+
+test('a foreign answer returns only after the owner cleared the question', async () => {
+  const f = fixture();
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await other.initialize();
+    const jobId = 'foreign-answered', qid = 'q-foreign';
+    const owner = await currentOwner();
+    const running = meta(f.home, { id: jobId, state: 'running', owner, managerId: 'someone-else',
+      awaitingInput: { qid, question: 'q?', askedAt: Date.now() } });
+    other.store.create(running, 'fake');
+    writeFileSync(join(other.store.dir(jobId), 'question.json'), JSON.stringify({ id: qid, question: 'q?', askedAt: Date.now() }));
+    // Stands in for the owning server's sampler, which clears the input about 500 ms after the answer.
+    const clear = setTimeout(() => other.store.save({ ...running, awaitingInput: undefined }, owner), 600);
+    try {
+      assert.deepEqual(await other.respond(jobId, { answer: 'yes', qid }), { responded: true, qid });
+    } finally { clearTimeout(clear); }
+    assert.equal(other.store.get(jobId).awaitingInput, undefined, 'respond returns after the input is cleared');
+  } finally { await other.dispose(); f.cleanup(); }
 });
 
 test('the owner ignores and removes a stop request older than its caller would wait', async () => {

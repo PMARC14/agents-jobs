@@ -40,7 +40,7 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 
 | Tool | Behavior |
 | --- | --- |
-| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. The schema is built per connector: the enum values a connector lists in `unsupportedOptions` (`effort: ultra`, `transport: app-server`) are absent from its schema, and its `transport` and `approvals` text describes that connector. The `effort` on `agent_message` stays broad, because it dispatches by job; the connector rejects unsupported values. Pass `wait: false` to return `{ jobId, state, advisory }` at once (see [Non-blocking calls](#non-blocking-calls)). |
+| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. The schema is built per connector: the enum values a connector lists in `unsupportedOptions` (`effort: ultra`, `transport: app-server`) are absent from its schema, and its `transport` and `approvals` text describes that connector. The `effort` on `agent_message` stays broad, because it dispatches by job; the connector rejects unsupported values. Without MCP Tasks the call returns `{ jobId, state, advisory }` at once; pass `wait: true` (or set `defaultWait`) to wait for the next event (see [Non-blocking calls](#non-blocking-calls)). |
 | `agent_status` | Read compact state, capabilities, latest `seq` and last activity. Set `verbose: true` for raw events and stderr. Omit `jobId` for compact live jobs across connectors. |
 | `agent_result` | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line. `waitSec` is 0–10. Marks stopped output collected. |
 | `agent_follow` | Wait for the next stop, pause, question or approval. `maxWaitSec` defaults to 1800 seconds and allows up to 7200. |
@@ -154,7 +154,7 @@ Set `approvals` to select the job's policy within the transport's capabilities. 
 
 ## Messages and input
 
-Codex `app-server` steers mid-turn. Agy queues `stream-json` user turns. Queued jobs reject messages. Messages return immediately while steering, and messages resuming stopped jobs wait for the next event or return an MCP task. Mode, model, effort and timeout overrides apply only to resumed jobs. Expired-question cleanup finishes before a continuation starts.
+Codex `app-server` steers mid-turn. Agy queues `stream-json` user turns. Queued jobs reject messages. Messages return immediately while steering, and messages resuming stopped jobs return an MCP task for Tasks clients and otherwise return at once, unless `wait: true` or `defaultWait` waits for the next event. Mode, model, effort and timeout overrides apply only to resumed jobs. Expired-question cleanup finishes before a continuation starts.
 
 Pending questions and approvals require `agent_answer` with exactly one of `answer` or `decision` (`accept`, `acceptForSession`, `decline`, `cancel`). Codex native user-input requests and MCP elicitations share the bridge question mailbox:
 
@@ -170,7 +170,7 @@ Unanswered question expiry and late answers follow these rules:
 - For managed jobs, an expired bridge call stays outstanding until its process terminates, including after metadata settles or the request cancels. For Codex `app-server`, the server interrupts the turn. For agy and Codex `exec`, it stops the process tree. Expired questions never retry automatically.
 - Answering with the expired `qid`, or messaging the paused job, starts a new job in the same session with the question and answer in its prompt and supersedes the paused job. `resumedJobId` identifies that continuation.
 - Answers arriving before expiry follow the live mailbox flow.
-- With no question pending, `agent_answer` returns `{ responded: false, expired: true }` and observes the next unreported event without repeating a final event delivered in this process. Only an unknown job errors.
+- With no question pending, `agent_answer` returns `{ responded: false, expired: true }`; with a wait it also observes the next unreported event without repeating a final event delivered in this process. Only an unknown job errors.
 
 Codex MCP elicitations expose the message as `awaitingInput.question` and enum values as `options`. A single-field form maps the answer to that field in `{ action: "accept", content }`. Supply JSON values for boolean, numeric and array fields, and a JSON object for multiple fields (listed with field names and types). Mismatched types or enum values decline the elicitation. URL requests expose the URL in the question and accept after an answer. Empty forms accept with `content: {}`. `decline` or `cancel` declines any elicitation, as does `no` for a URL or empty form. While input is pending, you can also pass `decision: "decline"` or `decision: "cancel"` to `agent_answer`. Unanswered elicitations decline without content.
 
@@ -178,7 +178,7 @@ Follow-ups inherit the native session, settings and worktree. Removed worktrees 
 
 ## Tasks and progress
 
-Launch, follow, retry, resume, answer and messages support MCP tasks. A task-augmented running-job steer returns an already-completed acknowledgement task. An ordinary call returns the acknowledgement directly. Each task captures one next event (`stop`, `pause`, `question`, or `approval`). Input completes the task with details, and answering through `agent_answer` creates the next observation.
+Launch, follow, retry, answer and messages support MCP tasks. A task-augmented running-job steer returns an already-completed acknowledgement task. An ordinary call returns the acknowledgement directly. Each task captures one next event (`stop`, `pause`, `question`, or `approval`). Input completes the task with details, and answering through `agent_answer` creates the next observation.
 
 Each persisted question, approval, pause or stop advances the job's monotonic `seq` in `meta.json`. Blocking waits and tasks report `event` and `seq`:
 
@@ -191,7 +191,7 @@ Each persisted question, approval, pause or stop advances the job's monotonic `s
 
 Task IDs can differ from job IDs. Records persist under `tasks/` with immutable completed results. Reads and polling reconcile terminal records written by another server, settle pending `tasks/result` calls and notify clients. Tasks route by job connector. `tasks/list` covers both connectors. Poll guidance is 15 seconds. TTL is `null`.
 
-Without task augmentation, advancing calls wait for the next event with no two-hour deadline unless `wait` is false (see [Non-blocking calls](#non-blocking-calls)). Explicit follows retain their wait limit. With a progress token, watches report local transitions and heartbeat at most every 20 seconds. Cancelling a launch task stops its owned worker. Cancelling a watch or follow task ends only observation. Disconnects end local waits. Active workers continue saving results.
+Tasks clients get a task. Other clients' advancing calls return at once unless `wait: true` or `defaultWait` makes them wait for the next event with no two-hour deadline (see [Non-blocking calls](#non-blocking-calls)). Explicit follows retain their wait limit. With a progress token, watches report local transitions and heartbeat at most every 20 seconds. Cancelling a launch task stops its owned worker. Cancelling a watch or follow task ends only observation. Disconnects end local waits. Active workers continue saving results.
 
 ### Non-blocking calls
 
@@ -201,6 +201,8 @@ Clients without MCP Tasks support (for example agy, plain Codex CLI and most oth
 - **`wait: true`:** wait for the next event, as before.
 - **Omitted:** use the server default. It returns at once (then poll with `agent_follow`), unless `config.json` sets `"defaultWait": true` or the environment sets `AGENTS_JOBS_WAIT=1` (`0`, `true` and `false` also work; the environment wins). Set the default for a whole client in its MCP `env`.
 - **Tasks clients:** `wait` is ignored; every launch and advancing call becomes a task, which returns at once and wakes the client.
+
+`agent_answer` sent through a server that does not own the job returns once the owner has cleared the question or approval (up to 2 s), so a following `agent_follow` cannot receive it again.
 
 Polling pattern: launch with `wait: false`, keep the `jobId`, then call `agent_follow` with `maxWaitSec` below the client's tool timeout (or `agent_status`) until the state is final, and read it with `agent_result`. `agent_follow` returns `timedOut: true` when the window passes with no event, so repeat it. Cancelling or timing out a follow never stops the job.
 
