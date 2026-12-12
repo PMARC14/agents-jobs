@@ -143,7 +143,7 @@ export function registerJobTools(
           .enum(['read', 'write', 'trusted', 'full'])
           .default('read')
           .describe(
-            "read: inspect only; write: edit in workspace sandbox; trusted: edit and run commands with no sandbox (needed for bash/npm tests on Windows), for worktree jobs on the user's own repos; full: explicitly bypass all sandboxing and approvals."
+            `read: inspect only; write: ${connector.unsandboxedWrite ? 'edit and run commands with no sandbox, the same as trusted (this connector has no OS sandbox)' : 'edit in workspace sandbox'}; trusted: edit and run commands with no sandbox (needed for bash/npm tests on Windows), for worktree jobs on the user's own repos; full: explicitly bypass all sandboxing and approvals.`
           ),
         model: z
           .string()

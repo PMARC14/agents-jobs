@@ -312,7 +312,7 @@ Claude activity shows assistant text, `tool: <name>`, `thinking` or the result t
 | Mode | Flags |
 | --- | --- |
 | `read` | `--permission-mode dontAsk --disallowedTools Edit MultiEdit Write NotebookEdit Agent Task Bash PowerShell`, bridge tools allowed. Inspect with `Read`, `Grep` and `Glob` only; no edits, shell or subagents. Plan mode denied the bridge tools, so it is not used. |
-| `write` | Same as `trusted`: Claude has no OS sandbox to confine a shell. |
+| `write` | Same as `trusted`: Claude has no OS sandbox to confine a shell. `claude_agent` describes `write` that way and a `write` launch returns a `warning` saying so. |
 | `trusted` | `--permission-mode acceptEdits --allowedTools Bash PowerShell` |
 | `full` | `--dangerously-skip-permissions` |
 
