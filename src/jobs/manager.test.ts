@@ -1065,6 +1065,12 @@ test('a connector that requires a result fails a clean exit without a final even
     assert.match(meta.error ?? '', /without a final result/);
     const done = await manager.start({ prompt: JSON.stringify({ final: 'ok' }), cwd: f.home });
     assert.equal((await manager.result(done.jobId, 10)).state, 'completed');
+    // No result means no verification either.
+    const unverified = await manager.start({ prompt: JSON.stringify({ file: true }), cwd: f.home, mode: 'write', verify: 'exit 1' });
+    await manager.result(unverified.jobId, 10);
+    const checked = manager.store.get(unverified.jobId);
+    assert.equal(checked.reason, 'no_result');
+    assert.equal(checked.verify, undefined);
   } finally {
     await manager.dispose();
     f.cleanup();
