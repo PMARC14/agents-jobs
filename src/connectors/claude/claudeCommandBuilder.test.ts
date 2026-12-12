@@ -114,6 +114,19 @@ test('stdin plan delivers a steer after the running turn', () => {
   assert.deepEqual(handler(RESULT, 'stdout'), { close: true, done: true });
 });
 
+test('stdin plan clears the finished turn\'s final when it writes the next turn', async () => {
+  const events: unknown[] = [];
+  const handler = createClaudeStdinPlan()({ apply() {}, emit: event => events.push(event) });
+  handler.onSteer!('x');
+  handler(RESULT, 'stdout');
+  assert.deepEqual(events, []);
+  await Promise.resolve();
+  assert.deepEqual(events, [{ final: undefined }]);
+  handler(RESULT, 'stdout');
+  await Promise.resolve();
+  assert.equal(events.length, 1);
+});
+
 test('stdin plan sends several steers one per turn', () => {
   const handler = createClaudeStdinPlan()({ apply() {}, emit() {} });
   handler.onSteer!('a');
