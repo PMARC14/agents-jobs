@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import spawn from 'cross-spawn';
@@ -130,6 +131,78 @@ test('read agy jobs are denied MCP calls to servers other than the worker bridge
     const write = meta(f.home, { id: 'write-never', connector: 'agy', mode: 'write', approvals: 'never', state: 'running' });
     store.create(write, 'fake');
     assert.equal(run(process.execPath, [entry, 'hook', 'agy-pretool'], { AGENT_JOB_ID: write.id, AGENTS_JOBS_HOME: f.home }, mcp('docs')).stdout, '');
+  } finally {
+    f.cleanup();
+  }
+});
+
+const mcpCall = JSON.stringify({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'docs', ToolName: 'search' } } });
+const corrupt = (store: JobStore, id: string) => writeFileSync(join(store.dir(id), 'meta.json'), '{not json');
+
+test('hook fails closed for an identified job whose metadata cannot be read, and stays silent when the record is absent', () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  try {
+    for (const [id, mode, approvals] of [['broken-read', 'read', 'never'], ['broken-write', 'write', 'never'], ['broken-on-request', 'write', 'on-request']] as const) {
+      store.create(meta(f.home, { id, connector: 'agy', mode, approvals, state: 'running' }), 'fake');
+      corrupt(store, id);
+      const result = run(process.execPath, [entry, 'hook', 'agy-pretool'], { AGENT_JOB_ID: id, AGENTS_JOBS_HOME: f.home }, mcpCall);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).decision, 'deny', id);
+      assert.match(JSON.parse(result.stdout).reason, /cannot read job metadata/, id);
+    }
+    // An absent record is a stale ID, not a job: no opinion (the existing missing-job case).
+    const absent = run(process.execPath, [entry, 'hook', 'agy-pretool'], { AGENT_JOB_ID: 'gone-job', AGENTS_JOBS_HOME: f.home }, mcpCall);
+    assert.equal(absent.stdout, '');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('hook fails closed for an identified job when the policy module cannot be imported', () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  // A copy of the built hook with its policy module missing, so the lazy `./agy-policy.js` import fails.
+  const copy = mkdtempSync(join(tmpdir(), 'hook-copy-'));
+  try {
+    mkdirSync(join(copy, 'hooks'));
+    mkdirSync(join(copy, 'jobs'));
+    writeFileSync(join(copy, 'package.json'), '{"type":"module"}');
+    writeFileSync(join(copy, 'hooks', 'agy-pretool.js'), readFileSync(fileURLToPath(new URL('./agy-pretool.js', import.meta.url))));
+    writeFileSync(join(copy, 'jobs', 'question-claim.js'), `export * from ${JSON.stringify(new URL('../jobs/question-claim.js', import.meta.url).href)};`);
+    writeFileSync(join(copy, 'run.mjs'), `import { main } from './hooks/agy-pretool.js'; await main();`);
+    const direct = JSON.stringify({ toolCall: { name: 'view_file', args: {} } });
+    for (const [id, mode, approvals] of [['import-read', 'read', 'never'], ['import-read-on-request', 'read', 'on-request']] as const) {
+      store.create(meta(f.home, { id, connector: 'agy', mode, approvals, state: 'running' }), 'fake');
+      const result = run(process.execPath, [join(copy, 'run.mjs')], { AGENT_JOB_ID: id, AGENTS_JOBS_HOME: f.home }, direct);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).decision, 'deny', id);
+    }
+    // A write job never loads the policy module with approvals: never, so it keeps its no-opinion path.
+    store.create(meta(f.home, { id: 'import-write', connector: 'agy', mode: 'write', approvals: 'never', state: 'running' }), 'fake');
+    assert.equal(run(process.execPath, [join(copy, 'run.mjs')], { AGENT_JOB_ID: 'import-write', AGENTS_JOBS_HOME: f.home }, direct).stdout, '');
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+    f.cleanup();
+  }
+});
+
+test('installed shim fails closed for an identified job whose metadata is unreadable, and ignores an absent one', () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  const shim = join(f.home, 'shim', 'agy-pretool.mjs');
+  const install = run(bash, [installer], { AGY_HOOKS_CONFIG_PATH: join(f.home, 'hooks.json'), AGY_HOOKS_SHIM_PATH: shim }, '');
+  try {
+    assert.equal(install.status, 0, install.stderr);
+    writeFileSync(shim, readFileSync(shim, 'utf8').replace(/const target = ".*";/, 'const target = "file:///nonexistent/agy-pretool.js";'));
+    for (const [id, mode] of [['shim-broken-read', 'read'], ['shim-broken-write', 'write']] as const) {
+      store.create(meta(f.home, { id, connector: 'agy', mode, approvals: 'never', state: 'running' }), 'fake');
+      corrupt(store, id);
+      const result = run(process.execPath, [shim], { AGENT_JOB_ID: id, AGENTS_JOBS_HOME: f.home }, mcpCall);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).decision, 'deny', id);
+    }
+    assert.equal(run(process.execPath, [shim], { AGENT_JOB_ID: 'gone-job', AGENTS_JOBS_HOME: f.home }, mcpCall).stdout, '');
   } finally {
     f.cleanup();
   }
