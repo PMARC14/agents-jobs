@@ -1659,17 +1659,27 @@ export class JobManager {
    */
   private withSteers(id: string, prompt: string, consume = false): string {
     const log = join(this.store.dir(id), 'steer.log');
-    let messages: string[];
-    try {
-      messages = readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => String(JSON.parse(line).message ?? '')).filter(text => text.trim());
-    } catch { return prompt; }
+    let raw: Buffer, messages: string[] = [];
+    try { raw = readFileSync(log); } catch { return prompt; }
+    // A crash can leave one truncated line; the others still count.
+    for (const line of raw.toString('utf8').split('\n').filter(Boolean)) {
+      try { const text = String(JSON.parse(line).message ?? ''); if (text.trim()) messages.push(text); } catch { /* Corrupt line. */ }
+    }
     if (!messages.length) return prompt;
     const joined = `${prompt}\n\nFollow-up instructions from the orchestrator:\n${messages.map(text => `- ${text}`).join('\n')}`;
     if (consume) {
       try {
+        appendFileSync(join(this.store.dir(id), 'steer.delivered.log'), raw, { mode: PRIVATE_FILE });
+        // Remove the log before the prompt carries the steers: a log that outlives the rewrite would repeat them.
+        for (let attempt = 0; ; attempt++) {
+          try { unlinkSync(log); break; } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code ?? '';
+            if (code === 'ENOENT') break;
+            if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(code) || attempt >= 20) throw error;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+          }
+        }
         atomicWrite(this.store.path(id, 'prompt'), joined);
-        appendFileSync(join(this.store.dir(id), 'steer.delivered.log'), readFileSync(log));
-        unlinkSync(log);
       } catch (error) { this.logger.warn(`Job ${id} steer log not consumed`, error); }
     }
     return joined;
