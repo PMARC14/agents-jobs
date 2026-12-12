@@ -25,11 +25,15 @@ const sleepMs = (ms: number) => new Promise(done => setTimeout(done, ms));
 const isRunning = (job: Meta) => job.state === 'running' || (job.state === 'queued' && !!job.reserved);
 
 /** Reads meta.json, retrying transient errors (Windows scanners, partial writes) for about a second. */
-async function readMeta(path: string): Promise<{ job?: Meta; error?: unknown }> {
+async function readMeta(path: string, id: string): Promise<{ job?: Meta; error?: unknown }> {
   const until = Date.now() + META_RETRY_MS;
   while (true) {
     try {
-      return { job: JSON.parse(readFileSync(path, 'utf8')) as Meta };
+      const job = JSON.parse(readFileSync(path, 'utf8')) as Meta | null;
+      // Any other shape cannot be evaluated, so the caller denies. The installed shim applies the same rule.
+      const valid = !!job && typeof job === 'object' && !Array.isArray(job) && job.id === id &&
+        [job.connector, job.mode, job.approvals].every(field => typeof field === 'string');
+      return valid ? { job: job as Meta } : { error: new Error('job metadata is not a valid record') };
     } catch (error) {
       const transient =
         error instanceof SyntaxError ||
@@ -63,7 +67,7 @@ export async function main(input?: string) {
     const dir = join(resolve(home), 'jobs', id);
     const metaPath = join(dir, 'meta.json');
     const marker = join(dir, HOOK_MARKER);
-    const read = await readMeta(metaPath);
+    const read = await readMeta(metaPath, id);
     if (!read.job) {
       // No record and no marker: a stale ID or a pruned job, so no opinion. Anything else is a deny.
       const absent = (read.error as NodeJS.ErrnoException)?.code === 'ENOENT' && !existsSync(marker);
