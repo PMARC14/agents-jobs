@@ -825,10 +825,7 @@ test('H5: a foreign stop and two approvals are answered each by its own ack', as
     const request = (approvalId: string) => (other as any).requestControl(jobId, { kind: 'approval', approvalId, decision: 'accept' }, 30000, 'timed out');
     const results = await Promise.allSettled([request('x1'), request('x2'), other.cancel(jobId)]);
     // The approvals are not pending on the owner: each gets its own refusal instead of a clobbered request.
-    assert.equal(results[0].status, 'rejected');
-    assert.match(String((results[0] as PromiseRejectedResult).reason), /No pending approval/);
-    assert.equal(results[1].status, 'rejected');
-    assert.match(String((results[1] as PromiseRejectedResult).reason), /No pending approval/);
+    assert.deepEqual(results.slice(0, 2).map(result => result.status === 'fulfilled' && (result.value as ControlAck).status), ['expired', 'expired']);
     assert.equal(results[2].status, 'fulfilled', 'the stop was not lost');
     assert.equal(owner.store.get(jobId).reason, 'cancelled');
     assert.deepEqual(readdirSync(join(owner.store.dir(jobId), 'control')), [], 'every request was consumed and every ack collected');
@@ -913,4 +910,23 @@ test('Review 2: a late decision naming an expired approval does not answer the q
     assert.equal(existsSync(join(jobDir, 'answer-q1.json')), false, 'no answer file was written for the question');
     assert.deepEqual(readdirSync(jobDir).filter(name => name.startsWith('answer')), []);
   } finally { await other.dispose(); f.cleanup(); }
+});
+
+test('Review 5: an approval that expired before the owner applied it is acked expired, not mismatch', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    const gate = join(f.home, 'gate');
+    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+    await until(() => owner.store.get(jobId).state === 'running');
+    const stored = owner.store.get(jobId);
+    const dir = join(owner.store.dir(jobId), 'control');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'gone.json'), JSON.stringify({ id: 'gone', kind: 'approval', approvalId: 'a1', decision: 'accept', targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now(), expiresAt: Date.now() + 60000 }));
+    await until(() => existsSync(join(dir, 'gone.ack.json')), 'request acked');
+    assert.equal(JSON.parse(readFileSync(join(dir, 'gone.ack.json'), 'utf8')).status, 'expired');
+    writeFileSync(gate, '');
+    await until(() => owner.store.get(jobId).state === 'completed');
+  } finally { await owner.dispose(); f.cleanup(); }
 });
