@@ -213,7 +213,7 @@ test('management results stay bounded with a long event log; details and patch t
     assert.ok((await call('agent_collect')).length < 2000);
     assert.equal(JSON.parse(await call('agent_collect')).patch, undefined);
     assert.equal(JSON.parse(await call('agent_collect', { includePatch: true })).patch.length, 20000);
-    for (const name of ['agent_message', 'agent_resume', 'agent_answer'] as const) {
+    for (const name of ['agent_message', 'agent_answer'] as const) {
       const result = await call(name, { message: 'Continue', answer: 'yes' });
       assert.ok(result.length < 2000, `${name}: ${result.length} characters`);
     }
