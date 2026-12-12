@@ -201,3 +201,18 @@ test('agent_retry keeps its connector enum even after a registration without con
     assert.deepEqual(schema.properties.connector.enum, ['codex', 'agy']);
   } finally { await manager.dispose(); f.cleanup(); }
 });
+
+test('Review 8: agent_message resuming an unsandboxed write job carries the launch warning', async () => {
+  const f = fixture();
+  const manager = new JobManager({ ...fakeConnector(f.script, 'claude'), unsandboxedWrite: true }, f.config);
+  try {
+    const first = await manager.start({ prompt: JSON.stringify({ text: 'x' }), cwd: f.home, mode: 'write' });
+    await manager.result(first.jobId, 10);
+    const resumed = await manager.message(first.jobId, 'again');
+    assert.equal(resumed.delivered, 'resumed');
+    assert.match(String((resumed as { warning?: string }).warning), /no OS sandbox.*write mode runs shell commands unsandboxed/);
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
