@@ -45,7 +45,7 @@ import { createWorktree, collectWorktree, mainCheckoutState, diffMainCheckout, t
 import { WakeHold } from './wakehold.js';
 import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
-import { advisory, finishUsage, stampUsage } from './scheduling.js';
+import { advisory, finishUsage, observe, poolsFor, stampUsage } from './scheduling.js';
 import { expiredQuestion } from './question-expiry.js';
 import { createPosixShellResolver } from './shell.js';
 import { readAnswerFile } from './question-claim.js';
@@ -112,6 +112,8 @@ async function verifyShell(): Promise<string> {
 }
 const quiet: JobLogger = { warn() {} };
 const DETECT_TTL_MS = 60_000;
+/** A quota pause is checked against fresh usage at most this often per pause scope. */
+const PAUSE_PROBE_MS = 5 * 60_000;
 const PRUNE_INTERVAL_MS = 60 * 60_000;
 /** After a tool step starts, how long the approval hook's marker may take to appear (checked again after). */
 // Backstop for a step that never finishes; a finished step is checked at once.
@@ -1040,6 +1042,7 @@ export class JobManager {
   // every server instance, so the queue reuses the answer for DETECT_TTL_MS.
   private detected?: { available: boolean; at: number };
   private lastForeignSweep = 0;
+  private readonly pauseProbes = new Map<string, number>();
   private async pumpAvailable(): Promise<boolean> {
     const now = Date.now();
     if (!this.detected || now - this.detected.at >= DETECT_TTL_MS)
@@ -1054,6 +1057,7 @@ export class JobManager {
     const peek = this.store.peek();
     if (!peek.some(job => !terminal(job) || job.reserved)) return;
     // detect() can spawn the CLI; ask only when a job is about to start or retry.
+    await this.liftResetPauses();
     const now0 = Date.now();
     const activePauses = this.store.pauses().filter(pause => !pause.resetAt || pause.resetAt > now0);
     const aboutToStart = peek.some(job => job.connector === this.connector.id && !job.pauseCleared &&
@@ -1606,6 +1610,35 @@ export class JobManager {
       }
       if (diff.changed.length || diff.headMoved) job.worktreeEscape = diff;
     } catch (error) { this.logger.warn(`Job ${job.id} worktree escape check failed`, error); }
+  }
+
+  /**
+   * A recorded pause lasts until its `resetAt`, but usage can reset earlier. For each of this connector's
+   * pauses, at most once per PAUSE_PROBE_MS, take a fresh usage reading and lift the pause when every window of
+   * its pool shows headroom in a snapshot newer than the pause. Unreadable or missing usage keeps the pause.
+   */
+  private async liftResetPauses(): Promise<void> {
+    const now = Date.now();
+    const due = this.store.pauses().filter(pause => pause.connector === this.connector.id &&
+      (!pause.resetAt || pause.resetAt > now) &&
+      now - (this.pauseProbes.get(JSON.stringify([pause.scope, pause.model])) ?? 0) >= PAUSE_PROBE_MS);
+    if (!due.length) return;
+    for (const pause of due) this.pauseProbes.set(JSON.stringify([pause.scope, pause.model]), now);
+    try {
+      await this.refreshUsage();
+      const cleared = due.filter(pause => {
+        const pools = poolsFor(this.config.home, this.usagePools, pause.connector, pause.model);
+        return pools.length > 0 && pools.every(pool => pool.windows.length > 0 && pool.windows.every(window => {
+          const seen = observe(this.config.home, this.usagePools, pool.name, window);
+          return seen.state === 'ok' && seen.usedPercent! < 100 && (seen.takenAt ?? 0) > pause.since;
+        }));
+      });
+      if (!cleared.length) return;
+      await withLock(this.config.home, () => {
+        const gone = (pause: QuotaPause) => cleared.some(c => c.scope === pause.scope && c.model === pause.model && c.since === pause.since);
+        this.store.writePauses(this.store.pauses().filter(pause => pause.connector !== this.connector.id || !gone(pause)));
+      });
+    } catch (error) { this.logger.warn('Quota pause usage check failed', error); }
   }
 
   private quotaMatches(pause: QuotaPause, job: Pick<JobMeta, 'connector' | 'model'>, unknownModelMatches = false): boolean {
