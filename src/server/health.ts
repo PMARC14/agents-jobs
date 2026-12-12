@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { connectors, type ConnectorEntry } from '../connectors/index.js';
 import { readConfig } from '../jobs/config.js';
+import { clientInfo } from './self-connector.js';
 import type { Connector, ConnectorDetectState } from '../jobs/connector.js';
 import { registryReviewModel } from '../jobs/scheduling.js';
 import type { UnifiedTool } from './registry.js';
@@ -104,7 +105,7 @@ export const healthTool: UnifiedTool = {
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   execute: async () => {
     try {
-      const health = await buildHealthStatus();
+      const health = { ...(await buildHealthStatus()), client: clientInfo(id => connectors.find(entry => entry.id === id)?.prefix) };
       return { text: JSON.stringify(health), structuredContent: health };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
