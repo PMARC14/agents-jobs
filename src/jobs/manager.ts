@@ -895,7 +895,10 @@ export class JobManager {
       const applied = (async (): Promise<Pick<ControlAck, 'status' | 'error'>> => {
         if (!(Date.now() < request.expiresAt)) return { status: 'expired' };
         if (request.kind === 'stop') { await this.cancel(jobId); return { status: 'applied' }; }
-        if (request.kind !== 'approval' || this.store.get(jobId).pendingApproval?.id !== request.approvalId) return { status: 'mismatch' };
+        if (request.kind !== 'approval') return { status: 'mismatch' };
+        const pending = this.store.get(jobId).pendingApproval;
+        if (!pending) return { status: 'expired' }; // Expired or answered meanwhile, as a local respond reports it.
+        if (pending.id !== request.approvalId) return { status: 'mismatch' };
         return { status: (await this.respond(jobId, request.decision, request.approvalId)).responded ? 'applied' : 'expired' };
       })();
       void applied
