@@ -132,7 +132,7 @@ The same mode grants different powers per connector. This table is the contract;
 
 | Also loaded | Codex | agy | Claude |
 | --- | --- | --- | --- |
-| User MCP servers | Not in `read`; other modes load all but `agents`. | Loaded, but in `read` the approval hook denies every MCP call except the worker bridge; `agents` loads as a zero-tool stub. | No; only the worker bridge. |
+| User MCP servers | Not in `read`; other modes load all but `agents`. The server finds them with `codex mcp list --json` on whatever executable `CODEX_CLI_PATH` resolves to, whatever its file name; a failed listing fails the launch. | Loaded, but in `read` the approval hook denies every MCP call except the worker bridge; `agents` loads as a zero-tool stub. | No; only the worker bridge. |
 | User config and rules | `~/.codex/config.toml`. | Global agy config and the approval hook. | Permission allow rules merge in; hooks are disabled. |
 
 Both `trusted` and `full` run unsandboxed. The supervisor has no confinement or multi-account isolation. Workers receive the allowlisted environment described in [Store and configuration](#store-and-configuration), not the full server environment. See [Worker bridge](#worker-bridge) for job identity.
