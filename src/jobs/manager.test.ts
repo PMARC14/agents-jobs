@@ -728,7 +728,10 @@ test('another server delivers a mailbox approval decision to the worker', async 
     const dir = owner.store.dir(jobId);
     writeFileSync(join(dir, 'approval.json'), JSON.stringify({ id: 'a1', kind: 'commandExecution', summary: 'Bash: ls', requestedAt: Date.now(), timeoutMs: 60000 }));
     await until(() => owner.store.get(jobId).pendingApproval?.id === 'a1');
-    assert.deepEqual(await other.respond(jobId, 'accept'), { responded: true });
+    await assert.rejects(other.respond(jobId, 'accept'), /approvalId is required/);
+    await assert.rejects(other.respond(jobId, 'accept', 'a0'), /does not match the pending approval a1/);
+    assert.equal(existsSync(join(dir, 'answer-approval-a1.json')), false, 'a refused decision writes no answer');
+    assert.deepEqual(await other.respond(jobId, 'accept', 'a1'), { responded: true });
     const { readAnswerFile } = await import('./question-claim.js');
     assert.equal(readAnswerFile(join(dir, 'answer-approval-a1.json')), 'accept');
     assert.equal(owner.store.get(jobId).pendingApproval, undefined, 'a follow right after the answer cannot see the answered approval again');
@@ -840,9 +843,9 @@ test('H5: an expired approval reports expired through the ack, an applied one re
     const dir = await foreignRunning(f, other, 'foreign-approval', { pendingApproval: approval });
     const stop = standIn(dir, ['expired', 'applied', 'error']);
     try {
-      assert.deepEqual(await other.respond('foreign-approval', 'accept'), { responded: false, expired: true });
-      assert.deepEqual(await other.respond('foreign-approval', 'accept'), { responded: true });
-      await assert.rejects(other.respond('foreign-approval', 'accept'), /boom/);
+      assert.deepEqual(await other.respond('foreign-approval', 'accept', approval.id), { responded: false, expired: true });
+      assert.deepEqual(await other.respond('foreign-approval', 'accept', approval.id), { responded: true });
+      await assert.rejects(other.respond('foreign-approval', 'accept', approval.id), /boom/);
     } finally { stop(); }
   } finally { await other.dispose(); f.cleanup(); }
 });

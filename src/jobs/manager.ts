@@ -706,7 +706,7 @@ export class JobManager {
     return { delivered, ...(capabilities.steering === 'next-turn' ? { message: 'Message queued for the next turn.' } : {}) };
   }
 
-  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
+  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }, approvalId?: string | number): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
     await this.initialize();
     // The sampler runs every 500 ms; a request written since then must not read as expired.
     try { this.active.get(jobId)?.sample?.(); }
@@ -774,6 +774,12 @@ export class JobManager {
     if (!job.pendingApproval && !job.awaitingInput) return expired;
     if (!['accept', 'acceptForSession', 'decline', 'cancel'].includes(decision)) throw new Error('Invalid approval decision');
     const active = this.active.get(jobId);
+    // A decision names the approval it answers, so a late reply for an expired one cannot approve the next.
+    if (job.pendingApproval) {
+      const current = job.pendingApproval.id;
+      if (approvalId === undefined) throw new JobError('invalid_arguments', `approvalId is required to answer an approval; the pending approval is ${current}`);
+      if (approvalId !== current) throw new JobError('invalid_arguments', `approvalId ${approvalId} does not match the pending approval ${current}; no decision delivered`);
+    }
     // A pending Codex elicitation is a question, not an approval; decline and cancel answer it.
     if ((decision === 'decline' || decision === 'cancel') && !job.pendingApproval && job.awaitingInput && job.state === 'running' && !active?.cancelled)
       return this.respond(jobId, { answer: decision });
@@ -781,7 +787,7 @@ export class JobManager {
       // The worker reads the committed decision itself, so any server may deliver it.
       if (job.state !== 'running' || !job.pendingApproval || (!foreign && (!active || active.cancelled)))
         throw new Error('No pending approval for this running job');
-      try { answerApproval(this.store.dir(jobId), job.pendingApproval.id, decision); }
+      try { answerApproval(this.store.dir(jobId), approvalId!, decision); }
       catch (error) {
         if (String((error as Error)?.message) === 'Approval expired; no decision delivered') {
           try { active?.sample?.(); } catch { /* the sampler retries */ }
@@ -805,7 +811,7 @@ export class JobManager {
     }
     if (job.state !== 'running' || !job.pendingApproval || !active?.process.respond || active.cancelled)
       throw new Error('No pending approval for this running job');
-    active.process.respond(decision);
+    active.process.respond(decision, approvalId);
     return { responded: true };
   }
 
@@ -888,7 +894,7 @@ export class JobManager {
         if (!(Date.now() < request.expiresAt)) return { status: 'expired' };
         if (request.kind === 'stop') { await this.cancel(jobId); return { status: 'applied' }; }
         if (request.kind !== 'approval' || this.store.get(jobId).pendingApproval?.id !== request.approvalId) return { status: 'mismatch' };
-        return { status: (await this.respond(jobId, request.decision)).responded ? 'applied' : 'expired' };
+        return { status: (await this.respond(jobId, request.decision, request.approvalId)).responded ? 'applied' : 'expired' };
       })();
       void applied
         .catch((error): Pick<ControlAck, 'status' | 'error'> => {

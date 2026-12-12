@@ -332,7 +332,7 @@ for (const decision of ['accept', 'acceptForSession', 'decline', 'cancel', 'time
         final = await f.manager.result(event.jobId);
         assert.equal(final.reason, 'approval_timeout');
       } else {
-        const answered = await tasks.call('agent_answer', { jobId: event.jobId, decision });
+        const answered = await tasks.call('agent_answer', { jobId: event.jobId, decision, approvalId: event.pendingApproval.id });
         final = await taskResult(answered);
         assert.equal(final.event, 'stopped');
       }

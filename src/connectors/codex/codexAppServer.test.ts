@@ -406,7 +406,7 @@ test('approvals persist, complete event tasks, and accept through agent_answer',
       assert.deepEqual(event.pendingApproval, job.pendingApproval);
       assert.equal(task.inputRequests, undefined);
       assert.equal(handlers.has('tasks/update'), false);
-      const answered = await tasks.call('agent_answer', { jobId, decision: 'accept' });
+      const answered = await tasks.call('agent_answer', { jobId, decision: 'accept', approvalId: job.pendingApproval!.id });
       assert.ok(answered.task);
       assert.notEqual(answered.task.taskId, followed.task.taskId);
       const final = await handlers.get('tasks/result')(
@@ -457,6 +457,29 @@ test('approval timeout automatically declines and records approval_timeout', asy
   }
 });
 
+test('H4: an approval decision must carry the pending approvalId and a mismatch delivers nothing', async () => {
+  const f = setup();
+  try {
+    const { jobId } = await f.manager.start({
+      prompt: JSON.stringify({ approval: 'commandExecution' }),
+      cwd: f.home,
+      transport: 'app-server',
+    });
+    await until(() => !!f.manager.store.get(jobId).pendingApproval && f.manager.store.get(jobId).state === 'running');
+    const id = f.manager.store.get(jobId).pendingApproval!.id;
+    await assert.rejects(f.manager.respond(jobId, 'accept'), (e: any) => e.reason === 'invalid_arguments' && /approvalId is required/.test(e.message));
+    await assert.rejects(f.manager.respond(jobId, 'accept', 1), /does not match the pending approval/);
+    await assert.rejects(f.manager.respond(jobId, 'accept', 'approval-stale'), /does not match the pending approval/);
+    assert.equal(f.manager.store.get(jobId).pendingApproval?.id, id, 'the refused decision left the approval pending');
+    assert.equal(f.messages().find(m => m.id === id)?.result, undefined, 'nothing was sent to the worker');
+    await f.manager.respond(jobId, 'accept', id);
+    await f.manager.watch(jobId, 20);
+    assert.deepEqual(f.messages().find(m => m.id === id).result, { decision: 'accept' });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('approval session, decline and cancel decisions follow command and permissions schemas', async () => {
   for (const kind of ['commandExecution', 'permissions']) {
     for (const decision of ['acceptForSession', 'decline', 'cancel'] as const) {
@@ -472,7 +495,7 @@ test('approval session, decline and cancel decisions follow command and permissi
             !!f.manager.store.get(jobId).pendingApproval &&
             f.manager.store.get(jobId).state === 'running'
         );
-        await f.manager.respond(jobId, decision);
+        await f.manager.respond(jobId, decision, f.manager.store.get(jobId).pendingApproval!.id);
         await f.manager.watch(jobId, 20);
         const response = f.messages().find(m => m.id === 'approval-1').result;
         assert.deepEqual(
@@ -854,7 +877,7 @@ for (const decision of ['decline', 'acceptForSession'] as const)
       assert.equal(task.status, 'completed');
       assert.equal(JSON.parse(task.result.content[0].text).event, 'approval');
       assert.equal(task.inputRequests, undefined);
-      const answered = await tasks.call('agent_answer', { jobId, decision });
+      const answered = await tasks.call('agent_answer', { jobId, decision, approvalId: f.manager.store.get(jobId).pendingApproval!.id });
       assert.ok(answered.task);
       await handlers.get('tasks/result')(
         { params: { taskId: answered.task.taskId } },
