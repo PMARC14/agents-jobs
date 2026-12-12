@@ -159,6 +159,7 @@ export function createBridge(home?: string, jobId?: string, bridgeOptions: { app
       appendFileSync(
         join(dir, "notes.ndjson"),
         JSON.stringify({ ts: Date.now(), note }) + "\n",
+        { mode: 0o600 },
       );
       return { content: [{ type: "text", text: "Progress reported." }] };
     }

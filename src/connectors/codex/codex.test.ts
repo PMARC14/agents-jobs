@@ -33,6 +33,24 @@ const spec: JobSpec = {
   finalPath: '/jobs/job/final.txt',
 };
 
+test('H3: MCP discovery runs for a CODEX_CLI_PATH executable whatever its file name', () => {
+  const js = fixture();
+  try {
+    clearMcpListCache();
+    const entry = join(js.home, 'renamed-cli.js');
+    writeFileSync(entry, `if (process.argv.slice(2).join(' ') !== 'mcp list --json') process.exit(1); console.log(JSON.stringify(${JSON.stringify([
+      { name: 'docs', enabled: true, transport: { type: 'stdio', command: 'docs-server' } },
+    ]) }));`);
+    assert.deepEqual(orchestratorServers(entry, js.home, process.env, undefined, undefined, true), ['docs'], 'a read job disables the listed server');
+    clearMcpListCache();
+    writeFileSync(entry, 'process.exit(1)');
+    assert.throws(() => orchestratorServers(entry, js.home, process.env, undefined, undefined, true), /Could not list Codex MCP servers/, 'a failing listing fails closed');
+    const injected = new CodexConnector(undefined, () => ({ resolved: true, command: entry, source: 'explicit-path' as const, searchedPaths: [] }), undefined, undefined, () => JSON.stringify([{ name: 'web', enabled: true }]));
+    clearMcpListCache();
+    assert.deepEqual(injected.listServers(entry, js.home, process.env, true), ['web'], 'tests inject a runner instead of relying on the file name');
+  } finally { clearMcpListCache(); js.cleanup(); }
+});
+
 test('Codex detection, usage guard and usage tool share one disk probe across connector instances', async () => {
   const f = fixture();
   let probes = 0,

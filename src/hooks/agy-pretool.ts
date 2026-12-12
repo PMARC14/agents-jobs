@@ -25,11 +25,15 @@ const sleepMs = (ms: number) => new Promise(done => setTimeout(done, ms));
 const isRunning = (job: Meta) => job.state === 'running' || (job.state === 'queued' && !!job.reserved);
 
 /** Reads meta.json, retrying transient errors (Windows scanners, partial writes) for about a second. */
-async function readMeta(path: string): Promise<{ job?: Meta; error?: unknown }> {
+async function readMeta(path: string, id: string): Promise<{ job?: Meta; error?: unknown }> {
   const until = Date.now() + META_RETRY_MS;
   while (true) {
     try {
-      return { job: JSON.parse(readFileSync(path, 'utf8')) as Meta };
+      const job = JSON.parse(readFileSync(path, 'utf8')) as Meta | null;
+      // Any other shape cannot be evaluated, so the caller denies. The installed shim applies the same rule.
+      const valid = !!job && typeof job === 'object' && !Array.isArray(job) && job.id === id &&
+        [job.connector, job.mode, job.approvals].every(field => typeof field === 'string');
+      return valid ? { job: job as Meta } : { error: new Error('job metadata is not a valid record') };
     } catch (error) {
       const transient =
         error instanceof SyntaxError ||
@@ -56,19 +60,19 @@ export async function main(input?: string) {
     print({});
     return;
   }
-  // Deny only once the job is known to be an on-request job; before that every failure is no opinion.
-  let owned = false;
+  // The job is identified by its environment. Once its record exists, any failure to evaluate the
+  // policy is a deny (fail closed); only a malformed ID or an absent record is no opinion.
   try {
     if (!/^[a-zA-Z0-9-]+$/.test(id)) return;
     const dir = join(resolve(home), 'jobs', id);
     const metaPath = join(dir, 'meta.json');
     const marker = join(dir, HOOK_MARKER);
-    const read = await readMeta(metaPath);
+    const read = await readMeta(metaPath, id);
     if (!read.job) {
-      // Deny only a job already confirmed on-request by an earlier handled call; otherwise no-op.
-      if (existsSync(marker))
+      // No record and no marker: a stale ID or a pruned job, so no opinion. Anything else is a deny.
+      const absent = (read.error as NodeJS.ErrnoException)?.code === 'ENOENT' && !existsSync(marker);
+      if (!absent)
         print({ decision: 'deny', reason: `agents-jobs hook: cannot read job metadata: ${String(read.error)}` });
-      else print({});
       return;
     }
     const job = read.job;
@@ -87,15 +91,14 @@ export async function main(input?: string) {
       print((await readDenied()) ? READ_DENY : {});
       return;
     }
-    owned = job.id === id && job.connector === 'agy';
-    if (!owned) return;
+    if (job.id !== id || job.connector !== 'agy') return;
     // Acknowledge this exact step before deciding, so a slow or denied approval still counts.
     let key = ':';
     try {
       const payload = JSON.parse(raw) as { conversationId?: unknown; stepIdx?: unknown };
       key = `${typeof payload.conversationId === 'string' ? payload.conversationId : ''}:${typeof payload.stepIdx === 'number' ? payload.stepIdx : -1}`;
     } catch { /* malformed input is denied below; the step key stays blank */ }
-    appendFileSync(marker, `${key}\n`);
+    appendFileSync(marker, `${key}\n`, { mode: 0o600 });
     if (await readDenied()) {
       print(READ_DENY);
       return;
@@ -126,6 +129,6 @@ export async function main(input?: string) {
     const outcome = await requestApproval(dir, call as { kind: ApprovalKind; summary: string }, timeoutMs, stillRunning, sleepMs);
     print(outcome.allow ? { decision: 'allow' } : { decision: 'deny', reason: outcome.reason });
   } catch (error) {
-    if (owned) print({ decision: 'deny', reason: `agents-jobs hook: ${String(error)}` });
+    print({ decision: 'deny', reason: `agents-jobs hook: ${String(error)}` });
   }
 }

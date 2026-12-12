@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
 import { usageIntervals } from '../../jobs/config.js';
 import { atomicWrite } from '../../jobs/store.js';
+import { mkdirPrivate } from '../../jobs/private-fs.js';
 import { usageWindow, type UsageWindow } from '../../jobs/usage.js';
 import type { UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { workerEnv } from '../../jobs/worker-env.js';
@@ -36,6 +37,7 @@ export class ClaudeConnector implements Connector {
   /** on-request permission prompts reach the bridge's `approve` tool, which writes the mailbox. */
   readonly approvalMailbox = true;
   readonly defaultTransport = 'exec' as const;
+  readonly unsandboxedWrite = true;
   readonly unsupportedOptions = {
     transport: ['app-server'],
     effort: ['ultra'],
@@ -190,7 +192,7 @@ export class ClaudeConnector implements Connector {
     const home = dirname(dirname(dirname(job.finalPath)));
     // Written on every build: a resumed job's directory may have lost the file with old job state.
     const mcpConfigPath = join(dirname(job.finalPath), 'claude-mcp.json');
-    mkdirSync(dirname(mcpConfigPath), { recursive: true });
+    mkdirPrivate(dirname(mcpConfigPath));
     atomicWrite(
       mcpConfigPath,
       bridgeMcpConfig({ nodePath: process.execPath, bridgeEntry: this.bridgeEntry, home, jobId: job.id, approvals: job.approvals === 'on-request' })

@@ -42,7 +42,7 @@ export function claimQuestion(dir: string, claim: Claim): boolean {
   if (active) {
     if (!isLocalClaimExpired(path)) return false;
     try {
-      writeFileSync(path, JSON.stringify(claim));
+      writeFileSync(path, JSON.stringify(claim), { mode: 0o600 });
       activeClaims.set(dir, { id: claim.id, mutex: active.mutex });
       return true;
     } catch {
@@ -57,7 +57,7 @@ export function claimQuestion(dir: string, claim: Claim): boolean {
   if (!mutex) return false;
 
   try {
-    writeFileSync(path, JSON.stringify(claim));
+    writeFileSync(path, JSON.stringify(claim), { mode: 0o600 });
     activeClaims.set(dir, { id: claim.id, mutex });
     return true;
   } catch {
@@ -79,7 +79,7 @@ export async function claimQuestionAsync(dir: string, claim: Claim): Promise<boo
   if (active) {
     if (!isLocalClaimExpired(path)) return false;
     try {
-      writeFileSync(path, JSON.stringify(claim));
+      writeFileSync(path, JSON.stringify(claim), { mode: 0o600 });
       activeClaims.set(dir, { id: claim.id, mutex: active.mutex });
       return true;
     } catch {
@@ -93,7 +93,7 @@ export async function claimQuestionAsync(dir: string, claim: Claim): Promise<boo
   if (!mutex) return false;
 
   try {
-    writeFileSync(path, JSON.stringify(claim));
+    writeFileSync(path, JSON.stringify(claim), { mode: 0o600 });
     activeClaims.set(dir, { id: claim.id, mutex });
     return true;
   } catch {

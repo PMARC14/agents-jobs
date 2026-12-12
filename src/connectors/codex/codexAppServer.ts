@@ -444,10 +444,11 @@ export function buildAppServer(
         finish();
       }
     };
-    handler.onRespond = decision => {
-      const id = approvals.keys().next().value;
-      if (id === undefined) throw new Error('No pending approval for this job');
-      answer(id, decision);
+    handler.onRespond = (decision, approvalId) => {
+      // The decision names the approval it answers; a late reply for an expired one must not take the next.
+      if (approvalId === undefined || !approvals.has(approvalId))
+        throw new Error(approvals.size ? `approvalId ${approvalId ?? '(missing)'} is not a pending approval; no decision delivered` : 'No pending approval for this job');
+      answer(approvalId, decision);
       return {};
     };
     handler.onInterrupt = () => {

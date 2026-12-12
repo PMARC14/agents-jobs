@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -19,6 +19,7 @@ import {
 import type { JobManager } from '../jobs/manager.js';
 import type { JobMeta } from '../jobs/connector.js';
 import { atomicWrite } from '../jobs/store.js';
+import { mkdirPrivate } from '../jobs/private-fs.js';
 import { toolRegistry, executeTool } from './registry.js';
 import { progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
 import { clientAgentTaskMeta, clientWireId } from './client-schemas.js';
@@ -162,7 +163,7 @@ export function registerMcpTasks(
     return join(directory, `${id}.json`);
   };
   const save = (record: EventTask) => {
-    mkdirSync(directory, { recursive: true });
+    mkdirPrivate(directory);
     atomicWrite(path(record.taskId), JSON.stringify(record));
     records.set(record.taskId, record);
   };

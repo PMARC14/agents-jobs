@@ -140,6 +140,8 @@ export interface Connector {
   normalizeOptions?(options: Pick<JobSpec, 'model' | 'effort'>): Pick<JobSpec, 'model' | 'effort'>;
   validateLaunch?(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>): void;
   readonly unsupportedOptions?: Record<string, readonly unknown[]>;
+  /** The connector has no OS sandbox, so `write` runs shell commands unsandboxed (like `trusted`). */
+  readonly unsandboxedWrite?: boolean;
   /** Transport used when neither the call, the environment nor config.json names one. */
   readonly defaultTransport?: 'exec' | 'app-server';
   /**

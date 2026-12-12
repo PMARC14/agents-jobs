@@ -220,3 +220,24 @@ test('results carry a native resume line for both connectors, and none without a
     }
   } finally { f.cleanup(); }
 });
+
+test('H1: a job cancelled during its baseline is not launched', async () => {
+  const f = fixture();
+  const log = join(f.home, 'worker.log');
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    manager.store.create(meta(f.home, { id: 'h1-cancelled' }), JSON.stringify({ log }));
+    // The cancel lands while the baseline git work runs, after the slot was reserved and saved.
+    (manager as any).recordBaseline = async (job: { id: string }) => { await manager.cancel(job.id); };
+    await (manager as any).pump();
+    const stored = manager.store.get('h1-cancelled');
+    assert.equal(stored.state, 'killed');
+    assert.equal(stored.reason, 'cancelled');
+    assert.equal(stored.reserved, false);
+    assert.equal((manager as any).active.has('h1-cancelled'), false);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(existsSync(log), false, 'the worker must never have started');
+    assert.equal(manager.store.get('h1-cancelled').state, 'killed');
+  } finally { await manager.dispose(); f.cleanup(); }
+});
