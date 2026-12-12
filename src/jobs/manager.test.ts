@@ -899,3 +899,18 @@ test('H5: a caller timeout unlinks only its own request; a dead owner or an ende
     finally { clearTimeout(ending); }
   } finally { await other.dispose(); f.cleanup(); }
 });
+
+test('Review 2: a late decision naming an expired approval does not answer the question that replaced it', async () => {
+  const f = fixture();
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await other.initialize();
+    const dir = await foreignRunning(f, other, 'replaced-approval', { awaitingInput: { qid: 'q1', question: 'q?', askedAt: Date.now() } });
+    const jobDir = dirname(dir);
+    writeFileSync(join(jobDir, 'question.json'), JSON.stringify({ id: 'q1', question: 'q?', askedAt: Date.now() }));
+    for (const decision of ['decline', 'cancel'] as const)
+      assert.deepEqual(await other.respond('replaced-approval', decision, 'a1'), { responded: false, expired: true });
+    assert.equal(existsSync(join(jobDir, 'answer-q1.json')), false, 'no answer file was written for the question');
+    assert.deepEqual(readdirSync(jobDir).filter(name => name.startsWith('answer')), []);
+  } finally { await other.dispose(); f.cleanup(); }
+});
