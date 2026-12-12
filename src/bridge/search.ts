@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join, matchesGlob, relative, resolve, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { z } from 'zod';
@@ -62,6 +62,25 @@ function target(cwd: string, root: string, path: string): string[] {
 }
 
 /**
+ * Reads a regular file under `root`, or returns undefined. A folder on the way can be swapped for a junction or
+ * symlink between listing and reading, so the opened file must be the one at its real path inside `root`.
+ */
+export function readInside(root: string, file: string): string | undefined {
+  const fd = openSync(file, 'r');
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.size > MAX_FILE_BYTES) return undefined;
+    const real = realpathSync.native(file);
+    if (escapes(relative(root, real))) return undefined;
+    const there = lstatSync(real, { bigint: true });
+    if (!there.isFile() || there.dev !== opened.dev || there.ino !== opened.ino) return undefined;
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
  * Regex search over the text files under `cwd`, breadth-first and sorted per folder. Never follows
  * symlinks or junctions; skips the file map's folders, binary files and files over 1 MiB.
  */
@@ -97,15 +116,16 @@ export function searchFiles(
   const searchFile = (rel: string): boolean => {
     // A glob without a slash matches the file name in any folder.
     if (glob && !matchesGlob(glob.includes('/') ? rel : basename(rel), glob)) return true;
-    let text: string;
+    let text: string | undefined;
     try {
       const file = join(root, rel);
       const stat = lstatSync(file);
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return true;
-      text = readFileSync(file, 'utf8');
+      text = readInside(root, file);
     } catch {
       return true;
     }
+    if (text === undefined) return true;
     if (text.includes('\0')) return true;
     const lines = text.split(/\r?\n/);
     if (lines.at(-1) === '') lines.pop();
