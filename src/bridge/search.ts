@@ -65,7 +65,7 @@ function target(cwd: string, root: string, path: string): string[] {
  * Reads a regular file under `root`, or returns undefined. A folder on the way can be swapped for a junction or
  * symlink between listing and reading, so the opened file must be the one at its real path inside `root`.
  */
-function readInside(root: string, file: string): string | undefined {
+export function readInside(root: string, file: string): string | undefined {
   const fd = openSync(file, 'r');
   try {
     const opened = fstatSync(fd, { bigint: true });

@@ -8,7 +8,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { fixture, meta } from '../jobs/test-helpers.js';
 import { JobStore } from '../jobs/store.js';
 import { createBridge } from './agent-bridge.js';
-import { MAX_OUTPUT_BYTES, formatSearch, searchFiles } from './search.js';
+import { MAX_OUTPUT_BYTES, formatSearch, readInside, searchFiles } from './search.js';
 
 function write(root: string, file: string, content: string | Buffer) {
   mkdirSync(dirname(join(root, file)), { recursive: true });
@@ -235,4 +235,20 @@ test('a byte-capped result, footer included, stays within the output budget', ()
     assert.equal(result.truncated, true);
     assert.ok(Buffer.byteLength(formatSearch(result)) <= MAX_OUTPUT_BYTES, 'formatted text fits the cap');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a folder swapped for a junction after listing cannot read outside the root', () => {
+  withTree({ 'sub/inside.txt': 'inside\n' }, root => {
+    const outside = mkdtempSync(join(tmpdir(), 'agy-search-outside-'));
+    try {
+      write(outside, 'secret.txt', 'secret\n');
+      assert.equal(readInside(root, join(root, 'sub', 'inside.txt')), 'inside\n');
+      // The state a concurrent swap leaves: sub was listed as a folder, then replaced by a link.
+      rmSync(join(root, 'sub'), { recursive: true });
+      symlinkSync(outside, join(root, 'sub'), 'junction');
+      assert.equal(readInside(root, join(root, 'sub', 'secret.txt')), undefined);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
 });
