@@ -17,12 +17,12 @@ export interface JobTool {
 
 const sharedSchemas = new Map<string, ToolSchema>();
 
-const WAIT_HINT = 'Clients with MCP Tasks: leave wait unset (the task returns at once and wakes you). Clients without: pass wait: false and poll with agent_status or agent_follow (maxWaitSec below your tool timeout).';
+const WAIT_HINT = 'Clients with MCP Tasks: leave wait unset (the task returns at once and wakes you). Clients without: the call returns at once with jobId and state; poll with agent_follow (maxWaitSec below your tool timeout) or agent_status, or pass wait: true to block.';
 const waitField = z
   .boolean()
   .optional()
   .describe(
-    'false returns immediately with jobId and state instead of waiting for the next stop, pause, question or approval; then poll with agent_status or agent_follow (maxWaitSec below your tool timeout). Pass false only when your client has no MCP Tasks support or a short tool timeout; Tasks clients always get a task, which never blocks. Omitted uses the server default (config defaultWait or AGENTS_JOBS_WAIT, otherwise wait).'
+    'Clients without MCP Tasks only (Tasks clients always get a task, which never blocks). true blocks until the next stop, pause, question or approval; false or omitted returns at once with jobId and state, then poll with agent_follow or agent_status. Omitted uses the server default (config defaultWait or AGENTS_JOBS_WAIT, otherwise false).'
   );
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
@@ -118,7 +118,7 @@ export function registerJobTools(
         : 'never preserves headless permissions; on-request is experimental and uses approval hooks, where a missing hook is detected after one tool call runs; prefer a connector with native approvals for approval-dependent work.';
   add(
     'agent',
-    `Launch a background ${label} agent. Returns an MCP task when supported; otherwise waits until it stops, pauses, or needs input. ${WAIT_HINT} Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${transports.includes('app-server') ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
+    `Launch a background ${label} agent. Returns an MCP task when supported; otherwise returns at once with jobId and state (wait: true blocks until it stops, pauses, or needs input). ${WAIT_HINT} Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${transports.includes('app-server') ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
     z
       .object({
         prompt: z
@@ -252,7 +252,7 @@ export function registerJobTools(
   );
   add(
     'agent_message',
-    `Steer a running agent and return immediately, or resume a stopped or question-expired session as a new follow-up job (inheriting its session and settings unless overridden). Resumes return a task when supported; otherwise wait for the next event. ${WAIT_HINT} Answer pending questions or approvals with agent_answer. Optional mode, model, effort and timeoutMin apply only when resuming. Queued agents must start or stop first.`,
+    `Steer a running agent and return immediately, or resume a stopped or question-expired session as a new follow-up job (inheriting its session and settings unless overridden). Resumes return a task when supported; otherwise they return at once with the new jobId (wait: true blocks for the next event). ${WAIT_HINT} Answer pending questions or approvals with agent_answer. Optional mode, model, effort and timeoutMin apply only when resuming. Queued agents must start or stop first.`,
     z.object({
       jobId,
       message: z
@@ -270,7 +270,7 @@ export function registerJobTools(
   );
   add(
     'agent_answer',
-    `Answer an agent question with answer and optional qid, or a pending approval with decision. Returns a new task when supported; otherwise blocks until the next stop, pause, question or approval. ${WAIT_HINT} Inspect awaitingInput/pendingApproval in agent_status first.`,
+    `Answer an agent question with answer and optional qid, or a pending approval with decision. Returns a new task when supported; otherwise returns at once (wait: true blocks until the next stop, pause, question or approval). ${WAIT_HINT} Inspect awaitingInput/pendingApproval in agent_status first.`,
     z.object({ jobId, wait: waitField, decision: z.enum(['accept', 'acceptForSession', 'decline', 'cancel']).optional(), answer: z.string().trim().min(1).max(20000).optional(), qid: z.string().optional() })
       .refine(args => (args.decision === undefined) !== (args.answer === undefined), { message: 'Provide exactly one of answer or decision' }),
     async (manager, args) => {
@@ -319,7 +319,7 @@ export function registerJobTools(
   );
   add(
     'agent_retry',
-    `Create a new queued job from a paused, lost or failed job using its saved full prompt. Returns an MCP task when supported; otherwise waits until the new job stops, pauses, or needs input. ${WAIT_HINT} Optionally choose a different model or hand off to another connector; it must be enabled to pick up the job.`,
+    `Create a new queued job from a paused, lost or failed job using its saved full prompt. Returns an MCP task when supported; otherwise returns at once with the new jobId (wait: true blocks until it stops, pauses, or needs input). ${WAIT_HINT} Optionally choose a different model or hand off to another connector; it must be enabled to pick up the job.`,
     z.object({
       jobId,
       wait: waitField,

@@ -18,9 +18,10 @@ import type { ToolArguments } from './types.js';
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function setup(defaultWait?: boolean) {
+// Most cases here start a first job that must finish, so they opt into blocking; omitting wait is non-blocking.
+async function setup(defaultWait: boolean | null = true) {
   const f = fixture();
-  if (defaultWait !== undefined) f.config.defaultWait = defaultWait;
+  if (defaultWait !== null) f.config.defaultWait = defaultWait;
   f.config.maxJobs = 4;
   const manager = new JobManager(fakeConnector(f.script), f.config);
   await manager.initialize();
@@ -97,7 +98,7 @@ test('config defaultWait:false makes an omitted wait non-blocking; explicit wait
   }
 });
 
-test('readConfig: AGENTS_JOBS_WAIT wins over config.json defaultWait; default is waiting', async () => {
+test('readConfig: AGENTS_JOBS_WAIT wins over config.json defaultWait; unset by default (non-blocking)', async () => {
   const f = fixture();
   try {
     const home = { AGENTS_JOBS_HOME: f.home };
@@ -191,7 +192,7 @@ test('wait is accepted by every launch and advancing schema, described for non-T
       assert.equal(schema.properties.wait.type, 'boolean', name);
       assert.match(schema.properties.wait.description, /agent_status/, name);
       assert.ok(!(schema.required ?? []).includes('wait'), name);
-      assert.match(tool.description, /wait: ?false/, name);
+      assert.match(tool.description, /wait: ?true/, name);
     }
     const follow = tools.find(candidate => candidate.name === 'agent_follow')!;
     assert.equal((toJSONSchema(follow.zodSchema as any, { io: 'input' }) as any).properties.wait, undefined);
@@ -260,5 +261,16 @@ test('a Tasks-capable client always gets a task, even when it passes wait:false'
     input.destroy();
     output.destroy();
     f.cleanup();
+  }
+});
+
+test('with no config, an omitted wait returns at once for clients without Tasks', async () => {
+  const s = await setup(null);
+  try {
+    const launched = await s.call('test_agent', { cwd: s.home, prompt: s.prompt() });
+    assert.ok(launched.jobId);
+    assert.ok(['queued', 'running'].includes(launched.state), `returned before the job stopped: ${launched.state}`);
+  } finally {
+    await s.cleanup();
   }
 });

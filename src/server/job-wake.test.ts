@@ -90,10 +90,10 @@ test('implicit watches have no two-hour cap and ignore only the input being answ
 test('only advancing calls and follow use native pending-call progress', () => {
   for (const prefix of ['codex', 'agy']) {
     assert.equal(needsJobWatch(`${prefix}_agent`), true);
-    for (const suffix of ['retry', 'resume', 'follow', 'message'])
+    for (const suffix of ['retry', 'follow', 'message'])
       assert.equal(needsJobWatch(`agent_${suffix}`), true);
     assert.equal(needsJobWatch(`agent_answer`), true);
-    for (const suffix of ['status', 'result', 'read', 'stop', 'collect', 'list'])
+    for (const suffix of ['status', 'result', 'read', 'stop', 'collect', 'list', 'resume'])
       assert.equal(needsJobWatch(`agent_${suffix}`), false);
   }
 });

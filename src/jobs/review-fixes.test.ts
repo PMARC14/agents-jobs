@@ -883,6 +883,8 @@ test('Goal C: MCP tasks and blocking executeJobWatch follow resume-after-stop in
   const manager = {
     connector: { id: 'agy' },
     store,
+    // This test covers the blocking dispatch, which non-Tasks clients now opt into.
+    config: { defaultWait: true },
     watchShutdown: new AbortController(),
     async initialize() {},
     onTransition: store.onWrite.bind(store),

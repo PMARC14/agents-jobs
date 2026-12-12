@@ -838,6 +838,8 @@ async function run() {
       ...process.env,
       AGENTS_JOBS_HOME: tempHome,
       AGENTS_JOBS_CLAUDE_USAGE_DIR: join(tempHome, 'claude-usage'),
+      // The smoke client has no MCP Tasks and checks each job's outcome in one call: opt into blocking.
+      AGENTS_JOBS_WAIT: '1',
     },
     stderr: 'pipe',
   });
