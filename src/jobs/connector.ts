@@ -45,6 +45,8 @@ export interface JobSpec {
   verifyTimeoutMin?: number;
   finalPath: string;
   worktree?: Worktree;
+  /** Worktree job whose brief asks it to commit: the server omits its do-not-commit line. */
+  commits?: boolean;
 }
 
 export type FailureReason = 'quota_exhausted' | 'timeout' | 'cancelled' | 'stalled' | 'auth' | 'cli_error' | 'kill_failed' | 'lost' | 'superseded' | 'verify_failed' | 'approval_hook_inactive';
