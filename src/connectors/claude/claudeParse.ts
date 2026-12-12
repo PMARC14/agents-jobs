@@ -135,6 +135,7 @@ export function parseClaudeLine(
   }
 
   if (data.type === 'result') {
+    if (data.origin?.kind === 'task-notification') return null;
     const text = typeof data.result === 'string' ? data.result : '';
     const sessionId = typeof data.session_id === 'string' ? data.session_id : undefined;
     if (data.is_error === true) {

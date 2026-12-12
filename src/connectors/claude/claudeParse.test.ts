@@ -272,3 +272,10 @@ test('claude rate limit to parsed: utilization becomes a whole percent', () => {
   const rounded = rateLimitToParsed({ status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.286, resetsAt: 1 } } }, 0);
   assert.equal(rounded.fiveHour?.usedPercent, 29);
 });
+
+test('parseClaudeLine ignores a task-notification result but keeps the session id from init', () => {
+  const lines = readFileSync(new URL('../../../src/connectors/claude/fixtures/claude-resume-notification.ndjson', import.meta.url), 'utf8').trim().split('\n');
+  assert.equal(parseClaudeLine(lines[2], 'stdout'), null);
+  assert.deepEqual(parseClaudeLine(lines[1], 'stdout'), { sessionId: 'sess-1' });
+  assert.ok(lines.every(line => parseClaudeLine(line, 'stdout')?.final === undefined));
+});
