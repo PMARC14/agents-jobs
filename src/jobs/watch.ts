@@ -1,6 +1,7 @@
 import type { JobMeta } from './connector.js';
 import type { JobManager } from './manager.js';
 import { stdoutActivity } from './activity.js';
+import { pauseNote } from './store.js';
 
 export type JobEvent = 'stopped' | 'paused' | 'question' | 'approval';
 export interface AnsweredInput { qid?: string; approvalId?: string | number }
@@ -62,7 +63,7 @@ export function progressMessage(manager: Pick<JobManager, 'store'> & Partial<Pic
   const state = job.state === 'paused' ? 'paused' : job.awaitingInput ? 'awaiting answer' : job.pendingApproval ? (job.pendingApproval.kind === 'userInput' ? 'awaiting answer' : 'awaiting approval') : job.stalled && job.state === 'running' ? `stalled ${Math.floor((Date.now() - (job.stalledSince ?? Date.now())) / 60000)}m` : job.state;
   const suffix = ` | ${state} | ${elapsed}s`;
   if (job.progressNote) summary = job.progressNote;
-  if (job.state === 'paused') summary = job.reason === 'question_expired' ? 'Question expired; use agent_answer or agent_message to resume' : job.resetAt ? `Paused until ${new Date(job.resetAt).toISOString()}` : 'Paused until the usage limit is reset; reset time unknown';
+  if (job.state === 'paused') summary = job.reason === 'question_expired' ? 'Question expired; use agent_answer or agent_message to resume' : pauseNote(job) ?? (job.resetAt ? `Paused until ${new Date(job.resetAt).toLocaleString()}` : 'Paused until the usage limit is reset; reset time unknown');
   if (job.reason === 'superseded') summary = `Superseded by ${job.supersededBy ?? 'a replacement job'}`;
   const step = (summary || (job.state === 'queued' ? 'waiting for slot' : job.state === 'running' ? 'working' : job.state)).replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Variation_Selector}]+/gu, ' ').replace(/\s+/g, ' ').trim();
   const reserveStep = Math.min(job.reason === 'superseded' ? 60 : 40, step.length) + 3;

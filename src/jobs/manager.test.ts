@@ -1049,3 +1049,30 @@ test('Review 5: an approval that expired before the owner applied it is acked ex
     await until(() => owner.store.get(jobId).state === 'completed');
   } finally { await owner.dispose(); f.cleanup(); }
 });
+
+test('a connector that requires a result fails a clean exit without a final event as no_result', async () => {
+  const f = fixture();
+  const manager = new JobManager({ ...fakeConnector(f.script, 'claude'), requiresResult: true }, f.config);
+  try {
+    const cut = await manager.start({ prompt: JSON.stringify({ file: true }), cwd: f.home });
+    const result = await manager.result(cut.jobId, 10);
+    assert.equal(result.state, 'failed');
+    const meta = manager.store.get(cut.jobId);
+    assert.equal(meta.reason, 'no_result');
+    assert.equal(meta.failureReason, 'cli_error');
+    assert.equal(meta.exitCode, 0);
+    assert.equal(meta.sessionId, 'fake-session');
+    assert.match(meta.error ?? '', /without a final result/);
+    const done = await manager.start({ prompt: JSON.stringify({ final: 'ok' }), cwd: f.home });
+    assert.equal((await manager.result(done.jobId, 10)).state, 'completed');
+    // No result means no verification either.
+    const unverified = await manager.start({ prompt: JSON.stringify({ file: true }), cwd: f.home, mode: 'write', verify: 'exit 1' });
+    await manager.result(unverified.jobId, 10);
+    const checked = manager.store.get(unverified.jobId);
+    assert.equal(checked.reason, 'no_result');
+    assert.equal(checked.verify, undefined);
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});

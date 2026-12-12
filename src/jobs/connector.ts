@@ -45,6 +45,8 @@ export interface JobSpec {
   verifyTimeoutMin?: number;
   finalPath: string;
   worktree?: Worktree;
+  /** Worktree job whose brief asks it to commit: the server omits its do-not-commit line. */
+  commits?: boolean;
 }
 
 export type FailureReason = 'quota_exhausted' | 'timeout' | 'cancelled' | 'stalled' | 'auth' | 'cli_error' | 'kill_failed' | 'lost' | 'superseded' | 'verify_failed' | 'approval_hook_inactive';
@@ -136,6 +138,8 @@ export interface Connector {
   readonly loginHint?: string;
   readonly usagePools?: Readonly<Record<string, UsagePoolSource>>;
   readonly capabilities: ConnectorCapabilities;
+  /** A clean exit with no final event fails the job as `no_result` (the CLI died mid-run). */
+  readonly requiresResult?: boolean;
   capabilitiesFor?(job: Pick<JobSpec, 'transport'>): ConnectorCapabilities;
   normalizeOptions?(options: Pick<JobSpec, 'model' | 'effort'>): Pick<JobSpec, 'model' | 'effort'>;
   validateLaunch?(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>): void;
@@ -161,6 +165,8 @@ export interface Connector {
   /** Shared quota scope for a model (omission uses the connector default). Without this hook,
    * model-less quota errors pause the connector and named errors pause that model. */
   quotaPauseScope?(model?: string): string;
+  /** Names of the usage pools a pause of this scope covers; absent means all of the connector's pools. */
+  quotaPausePools?(scope: string): readonly string[];
   /** Background notifications that do not count as worker progress for stall detection. */
   isNoise?(line: string): boolean;
   /** One-line activity summary for a parsed stdout event. Undefined skips the event. */

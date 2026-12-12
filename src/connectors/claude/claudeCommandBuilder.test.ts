@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   bridgeMcpConfig,
   buildClaudeArgs,
@@ -113,6 +114,19 @@ test('stdin plan delivers a steer after the running turn', () => {
   assert.deepEqual(handler(RESULT, 'stdout'), { close: true, done: true });
 });
 
+test('stdin plan clears the finished turn\'s final when it writes the next turn', async () => {
+  const events: unknown[] = [];
+  const handler = createClaudeStdinPlan()({ apply() {}, emit: event => events.push(event) });
+  handler.onSteer!('x');
+  handler(RESULT, 'stdout');
+  assert.deepEqual(events, []);
+  await Promise.resolve();
+  assert.deepEqual(events, [{ final: undefined }]);
+  handler(RESULT, 'stdout');
+  await Promise.resolve();
+  assert.equal(events.length, 1);
+});
+
 test('stdin plan sends several steers one per turn', () => {
   const handler = createClaudeStdinPlan()({ apply() {}, emit() {} });
   handler.onSteer!('a');
@@ -142,4 +156,11 @@ test('buildClaudeArgs routes prompts to the bridge approve tool with on-request 
   const env = (approvals?: boolean) => JSON.parse(bridgeMcpConfig({ nodePath: 'n', bridgeEntry: 'b', home: 'h', jobId: 'j', approvals })).mcpServers.agent_bridge.env;
   assert.equal(env(true).AGENTS_JOBS_APPROVALS, '1');
   assert.equal(env().AGENTS_JOBS_APPROVALS, undefined);
+});
+
+test('stdin plan ignores the synthetic result of a resume task notification', () => {
+  const lines = readFileSync(new URL('../../../src/connectors/claude/fixtures/claude-resume-notification.ndjson', import.meta.url), 'utf8').trim().split('\n');
+  const handler = createClaudeStdinPlan()({ apply() {}, emit() {} });
+  assert.deepEqual(lines.map(line => handler(line, 'stdout')), lines.map(() => undefined));
+  assert.deepEqual(handler(RESULT, 'stdout'), { close: true, done: true });
 });

@@ -241,3 +241,44 @@ test('H1: a job cancelled during its baseline is not launched', async () => {
     assert.equal(manager.store.get('h1-cancelled').state, 'killed');
   } finally { await manager.dispose(); f.cleanup(); }
 });
+
+// Worker that reports the prompt it received as its final text.
+function echoWorker(script: string) {
+  writeFileSync(script, `
+const fs = require('node:fs');
+let input = '';
+process.stdin.on('data', c => input += c);
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({type:'thread.started', thread_id:'fake-session'}));
+  fs.writeFileSync(process.argv[2], input);
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:input}}));
+});
+`);
+}
+
+test('commits: true omits the do-not-commit line, keeps it for follow-ups and collects the commit', async () => {
+  const f = fixture();
+  echoWorker(f.script);
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    const { root } = await repo(f.home);
+    const plain = await manager.start({ prompt: 'plain', cwd: root, worktree: true });
+    await manager.result(plain.jobId, 10);
+    assert.match(manager.store.read(plain.jobId, 'final'), /Do not commit changes/);
+    const job = await manager.start({ prompt: 'brief', cwd: root, worktree: true, commits: true, mode: 'write' });
+    await manager.result(job.jobId, 10);
+    assert.doesNotMatch(manager.store.read(job.jobId, 'final'), /Do not commit changes/);
+    assert.equal(manager.store.get(job.jobId).commits, true);
+    const follow = await manager.send(job.jobId, 'more');
+    await manager.result(follow.jobId, 10);
+    assert.equal(manager.store.get(follow.jobId).commits, true);
+    assert.doesNotMatch(manager.store.read(follow.jobId, 'final'), /Do not commit changes/);
+    // A commit made in the worktree is part of the collected patch.
+    const wt = manager.store.get(job.jobId).worktree!;
+    writeFileSync(join(wt.path, 'committed.txt'), 'x\n');
+    await runCommand('git', ['add', '-A'], wt.path);
+    await runCommand('git', ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'core.hooksPath=' + join(f.home, 'no-hooks'), 'commit', '-m', 'work'], wt.path);
+    const collected = await manager.collect(follow.jobId, 'none');
+    assert.match(readFileSync(collected.patchPath, 'utf8'), /committed\.txt/);
+  } finally { await manager.dispose(); f.cleanup(); }
+});

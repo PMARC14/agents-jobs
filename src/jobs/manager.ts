@@ -22,6 +22,7 @@ import { JobError } from './errors.js';
 import {
   JobStore,
   atomicWrite,
+  pauseNote,
   sameOwner,
   terminal,
   type JobFile,
@@ -45,7 +46,7 @@ import { createWorktree, collectWorktree, mainCheckoutState, diffMainCheckout, t
 import { WakeHold } from './wakehold.js';
 import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
-import { advisory, finishUsage, stampUsage } from './scheduling.js';
+import { advisory, finishUsage, observe, readPools, stampUsage } from './scheduling.js';
 import { expiredQuestion } from './question-expiry.js';
 import { createPosixShellResolver } from './shell.js';
 import { readAnswerFile } from './question-claim.js';
@@ -69,6 +70,8 @@ export interface StartOptions {
   effort?: string;
   label?: string;
   worktree?: boolean;
+  /** The worker may commit in its worktree; omits the do-not-commit line. */
+  commits?: boolean;
   resumeSession?: string;
   transport?: JobSpec['transport'];
   approvalTimeoutMin?: number;
@@ -110,6 +113,8 @@ async function verifyShell(): Promise<string> {
 }
 const quiet: JobLogger = { warn() {} };
 const DETECT_TTL_MS = 60_000;
+/** A quota pause is checked against fresh usage at most this often per pause scope. */
+const PAUSE_PROBE_MS = 5 * 60_000;
 const PRUNE_INTERVAL_MS = 60 * 60_000;
 /** After a tool step starts, how long the approval hook's marker may take to appear (checked again after). */
 // Backstop for a step that never finishes; a finished step is checked at once.
@@ -411,7 +416,7 @@ export class JobManager {
   async start(
     options: StartOptions,
     followUpOf?: string,
-    internal: { bypassLaunchCap?: boolean } = {}
+    internal: { bypassLaunchCap?: boolean; mergePending?: boolean } = {}
   ) {
     await this.initialize();
     if (this.disposed) throw new Error('Job manager is shutting down');
@@ -502,6 +507,7 @@ export class JobManager {
         verifyCommand: options.verify,
         verifyTimeoutMin: options.verifyTimeoutMin ?? 10,
         worktree,
+        commits: options.commits || undefined,
         originalCwd: resolve(options.cwd),
         finalPath: this.store.path(id, 'final'),
         state: 'queued',
@@ -525,7 +531,13 @@ export class JobManager {
               : undefined;
           if ((options.mode ?? original.mode) === 'read' && original.verifyCommand)
             throw new Error('verify requires a non-read mode');
-          if (reusable) this.assertWorktreeFree(reusable.path, original.id);
+          if (reusable) this.assertWorktreeFree(reusable.path, original);
+          // A resume that paused on a quota pause before starting is still pending: the new message joins its
+          // prompt and replaces it, whether sent to the pending follow-up or to the job it continues.
+          if (internal.mergePending) {
+            const pending = this.quotaPaused(original) && !original.sessionId ? original : this.pendingSibling(original);
+            if (pending) prompt = `${this.withSteers(pending.id, this.store.read(pending.id, 'prompt')).trimEnd()}\n\n${prompt}`;
+          }
           meta = {
             ...meta,
             connector: original.connector,
@@ -534,6 +546,7 @@ export class JobManager {
             cwd: reusable?.path ?? original.originalCwd ?? original.worktree?.root ?? original.cwd,
             originalCwd: original.originalCwd ?? original.worktree?.root ?? original.cwd,
             worktree: reusable,
+            commits: options.commits ?? original.commits,
             mode: options.mode ?? original.mode,
             model,
             effort,
@@ -543,7 +556,7 @@ export class JobManager {
             onStall: options.onStall ?? original.onStall ?? 'report',
             verifyCommand: original.verifyCommand,
             verifyTimeoutMin: original.verifyTimeoutMin,
-            resumeSession: original.sessionId,
+            resumeSession: original.sessionId ?? original.resumeSession,
             ownSession: ownSession(original),
             transport: original.transport ?? 'exec',
             approvalTimeoutMin: original.approvalTimeoutMin ?? 30,
@@ -554,6 +567,7 @@ export class JobManager {
           this.store.create(meta, prompt);
           // A follow-up supersedes a paused job's automatic retry, like requeue does.
           if (original.state === 'paused') this.supersede(original, id);
+          this.supersedeQuotaPaused(original, id);
         } else {
           meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
           this.store.create(meta, prompt);
@@ -583,18 +597,43 @@ export class JobManager {
         job.reserved ? 'still_reserved' : 'not_resumable',
         `Job is still running or queued; use agent_follow and send once it stops, or agent_stop first (wait for process cleanup if reserved)`
       );
-    if (!job.sessionId)
+    if (!job.sessionId && !(this.quotaPaused(job) && job.resumeSession))
       throw new JobError('no_session', 'Job has no sessionId; cannot send a follow-up');
   }
 
   /** Must run under the shared lock. Two continuations must never edit one worktree at once. */
-  private assertWorktreeFree(path: string, exceptJobId: string): void {
+  private assertWorktreeFree(path: string, original: JobMeta): void {
     const busy = this.store.list().find(other =>
-      other.id !== exceptJobId && other.worktree?.path === path && !other.worktree.removed &&
-      (other.reserved || (!terminal(other) && !(other.state === 'paused' && other.pauseCleared))));
+      other.id !== original.id && other.worktree?.path === path && !other.worktree.removed &&
+      (other.reserved || (!terminal(other) && !(other.state === 'paused' && (other.pauseCleared || this.replaceable(other, original))))));
     if (busy) throw new Error(`Job ${busy.id} already continues in this worktree; wait for it to stop or stop it first`);
     if (existsSync(this.collectMark(path)))
       throw new Error('This worktree is being collected; retry after agent_collect returns');
+  }
+
+  /** A quota-paused job has no process, so a newer continuation of its worktree may replace it. */
+  private quotaPaused(job: JobMeta): boolean {
+    return job.state === 'paused' && job.reason === 'usage_limit' && !job.reserved && !job.pauseCleared;
+  }
+
+  /**
+   * An unstarted quota-paused continuation of the same session on the same connector and worktree. Only such a
+   * job is replaceable: one paused mid-turn, or a retry on another connector, holds work a newer job would drop.
+   */
+  private replaceable(other: JobMeta, original: JobMeta): boolean {
+    const session = original.sessionId ?? original.resumeSession;
+    return this.quotaPaused(other) && !other.sessionId && other.connector === original.connector &&
+      !!session && other.resumeSession === session && other.worktree?.path === original.worktree?.path;
+  }
+
+  private pendingSibling(original: JobMeta): JobMeta | undefined {
+    return this.store.list().find(other => other.id !== original.id && this.replaceable(other, original));
+  }
+
+  /** Must run under the shared lock after assertWorktreeFree: retire the quota-paused continuations the new job replaces. */
+  private supersedeQuotaPaused(original: JobMeta, replacementId: string): void {
+    for (const other of this.store.list())
+      if (other.id !== original.id && this.replaceable(other, original)) this.supersede(other, replacementId);
   }
 
   /** Marker that reserves a worktree while agent_collect runs its git calls outside the shared lock. */
@@ -637,7 +676,7 @@ export class JobManager {
     const result = await this.start(
       { ...overrides, prompt: message, cwd: original.cwd },
       jobId,
-      internal
+      { ...internal, mergePending: true }
     );
     return { jobId: result.jobId, state: result.state, model: result.model, effort: result.effort, followUpOf: jobId, ...(result.warning ? { warning: result.warning } : {}) };
   }
@@ -1036,6 +1075,7 @@ export class JobManager {
   // every server instance, so the queue reuses the answer for DETECT_TTL_MS.
   private detected?: { available: boolean; at: number };
   private lastForeignSweep = 0;
+  private readonly pauseProbes = new Map<string, number>();
   private async pumpAvailable(): Promise<boolean> {
     const now = Date.now();
     if (!this.detected || now - this.detected.at >= DETECT_TTL_MS)
@@ -1050,6 +1090,8 @@ export class JobManager {
     const peek = this.store.peek();
     if (!peek.some(job => !terminal(job) || job.reserved)) return;
     // detect() can spawn the CLI; ask only when a job is about to start or retry.
+    const dueProbes = this.duePauseProbes();
+    if (dueProbes.length) await this.liftResetPauses(dueProbes);
     const now0 = Date.now();
     const activePauses = this.store.pauses().filter(pause => !pause.resetAt || pause.resetAt > now0);
     const aboutToStart = peek.some(job => job.connector === this.connector.id && !job.pauseCleared &&
@@ -1254,7 +1296,7 @@ export class JobManager {
     let workerProcess: RunningProcess | undefined;
     try {
       this.sweepControl(job.id);
-      const prompt = this.store.read(job.id, 'prompt');
+      const prompt = this.withSteers(job.id, this.store.read(job.id, 'prompt'), true);
       try { unlinkSync(join(this.store.dir(job.id), 'question.json')); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       try { unlinkSync(join(this.store.dir(job.id), 'approval.json')); }
@@ -1272,7 +1314,7 @@ export class JobManager {
       job.worktreeEscape = undefined;
       const command = this.connector.build({
         ...job,
-        prompt: job.worktree
+        prompt: job.worktree && !job.commits
           ? `${prompt}\n\nDo not commit changes; the orchestrator will collect the patch.`
           : prompt,
       });
@@ -1377,7 +1419,8 @@ export class JobManager {
           clearTimeout(timer);
           if (event.final && !(await this.store.page(job.id, 'final', 0, 20000)).text.trim())
             atomicWrite(job.finalPath, event.final);
-          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand) {
+          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand &&
+            !(this.connector.requiresResult && event.final === undefined)) {
             let shell: string;
             try { shell = await this.resolveVerifyShell(); } catch (error) {
               if (this.active.get(job.id)?.cancelled) { await this.settle(job, { kind: 'cancel', code: null }, event); return; }
@@ -1508,6 +1551,10 @@ export class JobManager {
     } else if (outcome.kind === 'error' || outcome.code !== 0 || event.error) {
       job.state = 'failed';
       job.reason = job.approvalReason ?? (outcome.kind === 'error' ? 'spawn_error' : 'cli_error');
+    } else if (this.connector.requiresResult && event.final === undefined) {
+      job.state = 'failed';
+      job.reason = 'no_result';
+      job.error = 'Claude exited without a final result; resume the session to continue';
     } else {
       job.state = 'completed';
       job.reason = job.approvalReason;
@@ -1604,6 +1651,82 @@ export class JobManager {
     } catch (error) { this.logger.warn(`Job ${job.id} worktree escape check failed`, error); }
   }
 
+  /**
+   * A job that stops and starts again from its prompt (an automatic retry after a quota pause, or agent_retry)
+   * never saw the steers it was sent while running, or it saw them in a run that is gone. Append the ones in
+   * steer.log to the prompt as follow-up instructions. `consume` moves the log aside (steer.delivered.log) after
+   * writing them into the job's own prompt, so a later restart does not repeat them.
+   */
+  private withSteers(id: string, prompt: string, consume = false): string {
+    const log = join(this.store.dir(id), 'steer.log');
+    let raw: Buffer, messages: string[] = [];
+    try { raw = readFileSync(log); } catch { return prompt; }
+    // A crash can leave one truncated line; the others still count.
+    for (const line of raw.toString('utf8').split('\n').filter(Boolean)) {
+      try { const text = String(JSON.parse(line).message ?? ''); if (text.trim()) messages.push(text); } catch { /* Corrupt line. */ }
+    }
+    if (!messages.length) return prompt;
+    const joined = `${prompt}\n\nFollow-up instructions from the orchestrator:\n${messages.map(text => `- ${text}`).join('\n')}`;
+    if (consume) {
+      try {
+        appendFileSync(join(this.store.dir(id), 'steer.delivered.log'), raw, { mode: PRIVATE_FILE });
+        // Remove the log before the prompt carries the steers: a log that outlives the rewrite would repeat them.
+        for (let attempt = 0; ; attempt++) {
+          try { unlinkSync(log); break; } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code ?? '';
+            if (code === 'ENOENT') break;
+            if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(code) || attempt >= 20) throw error;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+          }
+        }
+        atomicWrite(this.store.path(id, 'prompt'), joined);
+      } catch (error) { this.logger.warn(`Job ${id} steer log not consumed`, error); }
+    }
+    return joined;
+  }
+
+  /**
+   * A recorded pause lasts until its `resetAt`, but usage can reset earlier. For each of this connector's
+   * pauses, at most once per PAUSE_PROBE_MS (the first probe a full interval after the pause began), take a fresh
+   * usage reading and lift the pause when every window of its pools shows headroom in a snapshot taken after the
+   * probe started. Unreadable or missing usage keeps the pause. A pause naming a model is left to its `resetAt` or
+   * agent_retry, because account-wide headroom does not show that model's own limit has reset.
+   */
+  private duePauseProbes(): QuotaPause[] {
+    const now = Date.now();
+    return this.store.pauses().filter(pause => pause.connector === this.connector.id && !pause.model &&
+      (!pause.resetAt || pause.resetAt > now) &&
+      now - Math.max(this.pauseProbes.get(JSON.stringify([pause.scope, pause.model])) ?? 0, pause.since) >= PAUSE_PROBE_MS);
+  }
+
+  /** The pools whose windows must all show headroom for a pause to lift: its scope's pools, else all of the connector's. */
+  private pausePools(pause: QuotaPause) {
+    const names = pause.scope !== undefined && this.connector.quotaPausePools
+      ? this.connector.quotaPausePools(pause.scope)
+      : Array.from(this.usagePools).filter(([, source]) => source.connectorId === pause.connector).map(([name]) => name);
+    return readPools(this.config.home, this.usagePools).filter(pool => names.includes(pool.name));
+  }
+
+  private async liftResetPauses(due: QuotaPause[]): Promise<void> {
+    const now = Date.now();
+    for (const pause of due) this.pauseProbes.set(JSON.stringify([pause.scope, pause.model]), now);
+    try {
+      await this.refreshUsage();
+      const cleared = due.filter(pause => {
+        const pools = this.pausePools(pause);
+        return pools.length > 0 && pools.every(pool => pool.windows.length > 0 && pool.windows.every(window => {
+          const seen = observe(this.config.home, this.usagePools, pool.name, window);
+          return seen.state === 'ok' && seen.usedPercent! < 100 && (seen.takenAt ?? 0) >= now && (seen.takenAt ?? 0) > pause.since;
+        }));
+      });
+      if (!cleared.length) return;
+      await withLock(this.config.home, () => {
+        const gone = (pause: QuotaPause) => cleared.some(c => c.scope === pause.scope && c.model === pause.model && c.since === pause.since);
+        this.store.writePauses(this.store.pauses().filter(pause => pause.connector !== this.connector.id || !gone(pause)));
+      });
+    } catch (error) { this.logger.warn('Quota pause usage check failed', error); }
+  }
+
   private quotaMatches(pause: QuotaPause, job: Pick<JobMeta, 'connector' | 'model'>, unknownModelMatches = false): boolean {
     return pause.connector === job.connector && (pause.scope !== undefined
       ? pause.scope === this.connector.quotaPauseScope?.(job.model)
@@ -1689,6 +1812,7 @@ export class JobManager {
       model: job.model, effort: job.effort, finishedAt, supersededBy: job.supersededBy, seq: job.seq ?? 0, capabilities: this.capabilities(job),
       elapsedSec: ((finishedAt ?? Date.now()) - (job.startedAt ?? job.createdAt)) / 1000,
       awaitingInput: job.awaitingInput, pendingApproval: job.pendingApproval,
+      ...(pauseNote(job) ? { pauseNote: pauseNote(job) } : {}),
       worktree: job.worktree?.path,
       lastActivity: activity.replace(/\s+/g, ' ').slice(0, 200),
     };
@@ -1726,6 +1850,7 @@ export class JobManager {
       error: job.error?.slice(0, 20000),
       sessionId: job.sessionId,
       resetAt: job.resetAt,
+      ...(pauseNote(job) ? { pauseNote: pauseNote(job) } : {}),
       awaitingInput: job.awaitingInput,
       final: final.text,
       truncated: final.total > 20000,
@@ -1873,7 +1998,7 @@ export class JobManager {
         );
       if (original.worktree?.removed)
         throw new Error('The worktree was removed; start a new job with the saved prompt');
-      if (original.worktree) this.assertWorktreeFree(original.worktree.path, original.id);
+      if (original.worktree) this.assertWorktreeFree(original.worktree.path, original);
       this.assertLaunchCap();
       const id = randomUUID();
       const meta: JobMeta = {
@@ -1930,9 +2055,10 @@ export class JobManager {
       targetConnector?.validateLaunch?.(meta);
       meta.manualRequeue = true;
       meta.requeuedFrom = original.id;
-      this.store.create(meta, handoff + (handoff ? stripHandoff(this.store.read(jobId, 'prompt')) : this.store.read(jobId, 'prompt')));
+      this.store.create(meta, handoff + this.withSteers(jobId, handoff ? stripHandoff(this.store.read(jobId, 'prompt')) : this.store.read(jobId, 'prompt')));
       // Publishing the replacement and suppressing the original's retry are one critical section.
       if (original.state === 'paused') this.supersede(original, id);
+      this.supersedeQuotaPaused(original, id);
       return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort, capabilities: this.capabilities(meta), warning: this.launchWarning(meta) };
     });
     void this.pump().catch(error => this.logger.warn('Job queue error', error));

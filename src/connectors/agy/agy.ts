@@ -128,6 +128,10 @@ export class AgyConnector implements Connector {
     return /claude|gpt/i.test(model) ? '3p' : 'gem';
   }
 
+  quotaPausePools(scope: string): readonly string[] {
+    return [scope === '3p' ? 'agy-claude-gpt' : 'agy-gemini'];
+  }
+
   /** The hook enforces approvals, and keeps read jobs off the user's other MCP servers. */
   validateLaunch(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>) {
     if (job.approvals === 'on-request' || (job.mode === 'read' && this.hasUserMcpServers()))
