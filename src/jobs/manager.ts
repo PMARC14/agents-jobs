@@ -28,6 +28,7 @@ import {
   type QuotaPause,
 } from './store.js';
 import { withLock } from './lock.js';
+import { mkdirPrivate, PRIVATE_FILE } from './private-fs.js';
 import {
   currentOwner,
   JobInputClosedError,
@@ -699,7 +700,7 @@ export class JobManager {
       throw new Error(`this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server`);
     if (active.cancelled) throw new Error('Job is stopping');
     const { delivered } = await active.process.steer(message);
-    appendFileSync(join(this.store.dir(jobId), 'steer.log'), JSON.stringify({ timestamp: new Date().toISOString(), message }) + '\n');
+    appendFileSync(join(this.store.dir(jobId), 'steer.log'), JSON.stringify({ timestamp: new Date().toISOString(), message }) + '\n', { mode: PRIVATE_FILE });
     active.job.steers = (active.job.steers ?? 0) + 1;
     this.store.save(active.job, this.owner);
     return { delivered, ...(capabilities.steering === 'next-turn' ? { message: 'Message queued for the next turn.' } : {}) };
@@ -825,7 +826,7 @@ export class JobManager {
     const id = randomUUID(), dir = this.controlDir(jobId);
     const file = join(dir, `${id}.json`), ackFile = join(dir, `${id}.ack.json`);
     const requestedAt = Date.now();
-    mkdirSync(dir, { recursive: true });
+    mkdirPrivate(dir);
     atomicWrite(file, JSON.stringify({ ...body, id, targetOwner: { owner: target.owner, managerId: target.managerId }, requestedAt, expiresAt: requestedAt + ms } satisfies ControlRequest));
     const acked = (): ControlAck | undefined => {
       try { return JSON.parse(readFileSync(ackFile, 'utf8')) as ControlAck; } catch { return undefined; }
@@ -1685,7 +1686,7 @@ export class JobManager {
   /** Called only after an explicit tool has successfully built its result. */
   markCollected(jobId: string): void {
     if (!['queued', 'running'].includes(this.store.get(jobId).state))
-      writeFileSync(resolve(this.store.dir(jobId), 'collected'), '');
+      writeFileSync(resolve(this.store.dir(jobId), 'collected'), '', { mode: PRIVATE_FILE });
   }
 
   async read(jobId: string, name: JobFile, offset = 0, limit = 20000) {
@@ -1895,7 +1896,7 @@ export class JobManager {
         throw new Error('This worktree is already being collected');
       mark.path = job.worktree.path;
       mark.file = this.collectMark(mark.path);
-      mkdirSync(dirname(mark.file), { recursive: true });
+      mkdirPrivate(dirname(mark.file));
       atomicWrite(mark.file, JSON.stringify({ path: mark.path, jobId, owner: this.owner, token: mark.token, ts: Date.now() }));
       collectClaims.set(mark.file, mark.token);
       return job;

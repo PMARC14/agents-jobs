@@ -167,7 +167,7 @@ try {
     let current;
     try { current = fs.readFileSync(shimPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (current !== shimSource) {
-      fs.mkdirSync(path.dirname(shimPath), { recursive: true });
+      fs.mkdirSync(path.dirname(shimPath), { recursive: true, mode: 0o700 });
       const shimTemp = `${shimPath}.${crypto.randomUUID()}.tmp`;
       fs.writeFileSync(shimTemp, shimSource, { flag: 'wx', mode: 0o644 });
       fs.renameSync(shimTemp, shimPath);

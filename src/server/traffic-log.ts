@@ -1,7 +1,6 @@
 import {
   appendFileSync,
   existsSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -9,6 +8,7 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
+import { mkdirPrivate } from '../jobs/private-fs.js';
 import { basename, dirname, join } from 'node:path';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -136,7 +136,7 @@ export class TrafficLog {
   }
   private append(entry: object) {
     try {
-      mkdirSync(join(this.path, '..'), { recursive: true });
+      mkdirPrivate(join(this.path, '..'));
       const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\n';
       if (
         existsSync(this.path) &&
@@ -146,7 +146,7 @@ export class TrafficLog {
         if (existsSync(this.path + '.1')) renameSync(this.path + '.1', this.path + '.2');
         renameSync(this.path, this.path + '.1');
       }
-      appendFileSync(this.path, line);
+      appendFileSync(this.path, line, { mode: 0o600 });
     } catch (error) {
       // Logging must never break a worker or corrupt the JSON-RPC stdout stream.
       process.stderr.write(`Traffic log write failed: ${(error as Error).message}\n`);

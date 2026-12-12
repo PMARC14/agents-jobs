@@ -1,4 +1,5 @@
 import { linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirPrivate } from './private-fs.js';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -88,7 +89,7 @@ export async function tryAcquireMutex(
 
   if (isFileSocket) {
     try {
-      mkdirSync(dirname(address), { recursive: true });
+      mkdirPrivate(dirname(address));
     } catch {}
   }
 
@@ -166,7 +167,7 @@ export function tryAcquireMutexSync(key: string, home?: string): MutexHandle | n
 
   if (isFileSocket) {
     try {
-      mkdirSync(dirname(address), { recursive: true });
+      mkdirPrivate(dirname(address));
     } catch {}
   }
 
@@ -259,7 +260,7 @@ const REAPER_STALE_MS = 10_000;
 export function reclaimStale(path: string, judged: string): 'reclaimed' | 'changed' | 'busy' {
   const reaper = `${path}.reaper`;
   try {
-    writeFileSync(reaper, String(process.pid), { flag: 'wx' });
+    writeFileSync(reaper, String(process.pid), { flag: 'wx', mode: 0o600 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     try {
@@ -343,7 +344,7 @@ export function releaseOwned(path: string, isMine: (content: string) => boolean)
 
 export function tryAcquire(path: string, content: string): boolean {
   const temp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temp, content, { flag: 'wx' });
+  writeFileSync(temp, content, { flag: 'wx', mode: 0o600 });
   try {
     linkSync(temp, path);
     return true;

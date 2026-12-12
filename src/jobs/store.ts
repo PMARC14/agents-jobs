@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { FailureReason, JobMeta, JobState, Owner } from './connector.js';
 import { JobError } from './errors.js';
+import { mkdirPrivate, PRIVATE_DIR, PRIVATE_FILE, tightenHome } from './private-fs.js';
 
 export type TransitionListener = (job: JobMeta, previous: JobState | undefined) => void;
 
@@ -47,7 +48,7 @@ export interface QuotaPause {
 export function atomicWrite(path: string, data: string | Buffer): void {
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temp, data, { flag: 'wx' });
+    writeFileSync(temp, data, { flag: 'wx', mode: PRIVATE_FILE });
     const deadline = Date.now() + 2000;
     while (true) {
       try {
@@ -118,7 +119,8 @@ export class JobStore {
   private readonly listeners: Set<TransitionListener>;
 
   constructor(readonly home: string) {
-    mkdirSync(join(home, 'jobs'), { recursive: true });
+    mkdirPrivate(join(home, 'jobs'));
+    tightenHome(home);
     let listeners = listenersByHome.get(home);
     if (!listeners) listenersByHome.set(home, listeners = new Set());
     this.listeners = listeners;
@@ -163,7 +165,7 @@ export class JobStore {
   create(meta: JobMeta, prompt: string): void {
     peekCache.delete(this.home);
     meta.seq = startsEvent(meta) ? 1 : 0;
-    mkdirSync(this.dir(meta.id));
+    mkdirSync(this.dir(meta.id), { mode: PRIVATE_DIR });
     try {
       for (const name of Object.keys(files) as JobFile[])
         atomicWrite(this.path(meta.id, name), name === 'prompt' ? prompt : '');

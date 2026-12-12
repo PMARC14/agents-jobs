@@ -24,7 +24,7 @@ export function readDecision(dir: string, qid: string): QuestionDecision | undef
 export function decideQuestion(dir: string, qid: string, proposed: QuestionDecision): QuestionDecision {
   const final = decisionPath(dir, qid);
   const temp = `${final}.${randomUUID()}.tmp`;
-  writeFileSync(temp, JSON.stringify(proposed), { flag: 'wx' });
+  writeFileSync(temp, JSON.stringify(proposed), { flag: 'wx', mode: 0o600 });
   try {
     try { linkSync(temp, final); return proposed; }
     catch (error) {
