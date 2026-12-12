@@ -639,7 +639,7 @@ export class JobManager {
       jobId,
       internal
     );
-    return { jobId: result.jobId, state: result.state, model: result.model, effort: result.effort, followUpOf: jobId };
+    return { jobId: result.jobId, state: result.state, model: result.model, effort: result.effort, followUpOf: jobId, ...(result.warning ? { warning: result.warning } : {}) };
   }
 
   async message(
