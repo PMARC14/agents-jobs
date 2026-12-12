@@ -33,6 +33,12 @@ export const files = {
 export type JobFile = keyof typeof files;
 export const terminal = (job: JobMeta) =>
   ['completed', 'failed', 'killed', 'lost'].includes(job.state);
+/** The one place a quota pause is explained to callers: until when, the re-check cadence, and the override. */
+export function pauseNote(job: Pick<JobMeta, 'state' | 'reason' | 'resetAt'>): string | undefined {
+  if (job.state !== 'paused' || job.reason !== 'usage_limit') return undefined;
+  const until = job.resetAt ? `until ${new Date(job.resetAt).toLocaleString()}` : 'until the usage limit resets (reset time unknown)';
+  return `Paused by a usage limit ${until}; usage is re-checked every 5 minutes; agent_retry starts it now.`;
+}
 export const sameOwner = (a: Owner | undefined, b: Owner) =>
   a?.pid === b.pid && a.startTime === b.startTime;
 
