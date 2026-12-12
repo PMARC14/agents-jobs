@@ -46,7 +46,7 @@ import { createWorktree, collectWorktree, mainCheckoutState, diffMainCheckout, t
 import { WakeHold } from './wakehold.js';
 import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
-import { advisory, finishUsage, observe, poolsFor, stampUsage } from './scheduling.js';
+import { advisory, finishUsage, observe, readPools, stampUsage } from './scheduling.js';
 import { expiredQuestion } from './question-expiry.js';
 import { createPosixShellResolver } from './shell.js';
 import { readAnswerFile } from './question-claim.js';
@@ -1668,14 +1668,24 @@ export class JobManager {
 
   /**
    * A recorded pause lasts until its `resetAt`, but usage can reset earlier. For each of this connector's
-   * pauses, at most once per PAUSE_PROBE_MS, take a fresh usage reading and lift the pause when every window of
-   * its pool shows headroom in a snapshot newer than the pause. Unreadable or missing usage keeps the pause.
+   * pauses, at most once per PAUSE_PROBE_MS (the first probe a full interval after the pause began), take a fresh
+   * usage reading and lift the pause when every window of its pools shows headroom in a snapshot taken after the
+   * probe started. Unreadable or missing usage keeps the pause. A pause naming a model is left to its `resetAt` or
+   * agent_retry, because account-wide headroom does not show that model's own limit has reset.
    */
   private duePauseProbes(): QuotaPause[] {
     const now = Date.now();
-    return this.store.pauses().filter(pause => pause.connector === this.connector.id &&
+    return this.store.pauses().filter(pause => pause.connector === this.connector.id && !pause.model &&
       (!pause.resetAt || pause.resetAt > now) &&
-      now - (this.pauseProbes.get(JSON.stringify([pause.scope, pause.model])) ?? 0) >= PAUSE_PROBE_MS);
+      now - Math.max(this.pauseProbes.get(JSON.stringify([pause.scope, pause.model])) ?? 0, pause.since) >= PAUSE_PROBE_MS);
+  }
+
+  /** The pools whose windows must all show headroom for a pause to lift: its scope's pools, else all of the connector's. */
+  private pausePools(pause: QuotaPause) {
+    const names = pause.scope !== undefined && this.connector.quotaPausePools
+      ? this.connector.quotaPausePools(pause.scope)
+      : Array.from(this.usagePools).filter(([, source]) => source.connectorId === pause.connector).map(([name]) => name);
+    return readPools(this.config.home, this.usagePools).filter(pool => names.includes(pool.name));
   }
 
   private async liftResetPauses(due: QuotaPause[]): Promise<void> {
@@ -1684,10 +1694,10 @@ export class JobManager {
     try {
       await this.refreshUsage();
       const cleared = due.filter(pause => {
-        const pools = poolsFor(this.config.home, this.usagePools, pause.connector, pause.model);
+        const pools = this.pausePools(pause);
         return pools.length > 0 && pools.every(pool => pool.windows.length > 0 && pool.windows.every(window => {
           const seen = observe(this.config.home, this.usagePools, pool.name, window);
-          return seen.state === 'ok' && seen.usedPercent! < 100 && (seen.takenAt ?? 0) > pause.since;
+          return seen.state === 'ok' && seen.usedPercent! < 100 && (seen.takenAt ?? 0) >= now && (seen.takenAt ?? 0) > pause.since;
         }));
       });
       if (!cleared.length) return;
