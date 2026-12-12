@@ -240,3 +240,28 @@ test('collect runs its git calls without holding the shared lock', async () => {
     assert.match((await collecting).patch, /slow collect/);
   } finally { await manager.dispose(); f.cleanup(); }
 });
+
+test('H2: a sibling manager in the same process does not reap a live collect marker', async () => {
+  const f = fixture();
+  const collector = new JobManager(fakeConnector(f.script), f.config);
+  const sibling = new JobManager(fakeConnector(f.script, 'agy'), f.config);
+  try {
+    await collector.initialize();
+    await sibling.initialize();
+    const { root, git } = await repo(f.home);
+    const worktree = await createWorktree(root, 'shared', 'shared', 'codex', f.home);
+    collector.store.create(meta(f.home, { id: 'shared', state: 'completed', worktree }), 'first');
+    const hook = join(f.home, 'shared-fsmonitor.sh');
+    writeFileSync(hook, '#!/bin/sh\nsleep 1\nexit 1\n');
+    await git('config', 'core.fsmonitor', hook.replace(/\\/g, '/'));
+    writeFileSync(join(worktree.path, 'tracked.txt'), 'shared collect\n');
+    const collecting = collector.collect('shared');
+    const mark = (collector as any).collectMark(worktree.path) as string;
+    await until(() => existsSync(mark), 'collect claimed its worktree');
+    // The sibling reaps while the collect is still inside its git calls.
+    assert.deepEqual([...(await (sibling as any).liveCollects(true))], [worktree.path]);
+    assert.equal(existsSync(mark), true, 'the live claim survives a sibling reap');
+    assert.match((await collecting).patch, /shared collect/);
+    assert.equal(existsSync(mark), false, 'the claimant removes its own marker');
+  } finally { await collector.dispose(); await sibling.dispose(); f.cleanup(); }
+});
