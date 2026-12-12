@@ -819,8 +819,13 @@ export class JobManager {
 
   // Must run under the shared lock after the replacement exists. Quota pauses are independent.
   private controlDir(jobId: string): string { return join(this.store.dir(jobId), 'control'); }
-  /** Request ids being applied; a later tick must not apply one twice. */
-  private readonly controlling = new Set<string>();
+  /** Request ids this manager took, per job; a later tick must not apply one twice even if its file lingers. */
+  private readonly handledControl = new Map<string, Set<string>>();
+  private handled(jobId: string): Set<string> {
+    let ids = this.handledControl.get(jobId);
+    if (!ids) this.handledControl.set(jobId, ids = new Set());
+    return ids;
+  }
 
   /** The id of an unexpired stop request addressed to this manager, if any. */
   private pendingStop(jobId: string): string | undefined {
@@ -861,9 +866,21 @@ export class JobManager {
       return ack;
     };
     const withdraw = () => { try { unlinkSync(file); } catch { /* The owner consumed it. */ } };
-    const ended = (current: JobMeta): ControlAck | undefined => {
-      if (!terminal(current)) return undefined;
+    const dropAck = () => { try { unlinkSync(ackFile); } catch { /* No ack was written. */ } };
+    // A paused job has no process and its owner stopped polling, so it counts as ended: a stop cancels it
+    // under the lock, as for a queued or paused job anywhere else, and an approval can no longer apply.
+    const ended = async (current: JobMeta): Promise<ControlAck | undefined> => {
+      if (current.state === 'paused' && body.kind === 'stop') {
+        const cancelled = await withLock(this.config.home, () => {
+          const job = this.store.get(jobId);
+          if (job.state !== 'paused') return terminal(job);
+          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() });
+          return true;
+        });
+        if (!cancelled) return undefined;
+      } else if (!terminal(current) && current.state !== 'paused') return undefined;
       withdraw();
+      dropAck();
       if (body.kind === 'stop') return { id, status: 'applied', ackedAt: Date.now() };
       throw new Error('The job ended before the decision was applied');
     };
@@ -872,7 +889,7 @@ export class JobManager {
       const ack = acked();
       if (ack) return answer(ack);
       const current = this.store.get(jobId);
-      const done = ended(current);
+      const done = await ended(current);
       if (done) return done;
       if (tick % 8 === 7 && current.owner && !(await ownerAlive(current.owner))) {
         withdraw();
@@ -883,7 +900,7 @@ export class JobManager {
     withdraw();
     const late = acked();
     if (late) return answer(late);
-    const done = ended(this.store.get(jobId));
+    const done = await ended(this.store.get(jobId));
     if (done) return done;
     throw new Error(timeoutMessage);
   }
@@ -900,13 +917,13 @@ export class JobManager {
     for (const name of names) {
       if (!name.endsWith('.json') || name.endsWith('.ack.json')) continue;
       const id = name.slice(0, -'.json'.length), file = join(dir, name), ackFile = join(dir, `${id}.ack.json`);
-      if (this.controlling.has(id)) continue;
+      if (this.handled(jobId).has(id)) continue;
       if (existsSync(ackFile)) { try { unlinkSync(file); } catch { /* Gone already. */ } continue; }
       let request: ControlRequest;
       try { request = JSON.parse(readFileSync(file, 'utf8')); }
       catch { continue; } // Half-written: the next tick reads it again.
       if (!request.targetOwner || !sameOwner(request.targetOwner.owner, this.owner) || request.targetOwner.managerId !== this.id) continue;
-      this.controlling.add(id);
+      this.handled(jobId).add(id);
       const applied = (async (): Promise<Pick<ControlAck, 'status' | 'error'>> => {
         if (!(Date.now() < request.expiresAt)) return { status: 'expired' };
         if (request.kind === 'stop') { await this.cancel(jobId); return { status: 'applied' }; }
@@ -922,12 +939,15 @@ export class JobManager {
           return { status: 'error', error: String((error as Error)?.message ?? error) };
         })
         .then(result => {
-          // Acknowledge first, so a request that cannot be removed is not applied again.
-          try { atomicWrite(ackFile, JSON.stringify({ id, ...result, ackedAt: Date.now() } satisfies ControlAck)); }
-          catch (error) { this.logger.warn(`Job ${jobId} control ack failed`, error); }
+          // A stop that ended the job needs no ack: its caller sees the job ended, and nobody would collect it.
+          let settled = false;
+          try { settled = request.kind === 'stop' && result.status === 'applied' && terminal(this.store.get(jobId)); } catch { /* Pruned. */ }
+          if (!settled) {
+            try { atomicWrite(ackFile, JSON.stringify({ id, ...result, ackedAt: Date.now() } satisfies ControlAck)); }
+            catch (error) { this.logger.warn(`Job ${jobId} control ack failed`, error); }
+          }
           try { unlinkSync(file); } catch { /* Gone already. */ }
-        })
-        .finally(() => this.controlling.delete(id));
+        });
     }
   }
 
@@ -943,6 +963,7 @@ export class JobManager {
         try { if (all || Date.now() - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000) unlinkSync(file); } catch { /* Gone already. */ }
       }
     } catch { /* No control folder. */ }
+    if (all) this.handledControl.delete(jobId);
   }
 
   /** Waits (bounded) for a condition another server's action should bring about. */
@@ -1502,6 +1523,7 @@ export class JobManager {
         ...(job.worktreeEscape ? { worktreeEscape: job.worktreeEscape } : {}),
       });
     this.store.save(job, this.owner);
+    this.sweepControl(job.id, true);
     await this.releaseUsage(job);
   }
 
