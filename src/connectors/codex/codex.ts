@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { codexBridge } from './codexBridge.js';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
 import { describeUnresolvedBinary, CODEX_PATH_ENV, type BinaryResolution } from './binaryResolver.js';
@@ -21,12 +21,10 @@ import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { workerEnv } from '../../jobs/worker-env.js';
 import { runCommandSync } from '../../jobs/proc.js';
 
-/** stdout of `codex mcp list --json`; null when the program is not the Codex CLI; undefined on failure. */
-type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => string | null | undefined;
+/** stdout of `codex mcp list --json`; null when there is no program to ask (a missing binary); undefined on failure. */
+export type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => string | null | undefined;
 const runMcpList: McpListRunner = (exe, cwd, env) => {
-  // Only the Codex CLI itself: on Windows any other file (a test's fake worker script) would open
-  // in its associated app. A codex.js entry runs through node (resolveCommand).
-  if (!/^codex/i.test(basename(exe))) return null;
+  // Whatever CODEX_CLI_PATH resolves to is asked, whatever its file name; tests inject a fake runner.
   // A missing binary cannot run a worker either; the launch reports that error itself.
   if (isAbsolute(exe) && !existsSync(exe)) return null;
   return runCommandSync(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000 });
@@ -131,7 +129,8 @@ export class CodexConnector implements Connector {
     private run = executeCommand,
     private resolve = resolveCodexBinary,
     private now = () => Date.now(),
-    private usageOptions: CodexUsageOptions = {}
+    private usageOptions: CodexUsageOptions = {},
+    private mcpList: McpListRunner = runMcpList
   ) {}
 
   private snapshotReason(snapshot: { raw?: unknown } | undefined): string {
@@ -282,9 +281,9 @@ export class CodexConnector implements Connector {
     return job.worktree ? [job.worktree.gitDir] : [];
   }
 
-  /** Overridable in tests; production asks the Codex CLI. */
+  /** Production asks the Codex CLI; tests inject `mcpList` or override this. */
   listServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, all = false): string[] {
-    return orchestratorServers(exe, cwd, env, undefined, undefined, all);
+    return orchestratorServers(exe, cwd, env, this.mcpList, undefined, all);
   }
 
   bridgeConfig(job: JobSpec) {

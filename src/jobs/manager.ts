@@ -28,6 +28,7 @@ import {
   type QuotaPause,
 } from './store.js';
 import { withLock } from './lock.js';
+import { mkdirPrivate, PRIVATE_FILE } from './private-fs.js';
 import {
   currentOwner,
   JobInputClosedError,
@@ -114,6 +115,8 @@ const PRUNE_INTERVAL_MS = 60 * 60_000;
 // Backstop for a step that never finishes; a finished step is checked at once.
 const HOOK_GRACE_MS = 30_000;
 const GIT_BOUND_MS = 10_000;
+/** Live collect claims in this process: marker file -> claim token. Shared by every manager, whatever its connector. */
+const collectClaims = new Map<string, string>();
 /** Resolves to the promise's value, or undefined after `ms`; the promise keeps running but its result is dropped. */
 function bounded<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: NodeJS.Timeout;
@@ -135,8 +138,18 @@ export function compactDiagnostics(stderr: string, stdout: string): string {
   return lines.join('\n').slice(-4000);
 }
 
-/** A request to the server that owns a running job (`control.json` in the job folder). */
-type ControlRequest = { kind: 'stop'; requestedAt: number } | { kind: 'approval'; requestedAt: number; approvalId: string | number; decision: ApprovalDecision };
+/**
+ * A request to the server that owns a running job: `control/<id>.json` in the job folder, answered by
+ * `control/<id>.ack.json`. Only the owner named in `targetOwner` acts on it, and only before `expiresAt`.
+ */
+type ControlRequest = {
+  id: string;
+  targetOwner: { owner: Owner; managerId?: string };
+  requestedAt: number;
+  expiresAt: number;
+} & ({ kind: 'stop' } | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision });
+type ControlAck = { id: string; status: 'applied' | 'expired' | 'mismatch' | 'error'; error?: string; ackedAt: number };
+type ControlBody = { kind: 'stop' } | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision };
 /** A request older than its caller's wait is void: the caller has already reported failure. */
 const CONTROL_STOP_WAIT_MS = KILL_TIMEOUT_MS + 5000;
 const CONTROL_APPROVAL_WAIT_MS = 15000;
@@ -584,9 +597,6 @@ export class JobManager {
       throw new Error('This worktree is being collected; retry after agent_collect returns');
   }
 
-  /** Worktree paths this server is collecting now. */
-  private readonly collecting = new Set<string>();
-
   /** Marker that reserves a worktree while agent_collect runs its git calls outside the shared lock. */
   private collectMark(worktreePath: string) {
     return join(this.config.home, 'collecting', `${createHash('sha256').update(worktreePath).digest('hex').slice(0, 16)}.json`);
@@ -600,10 +610,11 @@ export class JobManager {
     for (const name of names) {
       const file = join(dir, name);
       try {
-        const mark = JSON.parse(readFileSync(file, 'utf8')) as { path: string; owner: Owner };
-        // This server's own marker outlives its collect only if the final unlink failed.
+        const mark = JSON.parse(readFileSync(file, 'utf8')) as { path: string; owner: Owner; token?: string };
+        // A marker of this process outlives its collect only if the final unlink failed. Every manager
+        // in the process shares the claim registry, so a sibling connector's live claim is never reaped.
         const mine = sameOwner(mark.owner, this.owner);
-        if (reap && (mine ? !this.collecting.has(mark.path) : !(await ownerAlive(mark.owner)))) { unlinkSync(file); continue; }
+        if (reap && (mine ? !mark.token || collectClaims.get(file) !== mark.token : !(await ownerAlive(mark.owner)))) { unlinkSync(file); continue; }
         paths.add(mark.path);
       } catch { /* Partly written or already removed. */ }
     }
@@ -628,7 +639,7 @@ export class JobManager {
       jobId,
       internal
     );
-    return { jobId: result.jobId, state: result.state, model: result.model, effort: result.effort, followUpOf: jobId };
+    return { jobId: result.jobId, state: result.state, model: result.model, effort: result.effort, followUpOf: jobId, ...(result.warning ? { warning: result.warning } : {}) };
   }
 
   async message(
@@ -689,13 +700,13 @@ export class JobManager {
       throw new Error(`this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server`);
     if (active.cancelled) throw new Error('Job is stopping');
     const { delivered } = await active.process.steer(message);
-    appendFileSync(join(this.store.dir(jobId), 'steer.log'), JSON.stringify({ timestamp: new Date().toISOString(), message }) + '\n');
+    appendFileSync(join(this.store.dir(jobId), 'steer.log'), JSON.stringify({ timestamp: new Date().toISOString(), message }) + '\n', { mode: PRIVATE_FILE });
     active.job.steers = (active.job.steers ?? 0) + 1;
     this.store.save(active.job, this.owner);
     return { delivered, ...(capabilities.steering === 'next-turn' ? { message: 'Message queued for the next turn.' } : {}) };
   }
 
-  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
+  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }, approvalId?: string | number): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
     await this.initialize();
     // The sampler runs every 500 ms; a request written since then must not read as expired.
     try { this.active.get(jobId)?.sample?.(); }
@@ -763,6 +774,14 @@ export class JobManager {
     if (!job.pendingApproval && !job.awaitingInput) return expired;
     if (!['accept', 'acceptForSession', 'decline', 'cancel'].includes(decision)) throw new Error('Invalid approval decision');
     const active = this.active.get(jobId);
+    // A decision names the approval it answers, so a late reply for an expired one cannot approve the next.
+    if (job.pendingApproval) {
+      const current = job.pendingApproval.id;
+      if (approvalId === undefined) throw new JobError('invalid_arguments', `approvalId is required to answer an approval; the pending approval is ${current}`);
+      if (approvalId !== current) throw new JobError('invalid_arguments', `approvalId ${approvalId} does not match the pending approval ${current}; no decision delivered`);
+    }
+    // A decision naming an approval that is no longer pending must not answer whatever question replaced it.
+    if (approvalId !== undefined && !job.pendingApproval) return expired;
     // A pending Codex elicitation is a question, not an approval; decline and cancel answer it.
     if ((decision === 'decline' || decision === 'cancel') && !job.pendingApproval && job.awaitingInput && job.state === 'running' && !active?.cancelled)
       return this.respond(jobId, { answer: decision });
@@ -770,7 +789,7 @@ export class JobManager {
       // The worker reads the committed decision itself, so any server may deliver it.
       if (job.state !== 'running' || !job.pendingApproval || (!foreign && (!active || active.cancelled)))
         throw new Error('No pending approval for this running job');
-      try { answerApproval(this.store.dir(jobId), job.pendingApproval.id, decision); }
+      try { answerApproval(this.store.dir(jobId), approvalId!, decision); }
       catch (error) {
         if (String((error as Error)?.message) === 'Approval expired; no decision delivered') {
           try { active?.sample?.(); } catch { /* the sampler retries */ }
@@ -788,47 +807,163 @@ export class JobManager {
     if (foreign) {
       // A native approval needs the worker's process: the owning server applies it.
       if (job.state !== 'running' || !job.pendingApproval) throw new Error('No pending approval for this running job');
-      const approvalId = job.pendingApproval.id;
-      atomicWrite(this.controlPath(jobId), JSON.stringify({ kind: 'approval', requestedAt: Date.now(), approvalId, decision } satisfies ControlRequest));
-      if (!(await this.awaitForeign(jobId, current => current.pendingApproval?.id !== approvalId, CONTROL_APPROVAL_WAIT_MS))) {
-        try { unlinkSync(this.controlPath(jobId)); } catch { /* The owner consumed it. */ }
-        throw new Error('The owning server did not apply the decision in time; check agent_status');
-      }
-      return { responded: true };
+      const ack = await this.requestControl(jobId, { kind: 'approval', approvalId: job.pendingApproval.id, decision },
+        CONTROL_APPROVAL_WAIT_MS, 'The owning server did not apply the decision in time; check agent_status');
+      return ack.status === 'applied' ? { responded: true } : expired;
     }
     if (job.state !== 'running' || !job.pendingApproval || !active?.process.respond || active.cancelled)
       throw new Error('No pending approval for this running job');
-    active.process.respond(decision);
+    active.process.respond(decision, approvalId);
     return { responded: true };
   }
 
   // Must run under the shared lock after the replacement exists. Quota pauses are independent.
-  private controlPath(jobId: string): string { return join(this.store.dir(jobId), 'control.json'); }
-  /** Requests being applied; the file stays until done, so a later tick must not apply it twice. */
-  private readonly controlling = new Set<string>();
+  private controlDir(jobId: string): string { return join(this.store.dir(jobId), 'control'); }
+  /** Request ids this manager took, per job; a later tick must not apply one twice even if its file lingers. */
+  private readonly handledControl = new Map<string, Set<string>>();
+  private handled(jobId: string): Set<string> {
+    let ids = this.handledControl.get(jobId);
+    if (!ids) this.handledControl.set(jobId, ids = new Set());
+    return ids;
+  }
+
+  /** The id of an unexpired stop request addressed to this manager, if any. */
+  private pendingStop(jobId: string): string | undefined {
+    const dir = this.controlDir(jobId);
+    let names: string[];
+    try { names = readdirSync(dir); } catch { return undefined; }
+    for (const name of names) {
+      if (!name.endsWith('.json') || name.endsWith('.ack.json')) continue;
+      try {
+        const request = JSON.parse(readFileSync(join(dir, name), 'utf8')) as ControlRequest;
+        if (request.kind === 'stop' && Date.now() < request.expiresAt && request.targetOwner && sameOwner(request.targetOwner.owner, this.owner) && request.targetOwner.managerId === this.id) return request.id;
+      } catch { /* Half-written or gone. */ }
+    }
+    return undefined;
+  }
 
   /**
-   * Owner side of cross-server control: a server that does not own a running job writes one request
-   * into `control.json`, and the owner applies it on its next tick.
+   * Caller side of cross-server control: write one uniquely named request addressed to the job's owner and
+   * poll for the ack of that request until it expires. Resolves with an `applied` or `expired` ack; a
+   * mismatch or error ack, a job that ended (a stop counts as done), a dead owner and a timeout reject.
+   * A timeout unlinks only this caller's request file.
+   */
+  private async requestControl(jobId: string, body: ControlBody, ms: number, timeoutMessage: string): Promise<ControlAck> {
+    const target = this.store.get(jobId);
+    if (!target.owner) throw new Error('This job has no owning server');
+    const id = randomUUID(), dir = this.controlDir(jobId);
+    const file = join(dir, `${id}.json`), ackFile = join(dir, `${id}.ack.json`);
+    const requestedAt = Date.now();
+    mkdirPrivate(dir);
+    atomicWrite(file, JSON.stringify({ ...body, id, targetOwner: { owner: target.owner, managerId: target.managerId }, requestedAt, expiresAt: requestedAt + ms } satisfies ControlRequest));
+    const acked = (): ControlAck | undefined => {
+      try { return JSON.parse(readFileSync(ackFile, 'utf8')) as ControlAck; } catch { return undefined; }
+    };
+    const answer = (ack: ControlAck): ControlAck => {
+      try { unlinkSync(ackFile); } catch { /* Swept already. */ }
+      if (ack.status === 'mismatch') throw new Error('No pending approval for this running job');
+      if (ack.status === 'error') throw new Error(`The owning server could not apply the request: ${ack.error ?? 'failed'}`);
+      return ack;
+    };
+    const withdraw = () => { try { unlinkSync(file); } catch { /* The owner consumed it. */ } };
+    const dropAck = () => { try { unlinkSync(ackFile); } catch { /* No ack was written. */ } };
+    // A paused job has no process and its owner stopped polling, so it counts as ended: a stop cancels it
+    // under the lock, as for a queued or paused job anywhere else, and an approval can no longer apply.
+    const ended = async (current: JobMeta): Promise<ControlAck | undefined> => {
+      if (current.state === 'paused' && body.kind === 'stop') {
+        const cancelled = await withLock(this.config.home, () => {
+          const job = this.store.get(jobId);
+          if (job.state !== 'paused') return terminal(job);
+          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() });
+          return true;
+        });
+        if (!cancelled) return undefined;
+      } else if (!terminal(current) && current.state !== 'paused') return undefined;
+      withdraw();
+      dropAck();
+      if (body.kind === 'stop') return { id, status: 'applied', ackedAt: Date.now() };
+      throw new Error('The job ended before the decision was applied');
+    };
+    const deadline = requestedAt + ms;
+    for (let tick = 0; Date.now() < deadline; tick++) {
+      const ack = acked();
+      if (ack) return answer(ack);
+      const current = this.store.get(jobId);
+      const done = await ended(current);
+      if (done) return done;
+      if (tick % 8 === 7 && current.owner && !(await ownerAlive(current.owner))) {
+        withdraw();
+        throw new Error('The owning server stopped before applying the request; check agent_status');
+      }
+      await sleep(250);
+    }
+    withdraw();
+    const late = acked();
+    if (late) return answer(late);
+    const done = await ended(this.store.get(jobId));
+    if (done) return done;
+    throw new Error(timeoutMessage);
+  }
+
+  /**
+   * Owner side of cross-server control: applies each request addressed to this manager once and answers
+   * it with `control/<id>.ack.json`. Requests for another owner are left alone. A request that expired
+   * by the moment of applying is acked `expired` and not applied.
    */
   private applyControl(jobId: string): void {
-    if (this.controlling.has(jobId)) return;
-    let request: ControlRequest;
-    try { request = JSON.parse(readFileSync(this.controlPath(jobId), 'utf8')); }
-    catch { return; } // None, or half-written: the next tick reads it again.
-    const age = Date.now() - (Number.isFinite(request.requestedAt) ? request.requestedAt : 0);
-    const applied = request.kind === 'stop' && age < CONTROL_STOP_WAIT_MS
-      ? this.cancel(jobId)
-      : request.kind === 'approval' && age < CONTROL_APPROVAL_WAIT_MS && this.store.get(jobId).pendingApproval?.id === request.approvalId
-        ? this.respond(jobId, request.decision)
-        : Promise.resolve();
-    this.controlling.add(jobId);
-    void applied
-      .catch(error => this.logger.warn(`Job ${jobId} control request failed`, error))
-      .finally(() => {
-        try { unlinkSync(this.controlPath(jobId)); } catch { /* Gone already. */ }
-        this.controlling.delete(jobId);
-      });
+    const dir = this.controlDir(jobId);
+    let names: string[];
+    try { names = readdirSync(dir); } catch { return; }
+    for (const name of names) {
+      if (!name.endsWith('.json') || name.endsWith('.ack.json')) continue;
+      const id = name.slice(0, -'.json'.length), file = join(dir, name), ackFile = join(dir, `${id}.ack.json`);
+      if (this.handled(jobId).has(id)) continue;
+      if (existsSync(ackFile)) { try { unlinkSync(file); } catch { /* Gone already. */ } continue; }
+      let request: ControlRequest;
+      try { request = JSON.parse(readFileSync(file, 'utf8')); }
+      catch { continue; } // Half-written: the next tick reads it again.
+      if (!request.targetOwner || !sameOwner(request.targetOwner.owner, this.owner) || request.targetOwner.managerId !== this.id) continue;
+      this.handled(jobId).add(id);
+      const applied = (async (): Promise<Pick<ControlAck, 'status' | 'error'>> => {
+        if (!(Date.now() < request.expiresAt)) return { status: 'expired' };
+        if (request.kind === 'stop') { await this.cancel(jobId); return { status: 'applied' }; }
+        if (request.kind !== 'approval') return { status: 'mismatch' };
+        const pending = this.store.get(jobId).pendingApproval;
+        if (!pending) return { status: 'expired' }; // Expired or answered meanwhile, as a local respond reports it.
+        if (pending.id !== request.approvalId) return { status: 'mismatch' };
+        return { status: (await this.respond(jobId, request.decision, request.approvalId)).responded ? 'applied' : 'expired' };
+      })();
+      void applied
+        .catch((error): Pick<ControlAck, 'status' | 'error'> => {
+          this.logger.warn(`Job ${jobId} control request failed`, error);
+          return { status: 'error', error: String((error as Error)?.message ?? error) };
+        })
+        .then(result => {
+          // A stop that ended the job needs no ack: its caller sees the job ended, and nobody would collect it.
+          let settled = false;
+          try { settled = request.kind === 'stop' && result.status === 'applied' && terminal(this.store.get(jobId)); } catch { /* Pruned. */ }
+          if (!settled) {
+            try { atomicWrite(ackFile, JSON.stringify({ id, ...result, ackedAt: Date.now() } satisfies ControlAck)); }
+            catch (error) { this.logger.warn(`Job ${jobId} control ack failed`, error); }
+          }
+          try { unlinkSync(file); } catch { /* Gone already. */ }
+        });
+    }
+  }
+
+  /**
+   * Drops control files a caller never collected (it gave up or died): the old ones when a job launches,
+   * all of them when it ends or settles, since no request can apply to a job that has no process.
+   */
+  private sweepControl(jobId: string, all = false): void {
+    const dir = this.controlDir(jobId);
+    try {
+      for (const name of readdirSync(dir)) {
+        const file = join(dir, name);
+        try { if (all || Date.now() - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000) unlinkSync(file); } catch { /* Gone already. */ }
+      }
+    } catch { /* No control folder. */ }
+    if (all) this.handledControl.delete(jobId);
   }
 
   /** Waits (bounded) for a condition another server's action should bring about. */
@@ -1057,7 +1192,30 @@ export class JobManager {
       // A later reservation failure must not strand slots already reserved. The git baselines run
       // here, after the machine lock is released and before the workers spawn, each bounded.
       await Promise.all(ready.map(job => this.recordBaseline(job)));
-      for (const job of ready) this.launch(job);
+      if (ready.length) {
+        // A cancel can land during the baseline. Re-read each record under the lock and spawn only a
+        // job that is still queued, reserved and ours; launch() registers it before the lock is released.
+        await withLock(this.config.home, () => {
+          for (const job of ready) {
+            let stored: JobMeta | undefined;
+            try { stored = this.store.get(job.id); } catch { /* Removed meanwhile. */ }
+            // Otherwise cancel() already ended the record and released its reservation.
+            if (!(stored && stored.state === 'queued' && stored.reserved && this.owns(stored))) continue;
+            // A foreign stop cannot end a reserved job directly; it leaves a request for this server. A
+            // shutting-down server hands the job back instead of starting a worker it would stop at once.
+            if (this.disposed) {
+              this.store.write({ ...stored, state: 'queued', reserved: false, owner: undefined, managerId: undefined });
+              continue;
+            }
+            if (this.pendingStop(job.id)) {
+              this.store.save({ ...stored, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() }, this.owner);
+              this.sweepControl(job.id, true);
+              continue;
+            }
+            this.launch(job);
+          }
+        });
+      }
     }
   }
 
@@ -1095,6 +1253,7 @@ export class JobManager {
     };
     let workerProcess: RunningProcess | undefined;
     try {
+      this.sweepControl(job.id);
       const prompt = this.store.read(job.id, 'prompt');
       try { unlinkSync(join(this.store.dir(job.id), 'question.json')); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -1317,6 +1476,7 @@ export class JobManager {
   }
 
   private async settle(job: JobMeta, outcome: ProcessOutcome, event: JobEvent, stalledKill = false, hookInactive = false): Promise<void> {
+    this.sweepControl(job.id);
     job.reserved = outcome.killFailed ?? false;
     job.exitCode = outcome.code;
     job.finishedAt = Date.now();
@@ -1363,6 +1523,7 @@ export class JobManager {
         ...(job.worktreeEscape ? { worktreeEscape: job.worktreeEscape } : {}),
       });
     this.store.save(job, this.owner);
+    this.sweepControl(job.id, true);
     await this.releaseUsage(job);
   }
 
@@ -1498,9 +1659,15 @@ export class JobManager {
   }
 
   private launchWarning(job: JobMeta) {
-    return this.capabilities(job)?.approvals === 'experimental' && job.approvals === 'on-request'
-      ? 'Experimental agy approvals: a missing hook is detected only after one tool call has run; use Codex for approval-dependent work.'
-      : undefined;
+    const warnings = [
+      this.capabilities(job)?.approvals === 'experimental' && job.approvals === 'on-request'
+        ? 'Experimental agy approvals: a missing hook is detected only after one tool call has run; use Codex for approval-dependent work.'
+        : undefined,
+      job.mode === 'write' && this.connectorFor(job.connector)?.unsandboxedWrite
+        ? 'This connector has no OS sandbox: write mode runs shell commands unsandboxed, the same as trusted.'
+        : undefined,
+    ].filter(Boolean);
+    return warnings.length ? warnings.join(' ') : undefined;
   }
 
   private summary(job: JobMeta) {
@@ -1588,7 +1755,7 @@ export class JobManager {
   /** Called only after an explicit tool has successfully built its result. */
   markCollected(jobId: string): void {
     if (!['queued', 'running'].includes(this.store.get(jobId).state))
-      writeFileSync(resolve(this.store.dir(jobId), 'collected'), '');
+      writeFileSync(resolve(this.store.dir(jobId), 'collected'), '', { mode: PRIVATE_FILE });
   }
 
   async read(jobId: string, name: JobFile, offset = 0, limit = 20000) {
@@ -1617,12 +1784,8 @@ export class JobManager {
       });
       if (ended) return this.status(jobId);
       // Another live server runs it: ask that server to stop it and wait for the stop.
-      atomicWrite(this.controlPath(jobId), JSON.stringify({ kind: 'stop', requestedAt: Date.now() } satisfies ControlRequest));
-      if (!(await this.awaitForeign(jobId, terminal, CONTROL_STOP_WAIT_MS))) {
-        // Withdraw the request so a later tick (after a pause clears, say) cannot act on it.
-        try { unlinkSync(this.controlPath(jobId)); } catch { /* The owner consumed it. */ }
-        throw new Error('The owning server did not stop this job in time; check agent_status');
-      }
+      const ack = await this.requestControl(jobId, { kind: 'stop' }, CONTROL_STOP_WAIT_MS, 'The owning server did not stop this job in time; check agent_status');
+      if (ack.status !== 'applied') throw new Error('The owning server did not stop this job in time; check agent_status');
       return this.status(jobId);
     }
     let active: { process: RunningProcess; finished: Promise<void>; cancelled: boolean } | undefined;
@@ -1781,7 +1944,7 @@ export class JobManager {
   // timeout each) run without stalling every server's queue.
   async collect(jobId: string, remove: 'none' | 'worktree' | 'worktree+branch' = 'none') {
     await this.initialize();
-    const mark = { path: '', file: '' };
+    const mark = { path: '', file: '', token: randomUUID() };
     const job = await withLock(this.config.home, async () => {
       const job = this.store.get(jobId);
       if (!job.worktree) throw new Error('This job has no worktree');
@@ -1802,9 +1965,9 @@ export class JobManager {
         throw new Error('This worktree is already being collected');
       mark.path = job.worktree.path;
       mark.file = this.collectMark(mark.path);
-      mkdirSync(dirname(mark.file), { recursive: true });
-      atomicWrite(mark.file, JSON.stringify({ path: mark.path, jobId, owner: this.owner, ts: Date.now() }));
-      this.collecting.add(mark.path);
+      mkdirPrivate(dirname(mark.file));
+      atomicWrite(mark.file, JSON.stringify({ path: mark.path, jobId, owner: this.owner, token: mark.token, ts: Date.now() }));
+      collectClaims.set(mark.file, mark.token);
       return job;
     });
     try {
@@ -1840,9 +2003,11 @@ export class JobManager {
         return result;
       });
     } finally {
-      this.collecting.delete(mark.path);
-      // A failed unlink (a scanner holding the file) is retried by the next reap.
-      try { unlinkSync(mark.file); } catch { /* Reaped, never written, or reaped later. */ }
+      if (collectClaims.get(mark.file) === mark.token) collectClaims.delete(mark.file);
+      // Remove only this claim's marker; a failed unlink (a scanner holding the file) is retried by the next reap.
+      try {
+        if ((JSON.parse(readFileSync(mark.file, 'utf8')) as { token?: string }).token === mark.token) unlinkSync(mark.file);
+      } catch { /* Reaped, never written, or reaped later. */ }
     }
   }
 

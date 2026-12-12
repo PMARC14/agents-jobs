@@ -332,7 +332,7 @@ for (const decision of ['accept', 'acceptForSession', 'decline', 'cancel', 'time
         final = await f.manager.result(event.jobId);
         assert.equal(final.reason, 'approval_timeout');
       } else {
-        const answered = await tasks.call('agent_answer', { jobId: event.jobId, decision });
+        const answered = await tasks.call('agent_answer', { jobId: event.jobId, decision, approvalId: event.pendingApproval.id });
         final = await taskResult(answered);
         assert.equal(final.event, 'stopped');
       }
@@ -659,7 +659,7 @@ test('hook no-op paths drain a large stdin payload instead of exiting early', as
   }
 });
 
-test('hook retries an unreadable meta.json, and denies only a job already confirmed on-request', async () => {
+test('hook retries an unreadable meta.json, then denies an identified job; an absent record is a no-op', async () => {
   const f = fixture();
   const store = new JobStore(f.home);
   const job = meta(f.home, { connector: 'agy', approvals: 'on-request', state: 'running' });
@@ -679,8 +679,11 @@ test('hook retries an unreadable meta.json, and denies only a job already confir
     // Persistent, job confirmed on-request by the marker: deny.
     writeFileSync(metaPath, '{"id":');
     assert.equal(JSON.parse((await runHook(env, input).done).output).decision, 'deny');
-    // Persistent, never confirmed: no-op.
+    // Persistent, never confirmed: still an identified job whose policy cannot be read, so deny.
     unlinkSync(marker);
+    assert.equal(JSON.parse((await runHook(env, input).done).output).decision, 'deny');
+    // Absent record and no marker: a stale ID, so no opinion.
+    unlinkSync(metaPath);
     assert.equal((await runHook(env, input).done).output, '');
   } finally {
     f.cleanup();

@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { atomicWrite } from './store.js';
+import { mkdirPrivate } from './private-fs.js';
 import { reclaimStale, releaseOwned, tryAcquire, tryAcquireMutex, type MutexHandle } from './lock.js';
 import { runCommand, systemBinary } from './proc.js';
 import { usageIntervals } from './config.js';
@@ -84,7 +85,7 @@ const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(
  */
 export function withSnapshotWrite<T>(snapshot: string, write: () => T, busy: () => T, waitMs = 250): T {
   const lock = `${snapshot}.write`, token = randomUUID(), deadline = Date.now() + waitMs;
-  mkdirSync(resolve(snapshot, '..'), { recursive: true });
+  mkdirPrivate(resolve(snapshot, '..'));
   while (!tryAcquire(lock, token)) {
     try {
       const judged = readFileSync(lock, 'utf8');
@@ -136,7 +137,7 @@ export async function getUsage<T>(
   const token = randomUUID();
   let mutex: MutexHandle | null = null;
   try {
-    mkdirSync(dir, { recursive: true });
+    mkdirPrivate(dir);
     try {
       const raw = readFileSync(lock, 'utf8');
       let ts = statSync(lock).mtimeMs;
@@ -146,7 +147,7 @@ export async function getUsage<T>(
 
     mutex = await tryAcquireMutex(lock, home);
     if (!mutex) return readCurrent() ?? saved;
-    try { writeFileSync(lock, JSON.stringify({ token, ts: now() })); } catch {}
+    try { writeFileSync(lock, JSON.stringify({ token, ts: now() }), { mode: 0o600 }); } catch {}
 
     saved = readCurrent() ?? saved;
     if (snapshotFresh(saved)) return saved;

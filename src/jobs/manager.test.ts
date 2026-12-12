@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { JobManager } from './manager.js';
+type ControlAck = { status: 'applied' | 'expired' | 'mismatch' | 'error' };
 import { JobStore } from './store.js';
+import type { JobMeta } from './connector.js';
 import { currentOwner, isAlive, runCommand } from './proc.js';
 import { createWorktree } from './worktree.js';
 import { withLock } from './lock.js';
@@ -703,7 +705,8 @@ test('another server stops a running job through its owner and ends a queued one
     const stopped = await other.cancel(running.jobId) as { state: string };
     assert.equal(stopped.state, 'killed');
     assert.equal(owner.store.get(running.jobId).reason, 'cancelled');
-    assert.equal(existsSync(join(owner.store.dir(running.jobId), 'control.json')), false, 'the owner consumed the request');
+    const control = join(owner.store.dir(running.jobId), 'control');
+    assert.deepEqual(readdirSync(control).filter(name => !name.endsWith('.ack.json')), [], 'the owner consumed the request');
   } finally {
     await owner.dispose();
     await other.dispose();
@@ -725,7 +728,10 @@ test('another server delivers a mailbox approval decision to the worker', async 
     const dir = owner.store.dir(jobId);
     writeFileSync(join(dir, 'approval.json'), JSON.stringify({ id: 'a1', kind: 'commandExecution', summary: 'Bash: ls', requestedAt: Date.now(), timeoutMs: 60000 }));
     await until(() => owner.store.get(jobId).pendingApproval?.id === 'a1');
-    assert.deepEqual(await other.respond(jobId, 'accept'), { responded: true });
+    await assert.rejects(other.respond(jobId, 'accept'), /approvalId is required/);
+    await assert.rejects(other.respond(jobId, 'accept', 'a0'), /does not match the pending approval a1/);
+    assert.equal(existsSync(join(dir, 'answer-approval-a1.json')), false, 'a refused decision writes no answer');
+    assert.deepEqual(await other.respond(jobId, 'accept', 'a1'), { responded: true });
     const { readAnswerFile } = await import('./question-claim.js');
     assert.equal(readAnswerFile(join(dir, 'answer-approval-a1.json')), 'accept');
     assert.equal(owner.store.get(jobId).pendingApproval, undefined, 'a follow right after the answer cannot see the answered approval again');
@@ -757,7 +763,7 @@ test('a foreign answer returns only after the owner cleared the question', async
   } finally { await other.dispose(); f.cleanup(); }
 });
 
-test('the owner ignores and removes a stop request older than its caller would wait', async () => {
+test('a stale stop request is acked expired, removed and not applied', async () => {
   const f = fixture();
   const owner = new JobManager(fakeConnector(f.script), f.config);
   try {
@@ -765,9 +771,12 @@ test('the owner ignores and removes a stop request older than its caller would w
     const gate = join(f.home, 'gate');
     const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
     await until(() => owner.store.get(jobId).state === 'running');
-    const control = join(owner.store.dir(jobId), 'control.json');
-    writeFileSync(control, JSON.stringify({ kind: 'stop', requestedAt: Date.now() - 600_000 }));
+    const control = join(owner.store.dir(jobId), 'control', 'void.json');
+    mkdirSync(dirname(control), { recursive: true });
+    const target = { owner: owner.store.get(jobId).owner, managerId: owner.store.get(jobId).managerId };
+    writeFileSync(control, JSON.stringify({ id: 'void', kind: 'stop', targetOwner: target, requestedAt: Date.now() - 600_000, expiresAt: Date.now() - 1000 }));
     await until(() => !existsSync(control));
+    assert.equal(JSON.parse(readFileSync(join(dirname(control), 'void.ack.json'), 'utf8')).status, 'expired');
     assert.equal(owner.store.get(jobId).state, 'running', 'a void request does not stop the job');
     writeFileSync(gate, '');
     await until(() => owner.store.get(jobId).state === 'completed');
@@ -775,4 +784,268 @@ test('the owner ignores and removes a stop request older than its caller would w
     await owner.dispose();
     f.cleanup();
   }
+});
+
+/** A running job whose owner is another manager of this process, so every request goes through the control folder. */
+async function foreignRunning(f: ReturnType<typeof fixture>, other: JobManager, id: string, extra: Partial<JobMeta> = {}) {
+  const owner = await currentOwner();
+  other.store.create(meta(f.home, { id, state: 'running', owner, managerId: 'someone-else', ...extra }), 'fake');
+  return join(other.store.dir(id), 'control');
+}
+const approval = { id: 'a1', kind: 'command', summary: 'run it', requestedAt: Date.now() };
+
+/** Stands in for the owning server: answers each request in order with the given statuses. */
+function standIn(dir: string, statuses: ControlAck['status'][]) {
+  const answered = new Set<string>();
+  const poll = setInterval(() => {
+    let names: string[] = [];
+    try { names = readdirSync(dir).filter(name => name.endsWith('.json') && !name.endsWith('.ack.json')); } catch { return; }
+    for (const name of names) {
+      const id = name.slice(0, -5);
+      if (answered.has(id)) continue;
+      const status = statuses[answered.size] ?? 'applied';
+      answered.add(id);
+      writeFileSync(join(dir, `${id}.ack.json`), JSON.stringify({ id, status, error: status === 'error' ? 'boom' : undefined, ackedAt: Date.now() }));
+      unlinkSync(join(dir, name));
+    }
+  }, 50);
+  return () => clearInterval(poll);
+}
+
+test('H5: a foreign stop and two approvals are answered each by its own ack', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    await other.initialize();
+    const gate = join(f.home, 'gate');
+    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+    await until(() => owner.store.get(jobId).state === 'running');
+    const request = (approvalId: string) => (other as any).requestControl(jobId, { kind: 'approval', approvalId, decision: 'accept' }, 30000, 'timed out');
+    const results = await Promise.allSettled([request('x1'), request('x2'), other.cancel(jobId)]);
+    // The approvals are not pending on the owner: each gets its own refusal instead of a clobbered request.
+    assert.deepEqual(results.slice(0, 2).map(result => result.status === 'fulfilled' && (result.value as ControlAck).status), ['expired', 'expired']);
+    assert.equal(results[2].status, 'fulfilled', 'the stop was not lost');
+    assert.equal(owner.store.get(jobId).reason, 'cancelled');
+    assert.deepEqual(readdirSync(join(owner.store.dir(jobId), 'control')), [], 'every request was consumed and every ack collected');
+  } finally { await owner.dispose(); await other.dispose(); f.cleanup(); }
+});
+
+test('H5: an expired approval reports expired through the ack, an applied one responded', async () => {
+  const f = fixture();
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await other.initialize();
+    const dir = await foreignRunning(f, other, 'foreign-approval', { pendingApproval: approval });
+    const stop = standIn(dir, ['expired', 'applied', 'error']);
+    try {
+      assert.deepEqual(await other.respond('foreign-approval', 'accept', approval.id), { responded: false, expired: true });
+      assert.deepEqual(await other.respond('foreign-approval', 'accept', approval.id), { responded: true });
+      await assert.rejects(other.respond('foreign-approval', 'accept', approval.id), /boom/);
+    } finally { stop(); }
+  } finally { await other.dispose(); f.cleanup(); }
+});
+
+test('H5: a stale request is acked expired and not applied; one for another owner is ignored', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    const gate = join(f.home, 'gate');
+    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+    await until(() => owner.store.get(jobId).state === 'running');
+    const dir = join(owner.store.dir(jobId), 'control');
+    mkdirSync(dir, { recursive: true });
+    const stored = owner.store.get(jobId);
+    const mine = { owner: stored.owner, managerId: stored.managerId };
+    const stop = { kind: 'stop', requestedAt: Date.now(), expiresAt: Date.now() + 60000 };
+    writeFileSync(join(dir, 'foreign.json'), JSON.stringify({ id: 'foreign', ...stop, targetOwner: { ...mine, managerId: 'someone-else' } }));
+    writeFileSync(join(dir, 'stale.json'), JSON.stringify({ id: 'stale', ...stop, expiresAt: Date.now() - 1, targetOwner: mine }));
+    await until(() => existsSync(join(dir, 'stale.ack.json')), 'stale request acked');
+    assert.equal(JSON.parse(readFileSync(join(dir, 'stale.ack.json'), 'utf8')).status, 'expired');
+    assert.equal(existsSync(join(dir, 'stale.json')), false);
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    assert.equal(existsSync(join(dir, 'foreign.json')), true, 'a request for another owner stays');
+    assert.equal(existsSync(join(dir, 'foreign.ack.json')), false);
+    assert.equal(owner.store.get(jobId).state, 'running');
+    writeFileSync(gate, '');
+    await until(() => owner.store.get(jobId).state === 'completed');
+  } finally { await owner.dispose(); f.cleanup(); }
+});
+
+test('H5: a caller timeout unlinks only its own request; a dead owner or an ended job fails fast', async () => {
+  const f = fixture();
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await other.initialize();
+    const call = (id: string, body: object, ms = 30000) => (other as any).requestControl(id, body, ms, 'timed out') as Promise<unknown>;
+    const dir = await foreignRunning(f, other, 'alive', { pendingApproval: approval });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'neighbour.json'), '{}');
+    await assert.rejects(call('alive', { kind: 'approval', approvalId: 'a1', decision: 'accept' }, 400), /timed out/);
+    assert.deepEqual(readdirSync(dir), ['neighbour.json'], 'only the caller\'s own file was removed');
+
+    await foreignRunning(f, other, 'dead', { owner: { pid: 2147483647, startTime: 'gone' }, pendingApproval: approval });
+    const started = Date.now();
+    await assert.rejects(call('dead', { kind: 'stop' }), /stopped before applying/);
+    assert.ok(Date.now() - started < 15000, 'failed fast, not at the deadline');
+
+    const ending = setTimeout(() => other.store.write({ ...other.store.get('alive'), state: 'completed' }), 500);
+    try { await assert.rejects(call('alive', { kind: 'approval', approvalId: 'a1', decision: 'accept' }), /ended/); }
+    finally { clearTimeout(ending); }
+  } finally { await other.dispose(); f.cleanup(); }
+});
+
+test('Review 2: a late decision naming an expired approval does not answer the question that replaced it', async () => {
+  const f = fixture();
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await other.initialize();
+    const dir = await foreignRunning(f, other, 'replaced-approval', { awaitingInput: { qid: 'q1', question: 'q?', askedAt: Date.now() } });
+    const jobDir = dirname(dir);
+    writeFileSync(join(jobDir, 'question.json'), JSON.stringify({ id: 'q1', question: 'q?', askedAt: Date.now() }));
+    for (const decision of ['decline', 'cancel'] as const)
+      assert.deepEqual(await other.respond('replaced-approval', decision, 'a1'), { responded: false, expired: true });
+    assert.equal(existsSync(join(jobDir, 'answer-q1.json')), false, 'no answer file was written for the question');
+    assert.deepEqual(readdirSync(jobDir).filter(name => name.startsWith('answer')), []);
+  } finally { await other.dispose(); f.cleanup(); }
+});
+
+test('Review 1: a foreign stop or a shutdown during the baseline keeps the worker from launching', async () => {
+  const f = fixture();
+  const log = join(f.home, 'worker.log');
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    await other.initialize();
+    manager.store.create(meta(f.home, { id: 'r1-stop' }), JSON.stringify({ log }));
+    let stopping: Promise<unknown> | undefined;
+    (manager as any).recordBaseline = async (job: { id: string }) => {
+      // The reserved job is not ours to end directly, so the foreign server leaves a request in control/.
+      stopping = other.cancel(job.id);
+      stopping.catch(() => {});
+      await until(() => (manager as any).pendingStop(job.id) !== undefined, 'the stop request was written');
+    };
+    await (manager as any).pump();
+    await stopping;
+    const stored = manager.store.get('r1-stop');
+    assert.equal(stored.state, 'killed');
+    assert.equal(stored.reason, 'cancelled');
+    assert.equal(stored.reserved, false);
+    assert.equal((manager as any).active.has('r1-stop'), false);
+    assert.deepEqual(readdirSync(join(manager.store.dir('r1-stop'), 'control')), []);
+
+    await other.dispose(); // A live sibling would take the handed-back job.
+    manager.store.create(meta(f.home, { id: 'r1-down' }), JSON.stringify({ log }));
+    (manager as any).recordBaseline = async () => { (manager as any).disposed = true; };
+    await (manager as any).pump();
+    const down = manager.store.get('r1-down');
+    assert.equal(down.state, 'queued');
+    assert.equal(down.reserved, false);
+    assert.equal(down.owner, undefined);
+    assert.equal((manager as any).active.has('r1-down'), false);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(existsSync(log), false, 'the worker must never have started');
+  } finally { await manager.dispose(); await other.dispose(); f.cleanup(); }
+});
+
+test('Review 4: a stop or approval request for a job that paused mid-request returns instead of hanging', async () => {
+  const f = fixture();
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await other.initialize();
+    await foreignRunning(f, other, 'pausing-stop');
+    await foreignRunning(f, other, 'pausing-approval', { pendingApproval: approval });
+    const pause = (id: string) => setTimeout(() => other.store.write({ ...other.store.get(id), state: 'paused', reason: 'usage_limit' }), 500);
+    pause('pausing-stop'); pause('pausing-approval');
+    const started = Date.now();
+    const [stop, answer] = await Promise.allSettled([other.cancel('pausing-stop'), other.respond('pausing-approval', 'accept', approval.id)]);
+    assert.equal(stop.status, 'fulfilled');
+    assert.equal(other.store.get('pausing-stop').state, 'killed');
+    assert.equal(other.store.get('pausing-stop').reason, 'cancelled');
+    assert.equal(answer.status, 'rejected');
+    assert.match(String((answer as PromiseRejectedResult).reason), /ended/);
+    assert.ok(Date.now() - started < 10000, 'did not wait for the request to time out');
+    assert.deepEqual(readdirSync(join(other.store.dir('pausing-stop'), 'control')), []);
+    assert.deepEqual(readdirSync(join(other.store.dir('pausing-approval'), 'control')), []);
+  } finally { await other.dispose(); f.cleanup(); }
+});
+
+test('Review 4: a request that lingers after its ack is collected is not applied twice', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    const gate = join(f.home, 'gate');
+    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+    await until(() => owner.store.get(jobId).state === 'running');
+    let applied = 0;
+    (owner as any).cancel = async () => { applied++; };
+    const stored = owner.store.get(jobId);
+    const dir = join(owner.store.dir(jobId), 'control');
+    mkdirSync(dir, { recursive: true });
+    const request = JSON.stringify({ id: 'again', kind: 'stop', targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now(), expiresAt: Date.now() + 60000 });
+    writeFileSync(join(dir, 'again.json'), request);
+    await until(() => existsSync(join(dir, 'again.ack.json')), 'first apply acked');
+    // The caller collected the ack, but the owner could not remove the request (a scanner held it).
+    unlinkSync(join(dir, 'again.ack.json'));
+    writeFileSync(join(dir, 'again.json'), request);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.equal(applied, 1, 'the same request id was applied once');
+    assert.equal(existsSync(join(dir, 'again.ack.json')), false);
+    writeFileSync(gate, '');
+    await until(() => owner.store.get(jobId).state === 'completed');
+  } finally { await owner.dispose(); f.cleanup(); }
+});
+
+test('Review 4: a stop that ends the job and an approval nobody collects leave no ack behind', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    const gate = join(f.home, 'gate');
+    const run = async (id: string) => {
+      const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+      await until(() => owner.store.get(jobId).state === 'running');
+      const stored = owner.store.get(jobId);
+      const dir = join(owner.store.dir(jobId), 'control');
+      mkdirSync(dir, { recursive: true });
+      const send = (body: object) => writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, ...body, targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now(), expiresAt: Date.now() + 60000 }));
+      return { jobId, dir, send };
+    };
+    // The caller of this stop is gone, so nobody reads an ack.
+    const stopped = await run('s1');
+    stopped.send({ kind: 'stop' });
+    await until(() => owner.store.get(stopped.jobId).state === 'killed');
+    await until(() => !existsSync(join(stopped.dir, 's1.json')));
+    assert.deepEqual(readdirSync(stopped.dir), [], 'a stop that ended the job writes no ack');
+    // An approval request is acked while the job runs; the caller died, so settling sweeps the ack.
+    const approving = await run('p1');
+    approving.send({ kind: 'approval', approvalId: 'nope', decision: 'accept' });
+    await until(() => existsSync(join(approving.dir, 'p1.ack.json')), 'approval request acked');
+    writeFileSync(gate, '');
+    await until(() => owner.store.get(approving.jobId).state === 'completed');
+    assert.deepEqual(readdirSync(approving.dir), []);
+  } finally { await owner.dispose(); f.cleanup(); }
+});
+
+test('Review 5: an approval that expired before the owner applied it is acked expired, not mismatch', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    const gate = join(f.home, 'gate');
+    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+    await until(() => owner.store.get(jobId).state === 'running');
+    const stored = owner.store.get(jobId);
+    const dir = join(owner.store.dir(jobId), 'control');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'gone.json'), JSON.stringify({ id: 'gone', kind: 'approval', approvalId: 'a1', decision: 'accept', targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now(), expiresAt: Date.now() + 60000 }));
+    await until(() => existsSync(join(dir, 'gone.ack.json')), 'request acked');
+    assert.equal(JSON.parse(readFileSync(join(dir, 'gone.ack.json'), 'utf8')).status, 'expired');
+    writeFileSync(gate, '');
+    await until(() => owner.store.get(jobId).state === 'completed');
+  } finally { await owner.dispose(); f.cleanup(); }
 });

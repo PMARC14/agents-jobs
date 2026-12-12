@@ -16,7 +16,7 @@ export interface StdinContext {
 export interface StdinHandler {
   (line: string, stream: 'stdout' | 'stderr'): StdinAction | void;
   onSteer?(message: string): SteerResult | Promise<SteerResult>;
-  onRespond?(decision: ApprovalDecision): StdinAction;
+  onRespond?(decision: ApprovalDecision, approvalId?: string | number): StdinAction;
   onInterrupt?(): StdinAction | void;
   dispose?(): void;
 }

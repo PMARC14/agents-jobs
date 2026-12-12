@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { safeSpawn } from './proc.js';
 import { readConfig } from './config.js';
 import { atomicWrite } from './store.js';
+import { mkdirPrivate } from './private-fs.js';
 import type { Worktree } from './connector.js';
 
 const STRIP_GIT_ENV = /^(?:GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_EXTERNAL_DIFF|GIT_CONFIG.*)$/i;
@@ -33,7 +34,7 @@ export interface SafeGitArgsOptions {
 /** Leading Git options disabling hooks, fsmonitor, untrackedCache, external diff and configured filters. */
 export function safeGitArgs(home: string, options: SafeGitArgsOptions = {}): string[] {
   const hooks = join(home, 'empty-hooks');
-  mkdirSync(hooks, { recursive: true });
+  mkdirPrivate(hooks);
   const args: string[] = [];
   if (options.gitDir) args.push(`--git-dir=${options.gitDir}`);
   if (options.workTree) args.push(`--work-tree=${options.workTree}`);

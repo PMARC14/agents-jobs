@@ -143,7 +143,7 @@ export function registerJobTools(
           .enum(['read', 'write', 'trusted', 'full'])
           .default('read')
           .describe(
-            "read: inspect only; write: edit in workspace sandbox; trusted: edit and run commands with no sandbox (needed for bash/npm tests on Windows), for worktree jobs on the user's own repos; full: explicitly bypass all sandboxing and approvals."
+            `read: inspect only; write: ${connector.unsandboxedWrite ? 'edit and run commands with no sandbox, the same as trusted (this connector has no OS sandbox)' : 'edit in workspace sandbox'}; trusted: edit and run commands with no sandbox (needed for bash/npm tests on Windows), for worktree jobs on the user's own repos; full: explicitly bypass all sandboxing and approvals.`
           ),
         model: z
           .string()
@@ -270,11 +270,11 @@ export function registerJobTools(
   );
   add(
     'agent_answer',
-    `Answer an agent question with answer and optional qid, or a pending approval with decision. Returns a new task when supported; otherwise returns at once (wait: true blocks until the next stop, pause, question or approval). ${WAIT_HINT} Inspect awaitingInput/pendingApproval in agent_status first.`,
-    z.object({ jobId, wait: waitField, decision: z.enum(['accept', 'acceptForSession', 'decline', 'cancel']).optional(), answer: z.string().trim().min(1).max(20000).optional(), qid: z.string().optional() })
+    `Answer an agent question with answer and optional qid, or a pending approval with decision and the approvalId from pendingApproval (a stale or missing id is refused). Returns a new task when supported; otherwise returns at once (wait: true blocks until the next stop, pause, question or approval). ${WAIT_HINT} Inspect awaitingInput/pendingApproval in agent_status first.`,
+    z.object({ jobId, wait: waitField, decision: z.enum(['accept', 'acceptForSession', 'decline', 'cancel']).optional(), approvalId: z.union([z.string(), z.number()]).optional().describe('id from pendingApproval in agent_status; required with decision while an approval is pending, refused if it is not the current one'), answer: z.string().trim().min(1).max(20000).optional(), qid: z.string().optional() })
       .refine(args => (args.decision === undefined) !== (args.answer === undefined), { message: 'Provide exactly one of answer or decision' }),
     async (manager, args) => {
-      const response = await manager.respond(args.jobId, args.answer !== undefined ? { answer: args.answer, qid: args.qid } : args.decision);
+      const response = await manager.respond(args.jobId, args.answer !== undefined ? { answer: args.answer, qid: args.qid } : args.decision, args.approvalId);
       return { ...response, ...(response.resumedJobId ? { jobId: response.resumedJobId } : {}) };
     }
   );
