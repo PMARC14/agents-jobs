@@ -593,8 +593,8 @@ export function startProcess(options: {
     options.onClosed?.();
   };
   try {
-    fds.push(openSync(options.stdout, 'a'));
-    fds.push(openSync(options.stderr, 'a'));
+    fds.push(openSync(options.stdout, 'a', 0o600));
+    fds.push(openSync(options.stderr, 'a', 0o600));
     child = safeSpawn(options.exe, options.args, {
       cwd: options.cwd,
       env: options.env,

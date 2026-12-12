@@ -94,7 +94,7 @@ export async function main(input?: string) {
       const payload = JSON.parse(raw) as { conversationId?: unknown; stepIdx?: unknown };
       key = `${typeof payload.conversationId === 'string' ? payload.conversationId : ''}:${typeof payload.stepIdx === 'number' ? payload.stepIdx : -1}`;
     } catch { /* malformed input is denied below; the step key stays blank */ }
-    appendFileSync(marker, `${key}\n`);
+    appendFileSync(marker, `${key}\n`, { mode: 0o600 });
     if (await readDenied()) {
       print(READ_DENY);
       return;
