@@ -69,6 +69,8 @@ export interface StartOptions {
   effort?: string;
   label?: string;
   worktree?: boolean;
+  /** The worker may commit in its worktree; omits the do-not-commit line. */
+  commits?: boolean;
   resumeSession?: string;
   transport?: JobSpec['transport'];
   approvalTimeoutMin?: number;
@@ -502,6 +504,7 @@ export class JobManager {
         verifyCommand: options.verify,
         verifyTimeoutMin: options.verifyTimeoutMin ?? 10,
         worktree,
+        commits: options.commits || undefined,
         originalCwd: resolve(options.cwd),
         finalPath: this.store.path(id, 'final'),
         state: 'queued',
@@ -534,6 +537,7 @@ export class JobManager {
             cwd: reusable?.path ?? original.originalCwd ?? original.worktree?.root ?? original.cwd,
             originalCwd: original.originalCwd ?? original.worktree?.root ?? original.cwd,
             worktree: reusable,
+            commits: options.commits ?? original.commits,
             mode: options.mode ?? original.mode,
             model,
             effort,
@@ -1272,7 +1276,7 @@ export class JobManager {
       job.worktreeEscape = undefined;
       const command = this.connector.build({
         ...job,
-        prompt: job.worktree
+        prompt: job.worktree && !job.commits
           ? `${prompt}\n\nDo not commit changes; the orchestrator will collect the patch.`
           : prompt,
       });

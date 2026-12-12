@@ -101,6 +101,7 @@ Launching on an unavailable connector returns the same reason.
 | `timeoutMin` | Positive wall-clock limit. The default is 120 minutes. Cleanup covers descendants. |
 | `stallTimeoutMin`, `onStall` | Defaults to 15 minutes (R10) and `report`. Set the timeout to zero to disable stall detection or set `onStall` to `kill` to stop stalled jobs. |
 | `worktree`, `label` | Request an isolated Git worktree based on `HEAD`. The server sanitizes `label`. |
+| `commits` | With `worktree`: the worker may commit. The server then omits the line "Do not commit changes; the orchestrator will collect the patch." from the prompt. The job keeps the option through follow-ups and retries; `agent_collect` captures the commits. |
 | `resumeSession` | Native session to resume in `cwd`. |
 | `category` | Recorded label for the job. |
 | `handoff` | `{ summary, transcriptPath? }` from the orchestrator. See [Hand-offs](#hand-offs). |
