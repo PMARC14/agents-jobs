@@ -172,7 +172,7 @@ try {
     if (current !== shimSource) {
       fs.mkdirSync(path.dirname(shimPath), { recursive: true, mode: 0o700 });
       const shimTemp = `${shimPath}.${crypto.randomUUID()}.tmp`;
-      fs.writeFileSync(shimTemp, shimSource, { flag: 'wx', mode: 0o644 });
+      fs.writeFileSync(shimTemp, shimSource, { flag: 'wx', mode: 0o600 });
       fs.renameSync(shimTemp, shimPath);
       console.log(`Wrote hook shim ${shimPath}`);
     }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -253,6 +253,20 @@ test('Review 3: the shim treats a missing record as stale only while no hook-see
     mkdirSync(join(f.home, 'jobs', 'pruned-job'), { recursive: true });
     writeFileSync(join(f.home, 'jobs', 'pruned-job', 'hook-seen'), 'c:1\n');
     assert.equal(JSON.parse(run(process.execPath, [shim], env, mcpCall).stdout).decision, 'deny', 'the hook already ran for this job');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('Review 7: the installer writes the hook shim owner-only, as the home tightening expects', () => {
+  const f = fixture();
+  const shim = join(f.home, 'shim', 'agy-pretool.mjs');
+  try {
+    const install = run(bash, [installer], { AGY_HOOKS_CONFIG_PATH: join(f.home, 'hooks.json'), AGY_HOOKS_SHIM_PATH: shim }, '');
+    assert.equal(install.status, 0, install.stderr);
+    // Windows keeps no POSIX mode bits, so the requested mode is also checked in the installer source.
+    assert.match(readFileSync(installer, 'utf8'), /writeFileSync\(shimTemp, shimSource, \{ flag: 'wx', mode: 0o600 \}\)/);
+    if (process.platform !== 'win32') assert.equal(statSync(shim).mode & 0o077, 0, 'no group or other access');
   } finally {
     f.cleanup();
   }
