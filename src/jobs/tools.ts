@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { JobError } from './errors.js';
 
 type ToolSchema = z.ZodType<Record<string, any>>;
 import { JobManager, type StartOptions } from './manager.js';
@@ -54,7 +55,7 @@ export function registerJobTools(
   const checkTransport = (args: unknown) => {
     const value = args && typeof args === 'object' ? (args as { transport?: unknown }).transport : undefined;
     if (single && value !== undefined && value !== single)
-      throw new Error(`${connector.id} does not support transport: ${String(value)}`);
+      throw new JobError('invalid_arguments', `${connector.id} does not support transport: ${String(value)}`);
   };
   const jobId = z
     .string()
@@ -78,8 +79,10 @@ export function registerJobTools(
     if (name !== 'agent' && registry.some(tool => tool.name === name)) return;
     // The launch schema is per connector; every other tool shares one schema across connectors.
     if (name !== 'agent') {
-      if (!sharedSchemas.has(name)) sharedSchemas.set(name, schema);
-      schema = sharedSchemas.get(name)!;
+      // agent_retry's connector enum depends on the registered connectors, so key it by them.
+      const key = name === 'agent_retry' && options.connectorIds ? `${name}:${options.connectorIds.join(',')}` : name;
+      if (!sharedSchemas.has(key)) sharedSchemas.set(key, schema);
+      schema = sharedSchemas.get(key)!;
     }
     registry.push({
       name: name === 'agent' ? `${prefix}_agent` : name,

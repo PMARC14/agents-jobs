@@ -138,7 +138,7 @@ test('each connector gets a launch schema without the options it does not suppor
     // The schema is enforced, not only advertised.
     assert.throws(() => launch.agy.zodSchema.parse({ prompt: 'p', cwd: f.home, effort: 'ultra' }));
     // One transport: the option is gone from the schema, and the tool still refuses another value.
-    await assert.rejects(() => launch.agy.execute({ prompt: 'p', cwd: f.home, transport: 'app-server' }), /does not support transport: app-server/);
+    await assert.rejects(() => launch.agy.execute({ prompt: 'p', cwd: f.home, transport: 'app-server' }), (error: any) => error.reason === 'invalid_arguments' && /does not support transport: app-server/.test(error.message));
     await assert.rejects(() => launch.claude.execute({ prompt: 'p', cwd: f.home, transport: 'app-server' }), /does not support transport: app-server/);
     assert.equal(launch.claude.zodSchema.parse({ prompt: 'p', cwd: f.home, approvals: 'on-request' }).approvals, 'on-request');
     assert.equal(launch.codex.zodSchema.parse({ prompt: 'p', cwd: f.home, effort: 'ultra', transport: 'app-server', approvals: 'on-request' }).effort, 'ultra');
@@ -160,4 +160,18 @@ test('each connector gets a launch schema without the options it does not suppor
     await Promise.all(managers.map(manager => manager.dispose()));
     f.cleanup();
   }
+});
+
+test('agent_retry keeps its connector enum even after a registration without connector IDs', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    const plain: JobTool[] = [];
+    const withIds: JobTool[] = [];
+    registerJobTools(plain, 'retry-plain', manager);
+    registerJobTools(withIds, 'retry-ids', manager, { connectorIds: ['codex', 'agy'] });
+    const retry = withIds.find(tool => tool.name === 'agent_retry')!;
+    const schema: any = toJSONSchema(retry.zodSchema as any, { io: 'input' });
+    assert.deepEqual(schema.properties.connector.enum, ['codex', 'agy']);
+  } finally { await manager.dispose(); f.cleanup(); }
 });
