@@ -416,7 +416,7 @@ export class JobManager {
   async start(
     options: StartOptions,
     followUpOf?: string,
-    internal: { bypassLaunchCap?: boolean } = {}
+    internal: { bypassLaunchCap?: boolean; mergePending?: boolean } = {}
   ) {
     await this.initialize();
     if (this.disposed) throw new Error('Job manager is shutting down');
@@ -531,7 +531,13 @@ export class JobManager {
               : undefined;
           if ((options.mode ?? original.mode) === 'read' && original.verifyCommand)
             throw new Error('verify requires a non-read mode');
-          if (reusable) this.assertWorktreeFree(reusable.path, original.id);
+          if (reusable) this.assertWorktreeFree(reusable.path, original);
+          // A resume that paused on a quota pause before starting is still pending: the new message joins its
+          // prompt and replaces it, whether sent to the pending follow-up or to the job it continues.
+          if (internal.mergePending) {
+            const pending = this.quotaPaused(original) && !original.sessionId ? original : this.pendingSibling(original);
+            if (pending) prompt = `${this.withSteers(pending.id, this.store.read(pending.id, 'prompt')).trimEnd()}\n\n${prompt}`;
+          }
           meta = {
             ...meta,
             connector: original.connector,
@@ -561,7 +567,7 @@ export class JobManager {
           this.store.create(meta, prompt);
           // A follow-up supersedes a paused job's automatic retry, like requeue does.
           if (original.state === 'paused') this.supersede(original, id);
-          if (reusable) this.supersedeQuotaPaused(reusable.path, original.id, id);
+          this.supersedeQuotaPaused(original, id);
         } else {
           meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
           this.store.create(meta, prompt);
@@ -596,10 +602,10 @@ export class JobManager {
   }
 
   /** Must run under the shared lock. Two continuations must never edit one worktree at once. */
-  private assertWorktreeFree(path: string, exceptJobId: string): void {
+  private assertWorktreeFree(path: string, original: JobMeta): void {
     const busy = this.store.list().find(other =>
-      other.id !== exceptJobId && other.worktree?.path === path && !other.worktree.removed &&
-      (other.reserved || (!terminal(other) && !(other.state === 'paused' && (other.pauseCleared || this.quotaPaused(other))))));
+      other.id !== original.id && other.worktree?.path === path && !other.worktree.removed &&
+      (other.reserved || (!terminal(other) && !(other.state === 'paused' && (other.pauseCleared || this.replaceable(other, original))))));
     if (busy) throw new Error(`Job ${busy.id} already continues in this worktree; wait for it to stop or stop it first`);
     if (existsSync(this.collectMark(path)))
       throw new Error('This worktree is being collected; retry after agent_collect returns');
@@ -610,11 +616,24 @@ export class JobManager {
     return job.state === 'paused' && job.reason === 'usage_limit' && !job.reserved && !job.pauseCleared;
   }
 
+  /**
+   * An unstarted quota-paused continuation of the same session on the same connector and worktree. Only such a
+   * job is replaceable: one paused mid-turn, or a retry on another connector, holds work a newer job would drop.
+   */
+  private replaceable(other: JobMeta, original: JobMeta): boolean {
+    const session = original.sessionId ?? original.resumeSession;
+    return this.quotaPaused(other) && !other.sessionId && other.connector === original.connector &&
+      !!session && other.resumeSession === session && other.worktree?.path === original.worktree?.path;
+  }
+
+  private pendingSibling(original: JobMeta): JobMeta | undefined {
+    return this.store.list().find(other => other.id !== original.id && this.replaceable(other, original));
+  }
+
   /** Must run under the shared lock after assertWorktreeFree: retire the quota-paused continuations the new job replaces. */
-  private supersedeQuotaPaused(path: string, exceptJobId: string, replacementId: string): void {
+  private supersedeQuotaPaused(original: JobMeta, replacementId: string): void {
     for (const other of this.store.list())
-      if (other.id !== exceptJobId && other.worktree?.path === path && !other.worktree.removed && this.quotaPaused(other))
-        this.supersede(other, replacementId);
+      if (other.id !== original.id && this.replaceable(other, original)) this.supersede(other, replacementId);
   }
 
   /** Marker that reserves a worktree while agent_collect runs its git calls outside the shared lock. */
@@ -648,27 +667,16 @@ export class JobManager {
     internal: { bypassLaunchCap?: boolean } = {}
   ) {
     await this.initialize();
-    let original = this.store.get(jobId);
+    const original = this.store.get(jobId);
     this.assertSendable(original);
     if (!message.trim()) throw new Error('Follow-up message must not be empty');
-    // A resume that paused on a quota pause before starting is still pending: the new message joins its
-    // prompt and replaces it, whether sent to the pending follow-up or to the job it continues.
-    const pending = this.quotaPaused(original) && !original.sessionId ? original : original.worktree && !original.worktree.removed
-      ? this.store.list().find(other => other.id !== original.id && other.worktree?.path === original.worktree!.path &&
-        this.quotaPaused(other) && !other.sessionId && other.resumeSession && other.resumeSession === original.sessionId)
-      : undefined;
-    if (pending) {
-      message = `${this.store.read(pending.id, 'prompt').trimEnd()}\n\n${message}`;
-      jobId = pending.id;
-      original = pending;
-    }
     if (original.reason === 'question_expired' && original.awaitingInput) {
       message = `The previous turn paused because this question expired:\n${original.awaitingInput.question}\n\nOrchestrator answer:\n${message}`;
     }
     const result = await this.start(
       { ...overrides, prompt: message, cwd: original.cwd },
       jobId,
-      internal
+      { ...internal, mergePending: true }
     );
     return { jobId: result.jobId, state: result.state, model: result.model, effort: result.effort, followUpOf: jobId, ...(result.warning ? { warning: result.warning } : {}) };
   }
@@ -1979,7 +1987,7 @@ export class JobManager {
         );
       if (original.worktree?.removed)
         throw new Error('The worktree was removed; start a new job with the saved prompt');
-      if (original.worktree) this.assertWorktreeFree(original.worktree.path, original.id);
+      if (original.worktree) this.assertWorktreeFree(original.worktree.path, original);
       this.assertLaunchCap();
       const id = randomUUID();
       const meta: JobMeta = {
@@ -2039,7 +2047,7 @@ export class JobManager {
       this.store.create(meta, handoff + this.withSteers(jobId, handoff ? stripHandoff(this.store.read(jobId, 'prompt')) : this.store.read(jobId, 'prompt')));
       // Publishing the replacement and suppressing the original's retry are one critical section.
       if (original.state === 'paused') this.supersede(original, id);
-      if (original.worktree) this.supersedeQuotaPaused(original.worktree.path, original.id, id);
+      this.supersedeQuotaPaused(original, id);
       return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort, capabilities: this.capabilities(meta), warning: this.launchWarning(meta) };
     });
     void this.pump().catch(error => this.logger.warn('Job queue error', error));
