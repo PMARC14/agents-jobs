@@ -1057,7 +1057,8 @@ export class JobManager {
     const peek = this.store.peek();
     if (!peek.some(job => !terminal(job) || job.reserved)) return;
     // detect() can spawn the CLI; ask only when a job is about to start or retry.
-    await this.liftResetPauses();
+    const dueProbes = this.duePauseProbes();
+    if (dueProbes.length) await this.liftResetPauses(dueProbes);
     const now0 = Date.now();
     const activePauses = this.store.pauses().filter(pause => !pause.resetAt || pause.resetAt > now0);
     const aboutToStart = peek.some(job => job.connector === this.connector.id && !job.pauseCleared &&
@@ -1645,12 +1646,15 @@ export class JobManager {
    * pauses, at most once per PAUSE_PROBE_MS, take a fresh usage reading and lift the pause when every window of
    * its pool shows headroom in a snapshot newer than the pause. Unreadable or missing usage keeps the pause.
    */
-  private async liftResetPauses(): Promise<void> {
+  private duePauseProbes(): QuotaPause[] {
     const now = Date.now();
-    const due = this.store.pauses().filter(pause => pause.connector === this.connector.id &&
+    return this.store.pauses().filter(pause => pause.connector === this.connector.id &&
       (!pause.resetAt || pause.resetAt > now) &&
       now - (this.pauseProbes.get(JSON.stringify([pause.scope, pause.model])) ?? 0) >= PAUSE_PROBE_MS);
-    if (!due.length) return;
+  }
+
+  private async liftResetPauses(due: QuotaPause[]): Promise<void> {
+    const now = Date.now();
     for (const pause of due) this.pauseProbes.set(JSON.stringify([pause.scope, pause.model]), now);
     try {
       await this.refreshUsage();
