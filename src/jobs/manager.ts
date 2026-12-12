@@ -1262,7 +1262,7 @@ export class JobManager {
     let workerProcess: RunningProcess | undefined;
     try {
       this.sweepControl(job.id);
-      const prompt = this.store.read(job.id, 'prompt');
+      const prompt = this.withSteers(job.id, this.store.read(job.id, 'prompt'), true);
       try { unlinkSync(join(this.store.dir(job.id), 'question.json')); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       try { unlinkSync(join(this.store.dir(job.id), 'approval.json')); }
@@ -1610,6 +1610,30 @@ export class JobManager {
       }
       if (diff.changed.length || diff.headMoved) job.worktreeEscape = diff;
     } catch (error) { this.logger.warn(`Job ${job.id} worktree escape check failed`, error); }
+  }
+
+  /**
+   * A job that stops and starts again from its prompt (an automatic retry after a quota pause, or agent_retry)
+   * never saw the steers it was sent while running, or it saw them in a run that is gone. Append the ones in
+   * steer.log to the prompt as follow-up instructions. `consume` moves the log aside (steer.delivered.log) after
+   * writing them into the job's own prompt, so a later restart does not repeat them.
+   */
+  private withSteers(id: string, prompt: string, consume = false): string {
+    const log = join(this.store.dir(id), 'steer.log');
+    let messages: string[];
+    try {
+      messages = readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => String(JSON.parse(line).message ?? '')).filter(text => text.trim());
+    } catch { return prompt; }
+    if (!messages.length) return prompt;
+    const joined = `${prompt}\n\nFollow-up instructions from the orchestrator:\n${messages.map(text => `- ${text}`).join('\n')}`;
+    if (consume) {
+      try {
+        atomicWrite(this.store.path(id, 'prompt'), joined);
+        appendFileSync(join(this.store.dir(id), 'steer.delivered.log'), readFileSync(log));
+        unlinkSync(log);
+      } catch (error) { this.logger.warn(`Job ${id} steer log not consumed`, error); }
+    }
+    return joined;
   }
 
   /**
@@ -1967,7 +1991,7 @@ export class JobManager {
       targetConnector?.validateLaunch?.(meta);
       meta.manualRequeue = true;
       meta.requeuedFrom = original.id;
-      this.store.create(meta, handoff + (handoff ? stripHandoff(this.store.read(jobId, 'prompt')) : this.store.read(jobId, 'prompt')));
+      this.store.create(meta, handoff + this.withSteers(jobId, handoff ? stripHandoff(this.store.read(jobId, 'prompt')) : this.store.read(jobId, 'prompt')));
       // Publishing the replacement and suppressing the original's retry are one critical section.
       if (original.state === 'paused') this.supersede(original, id);
       return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort, capabilities: this.capabilities(meta), warning: this.launchWarning(meta) };
