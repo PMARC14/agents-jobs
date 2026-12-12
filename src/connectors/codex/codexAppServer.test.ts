@@ -106,7 +106,7 @@ function setup() {
     command: f.script,
     source: 'explicit-path',
     searchedPaths: [],
-  }));
+  }), undefined, undefined, () => '[]');
   connector.detect = async () => ({ available: true, exe: f.script, version: 'fake' });
   const manager = new JobManager(connector, f.config);
   const messages = (): any[] => {
