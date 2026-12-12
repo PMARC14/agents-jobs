@@ -51,6 +51,7 @@ Call `health` to check which connectors are ready. For agy worker questions, [in
 - [Tools, routing and configuration](docs/agents-jobs.md)
 - [Contribution and CI rules](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
+- [Roadmap](ROADMAP.md)
 
 ## License and attribution
 
