@@ -165,6 +165,8 @@ export interface Connector {
   /** Shared quota scope for a model (omission uses the connector default). Without this hook,
    * model-less quota errors pause the connector and named errors pause that model. */
   quotaPauseScope?(model?: string): string;
+  /** Names of the usage pools a pause of this scope covers; absent means all of the connector's pools. */
+  quotaPausePools?(scope: string): readonly string[];
   /** Background notifications that do not count as worker progress for stall detection. */
   isNoise?(line: string): boolean;
   /** One-line activity summary for a parsed stdout event. Undefined skips the event. */
