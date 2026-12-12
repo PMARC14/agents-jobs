@@ -100,7 +100,7 @@ export function isNotificationResult(data: { origin?: { kind?: unknown } } | nul
  * result arrives with nothing queued. One handler per process.
  */
 export function createClaudeStdinPlan(): StdinPlan {
-  return () => {
+  return context => {
     const queued: string[] = [];
 
     const handler: StdinHandler = (line, stream): StdinAction | void => {
@@ -113,7 +113,9 @@ export function createClaudeStdinPlan(): StdinPlan {
       }
       if (data?.type !== 'result' || isNotificationResult(data)) return;
       const next = queued.shift();
-      if (next !== undefined) return { write: claudeUserLine(next) };
+      // The parser records this turn's result as the job's final after the handler returns; clear it then, so a
+      // later turn that exits without a result is not completed with this one's answer.
+      if (next !== undefined) { queueMicrotask(() => context.emit({ final: undefined })); return { write: claudeUserLine(next) }; }
       return { close: true, done: true };
     };
 
