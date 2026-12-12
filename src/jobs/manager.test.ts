@@ -951,6 +951,86 @@ test('Review 1: a foreign stop or a shutdown during the baseline keeps the worke
   } finally { await manager.dispose(); await other.dispose(); f.cleanup(); }
 });
 
+test('Review 4: a stop or approval request for a job that paused mid-request returns instead of hanging', async () => {
+  const f = fixture();
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await other.initialize();
+    await foreignRunning(f, other, 'pausing-stop');
+    await foreignRunning(f, other, 'pausing-approval', { pendingApproval: approval });
+    const pause = (id: string) => setTimeout(() => other.store.write({ ...other.store.get(id), state: 'paused', reason: 'usage_limit' }), 500);
+    pause('pausing-stop'); pause('pausing-approval');
+    const started = Date.now();
+    const [stop, answer] = await Promise.allSettled([other.cancel('pausing-stop'), other.respond('pausing-approval', 'accept', approval.id)]);
+    assert.equal(stop.status, 'fulfilled');
+    assert.equal(other.store.get('pausing-stop').state, 'killed');
+    assert.equal(other.store.get('pausing-stop').reason, 'cancelled');
+    assert.equal(answer.status, 'rejected');
+    assert.match(String((answer as PromiseRejectedResult).reason), /ended/);
+    assert.ok(Date.now() - started < 10000, 'did not wait for the request to time out');
+    assert.deepEqual(readdirSync(join(other.store.dir('pausing-stop'), 'control')), []);
+    assert.deepEqual(readdirSync(join(other.store.dir('pausing-approval'), 'control')), []);
+  } finally { await other.dispose(); f.cleanup(); }
+});
+
+test('Review 4: a request that lingers after its ack is collected is not applied twice', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    const gate = join(f.home, 'gate');
+    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+    await until(() => owner.store.get(jobId).state === 'running');
+    let applied = 0;
+    (owner as any).cancel = async () => { applied++; };
+    const stored = owner.store.get(jobId);
+    const dir = join(owner.store.dir(jobId), 'control');
+    mkdirSync(dir, { recursive: true });
+    const request = JSON.stringify({ id: 'again', kind: 'stop', targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now(), expiresAt: Date.now() + 60000 });
+    writeFileSync(join(dir, 'again.json'), request);
+    await until(() => existsSync(join(dir, 'again.ack.json')), 'first apply acked');
+    // The caller collected the ack, but the owner could not remove the request (a scanner held it).
+    unlinkSync(join(dir, 'again.ack.json'));
+    writeFileSync(join(dir, 'again.json'), request);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.equal(applied, 1, 'the same request id was applied once');
+    assert.equal(existsSync(join(dir, 'again.ack.json')), false);
+    writeFileSync(gate, '');
+    await until(() => owner.store.get(jobId).state === 'completed');
+  } finally { await owner.dispose(); f.cleanup(); }
+});
+
+test('Review 4: a stop that ends the job and an approval nobody collects leave no ack behind', async () => {
+  const f = fixture();
+  const owner = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await owner.initialize();
+    const gate = join(f.home, 'gate');
+    const run = async (id: string) => {
+      const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+      await until(() => owner.store.get(jobId).state === 'running');
+      const stored = owner.store.get(jobId);
+      const dir = join(owner.store.dir(jobId), 'control');
+      mkdirSync(dir, { recursive: true });
+      const send = (body: object) => writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, ...body, targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now(), expiresAt: Date.now() + 60000 }));
+      return { jobId, dir, send };
+    };
+    // The caller of this stop is gone, so nobody reads an ack.
+    const stopped = await run('s1');
+    stopped.send({ kind: 'stop' });
+    await until(() => owner.store.get(stopped.jobId).state === 'killed');
+    await until(() => !existsSync(join(stopped.dir, 's1.json')));
+    assert.deepEqual(readdirSync(stopped.dir), [], 'a stop that ended the job writes no ack');
+    // An approval request is acked while the job runs; the caller died, so settling sweeps the ack.
+    const approving = await run('p1');
+    approving.send({ kind: 'approval', approvalId: 'nope', decision: 'accept' });
+    await until(() => existsSync(join(approving.dir, 'p1.ack.json')), 'approval request acked');
+    writeFileSync(gate, '');
+    await until(() => owner.store.get(approving.jobId).state === 'completed');
+    assert.deepEqual(readdirSync(approving.dir), []);
+  } finally { await owner.dispose(); f.cleanup(); }
+});
+
 test('Review 5: an approval that expired before the owner applied it is acked expired, not mismatch', async () => {
   const f = fixture();
   const owner = new JobManager(fakeConnector(f.script), f.config);
