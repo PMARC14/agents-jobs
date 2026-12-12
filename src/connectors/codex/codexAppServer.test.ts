@@ -34,7 +34,7 @@ readline.createInterface({input: process.stdin}).on('line', line => {
   const m = JSON.parse(line);
   fs.appendFileSync(log, JSON.stringify(m) + '\n');
   if (m.method === 'initialize') {
-    assert.equal(m.params.clientInfo.name, 'codex-mcp-tool');
+    assert.equal(m.params.clientInfo.name, 'agents-jobs');
     reply(m.id, {userAgent: 'fake'});
   } else if (m.method === 'initialized') {
     assert.equal(m.id, undefined);

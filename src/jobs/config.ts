@@ -10,6 +10,8 @@ export interface JobsConfig {
   wakeHold: boolean;
   /** When false, launch and advancing tools that omit wait return immediately. AGENTS_JOBS_WAIT=0|1 wins; unset returns immediately. */
   defaultWait?: boolean;
+  /** Show a client its own connector's tools (claude_agent to Claude Code, and so on). Default false; AGENTS_JOBS_SHOW_SELF_CONNECTOR=0|1 wins. */
+  showSelfConnector?: boolean;
   /** Minutes between CLI version/sign-in checks and usage probes (AC / battery). */
   usage?: { intervalMin?: number; batteryIntervalMin?: number };
   /** Terminal jobs older than this many days are pruned (startup and hourly). */
@@ -57,6 +59,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   else if (rawWait === true || rawWait === '1' || rawWait === 'true') defaultWait = true;
   else if (rawWait === false || rawWait === '0' || rawWait === 'false') defaultWait = false;
   else throw new Error('AGENTS_JOBS_WAIT must be 0, 1, true or false, and defaultWait must be a boolean');
+  const rawSelf = env.AGENTS_JOBS_SHOW_SELF_CONNECTOR?.trim().toLowerCase();
+  const showSelfConnector = rawSelf ? rawSelf === '1' || rawSelf === 'true' : config.showSelfConnector === true;
   const connectors = config.connectors ?? {};
   const transport = env.AGENTS_JOBS_CODEX_TRANSPORT ?? connectors.codex?.defaultTransport ?? 'app-server';
   if (transport !== 'exec' && transport !== 'app-server')
@@ -87,6 +91,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
     retentionDays,
     wakeHold: config.wakeHold ?? true,
     defaultWait,
+    showSelfConnector,
     connectors,
     usage: config.usage,
     workerEnv,

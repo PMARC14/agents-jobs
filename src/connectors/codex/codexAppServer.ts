@@ -480,7 +480,7 @@ export function buildAppServer(
       id: 1,
       method: 'initialize',
       params: {
-        clientInfo: { name: 'codex-mcp-tool', title: 'Codex jobs', version: '1' },
+        clientInfo: { name: 'agents-jobs', title: 'agents-jobs Codex worker', version: '1' },
         capabilities: null,
       },
     }),

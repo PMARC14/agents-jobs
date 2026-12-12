@@ -299,7 +299,7 @@ export function readLiveCodexUsage(
       JSON.stringify({
         method: 'initialize',
         id: 1,
-        params: { clientInfo: { name: 'codex-mcp-tool', title: 'codex-mcp-tool', version: '1' } },
+        params: { clientInfo: { name: 'agents-jobs', title: 'agents-jobs usage probe', version: '1' } },
       }) + '\n'
     );
   });
