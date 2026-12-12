@@ -9,7 +9,7 @@ import type { Connector } from './connector.js';
 
 const sources = new Map([['codex', { cache: 'fake', connectorId: 'codex', models: ['*'], windows: ['5h'] }]]);
 
-function snapshot(home: string, usedPercent: number, takenAt = Date.now() + 1000) {
+function snapshot(home: string, usedPercent: number, takenAt = Date.now() + 600_000) {
   mkdirSync(join(home, 'cache'), { recursive: true });
   writeFileSync(join(home, 'cache', 'fake-usage.json'), JSON.stringify({
     ok: true, raw: null, takenAt,
@@ -90,7 +90,7 @@ test('a scoped pause lifts on its own scope pool only', async () => {
     const extra = { quotaPausePools: (scope: string) => [scope === '3p' ? 'agy-claude-gpt' : 'agy-gemini'] };
     const { store, manager } = setup(f.script, f.home, f.config, { scope: 'gem' }, extra, pools);
     mkdirSync(join(f.home, 'cache'), { recursive: true });
-    const reading = (used: number) => JSON.stringify({ ok: true, raw: null, takenAt: Date.now() + 1000, parsed: { fiveHour: { usedPercent: used, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } });
+    const reading = (used: number) => JSON.stringify({ ok: true, raw: null, takenAt: Date.now() + 600_000, parsed: { fiveHour: { usedPercent: used, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } });
     writeFileSync(join(f.home, 'cache', 'gem-usage.json'), reading(gem));
     writeFileSync(join(f.home, 'cache', '3p-usage.json'), reading(100));
     try {
