@@ -31,6 +31,32 @@ test('claude registers claude_agent and claude_usage with a capitalized title', 
   }
 });
 
+test('H8: a connector without an OS sandbox says so in its write mode text and launch warning', async () => {
+  const f = fixture();
+  const unsandboxed = new JobManager({ ...fakeConnector(f.script, 'claude'), unsandboxedWrite: true }, f.config);
+  const sandboxed = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    const modeText = async (manager: JobManager, prefix: string) => {
+      const tools: JobTool[] = [];
+      registerJobTools(tools, prefix, manager);
+      return String((toJSONSchema(tools[0].zodSchema, { io: 'input' }) as any).properties.mode.description);
+    };
+    assert.match(await modeText(unsandboxed, 'claude'), /write: edit and run commands with no sandbox/);
+    assert.doesNotMatch(await modeText(unsandboxed, 'claude'), /workspace sandbox/);
+    assert.match(await modeText(sandboxed, 'codex'), /write: edit in workspace sandbox/);
+    const write = await unsandboxed.start({ prompt: JSON.stringify({ text: 'x' }), cwd: f.home, mode: 'write' });
+    assert.match(String(write.warning), /no OS sandbox.*write mode runs shell commands unsandboxed/);
+    const read = await unsandboxed.start({ prompt: JSON.stringify({ text: 'x' }), cwd: f.home });
+    assert.equal(read.warning, undefined, 'only write mode warns');
+    const other = await sandboxed.start({ prompt: JSON.stringify({ text: 'x' }), cwd: f.home, mode: 'write' });
+    assert.equal(other.warning, undefined);
+  } finally {
+    await unsandboxed.dispose();
+    await sandboxed.dispose();
+    f.cleanup();
+  }
+});
+
 test('portable registration exposes prefixed tools with bounded schemas and explicit full mode', async () => {
   const f = fixture();
   const manager = new JobManager(fakeConnector(f.script), f.config);

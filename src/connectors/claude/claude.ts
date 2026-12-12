@@ -37,6 +37,7 @@ export class ClaudeConnector implements Connector {
   /** on-request permission prompts reach the bridge's `approve` tool, which writes the mailbox. */
   readonly approvalMailbox = true;
   readonly defaultTransport = 'exec' as const;
+  readonly unsandboxedWrite = true;
   readonly unsupportedOptions = {
     transport: ['app-server'],
     effort: ['ultra'],

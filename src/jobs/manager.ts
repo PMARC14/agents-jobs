@@ -1596,9 +1596,15 @@ export class JobManager {
   }
 
   private launchWarning(job: JobMeta) {
-    return this.capabilities(job)?.approvals === 'experimental' && job.approvals === 'on-request'
-      ? 'Experimental agy approvals: a missing hook is detected only after one tool call has run; use Codex for approval-dependent work.'
-      : undefined;
+    const warnings = [
+      this.capabilities(job)?.approvals === 'experimental' && job.approvals === 'on-request'
+        ? 'Experimental agy approvals: a missing hook is detected only after one tool call has run; use Codex for approval-dependent work.'
+        : undefined,
+      job.mode === 'write' && this.connectorFor(job.connector)?.unsandboxedWrite
+        ? 'This connector has no OS sandbox: write mode runs shell commands unsandboxed, the same as trusted.'
+        : undefined,
+    ].filter(Boolean);
+    return warnings.length ? warnings.join(' ') : undefined;
   }
 
   private summary(job: JobMeta) {
