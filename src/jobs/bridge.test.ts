@@ -43,7 +43,8 @@ process.stdin.on('end', async () => {
     await client.connect(transport);
     console.log(JSON.stringify({type:'thread.started',thread_id:'fake-bridge-session'}));
     const tools = await client.listTools();
-    if (tools.tools.length !== 2) throw new Error('bridge tools missing');
+    // agy read jobs also list search_files.
+    if (!['report_progress','ask_orchestrator'].every(name => tools.tools.some(tool => tool.name === name))) throw new Error('bridge tools missing');
     await client.callTool({name:'report_progress',arguments:{note:opts.note || 'Milestone reached'}});
     const result = await client.callTool({name:'ask_orchestrator',arguments:{question:opts.question || 'Which option?',options:['A','B'],timeoutSec:opts.timeoutSec || 20}});
     (await import('node:fs')).writeFileSync(process.argv[3] + '/post-question-' + process.argv[4], 'continued');

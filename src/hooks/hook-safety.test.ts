@@ -79,6 +79,10 @@ test('installed shim denies only an identified on-request job when the hook cann
     assert.equal(JSON.parse(readCall(JSON.stringify({ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'docs' } } })).stdout).decision, 'deny', 'read: other MCP server');
     assert.equal(JSON.parse(readCall('not json').stdout).decision, 'deny', 'read: unparseable call');
     assert.equal(readCall(call()).stdout, '', 'read: a file read stays no opinion');
+    const direct = (name: string) => readCall(JSON.stringify({ toolCall: { name, args: {} } })).stdout;
+    assert.equal(direct('mcp_agent_bridge_search_files'), '', 'read: bridge search stays no opinion');
+    for (const name of ['mcp_agent_bridge_search_files_all', 'mcp_agent_bridge_approve', 'mcp_docs_search_files'])
+      assert.equal(JSON.parse(direct(name)).decision, 'deny', `read: ${name}`);
     const denied = shimRun({ AGENT_JOB_ID: onRequest.id, AGENTS_JOBS_HOME: f.home });
     assert.equal(denied.status, 0, denied.stderr);
     assert.equal(JSON.parse(denied.stdout).decision, 'deny');
@@ -112,9 +116,15 @@ test('read agy jobs are denied MCP calls to servers other than the worker bridge
         assert.equal(JSON.parse(result.stdout).decision, 'deny', `${approvals}: ${input}`);
       }
       assert.equal(JSON.parse(run(process.execPath, [entry, 'hook', 'agy-pretool'], env, 'x'.repeat(16)).stdout).decision, 'deny', 'unparseable calls are denied in read');
-      assert.equal(JSON.parse(run(process.execPath, [entry, 'hook', 'agy-pretool'], env, JSON.stringify({ toolCall: { name: 'mcp_agent_bridge_docs_search', args: {} } })).stdout).decision, 'deny', 'only the two bridge tools pass');
-      const bridge = run(process.execPath, [entry, 'hook', 'agy-pretool'], env, mcp('agent_bridge', 'report_progress'));
-      assert.notEqual(bridge.stdout && JSON.parse(bridge.stdout).decision, 'deny', 'the bridge stays available');
+      const direct = (name: string) => JSON.stringify({ toolCall: { name, args: {} } });
+      for (const name of ['mcp_agent_bridge_docs_search', 'mcp_agent_bridge_search_files_all', 'mcp_agent_bridge_approve', 'mcp_docs_search_files'])
+        assert.equal(JSON.parse(run(process.execPath, [entry, 'hook', 'agy-pretool'], env, direct(name)).stdout).decision, 'deny', `${approvals}: ${name}`);
+      for (const input of [mcp('agent_bridge', 'report_progress'), mcp('agent_bridge', 'search_files'), direct('mcp__agent_bridge__search_files')]) {
+        // The on-request policy auto-allows only the call_mcp_tool form; the direct name would wait for approval.
+        if (approvals === 'on-request' && input.includes('mcp__')) continue;
+        const bridge = run(process.execPath, [entry, 'hook', 'agy-pretool'], env, input);
+        assert.notEqual(bridge.stdout && JSON.parse(bridge.stdout).decision, 'deny', `${approvals}: ${input}`);
+      }
     }
     // Write jobs keep the user's servers (no opinion without approvals).
     const write = meta(f.home, { id: 'write-never', connector: 'agy', mode: 'write', approvals: 'never', state: 'running' });
