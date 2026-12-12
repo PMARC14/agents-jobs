@@ -29,6 +29,7 @@ import { executeJobWatch, needsJobWatch } from './job-watch-progress.js';
 import { registerMcpTasks, TaskStdioTransport, taskCapabilities } from './mcp-tasks.js';
 import { toolErrorResult } from './errors.js';
 import { JobError } from '../jobs/errors.js';
+import { hiddenForCurrentClient, setClientName } from './self-connector.js';
 
 const capabilities = {
   tools: {},
@@ -46,6 +47,12 @@ const server = new Server(
   }
 );
 installRequestErrorReporting(server);
+const prefixOf = (id: string) => connectors.find(entry => entry.id === id)?.prefix;
+server.oninitialized = () => {
+  const name = server.getClientVersion()?.name;
+  setClientName(name);
+  Logger.debug(`client: ${name ?? 'unknown'}; hidden tools: ${[...hiddenForCurrentClient(prefixOf)].join(', ') || 'none'}`);
+};
 const mcpTasks = registerMcpTasks(
   server,
   connectors.map(entry => entry.prefix),
@@ -125,7 +132,8 @@ server.setRequestHandler(
 server.setRequestHandler(
   ListToolsRequestSchema,
   async (_request: ListToolsRequest): Promise<{ tools: Tool[] }> => {
-    return { tools: getToolDefinitions() as unknown as Tool[] };
+    const hidden = hiddenForCurrentClient(prefixOf);
+    return { tools: getToolDefinitions().filter(tool => !hidden.has(tool.name)) as unknown as Tool[] };
   }
 );
 
@@ -134,6 +142,8 @@ server.setRequestHandler(
   CallToolRequestSchema,
   async (request: CallToolRequest, extra): Promise<CallToolResult | CreateTaskResult> => {
     const toolName: string = request.params.name;
+    if (hiddenForCurrentClient(prefixOf).has(toolName))
+      throw new JobError('unknown_tool', `${toolName} is hidden from this client, which has its own native subagents; set showSelfConnector (or AGENTS_JOBS_SHOW_SELF_CONNECTOR=1) to use it`);
 
     if (request.params.task !== undefined) {
       return mcpTasks.call(toolName, request.params.arguments || {}, request.params._meta);
