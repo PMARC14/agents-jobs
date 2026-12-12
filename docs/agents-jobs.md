@@ -45,7 +45,7 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 | `agent_result` | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line. `waitSec` is 0–10. Marks stopped output collected. |
 | `agent_follow` | Wait for the next stop, pause, question or approval. `maxWaitSec` defaults to 1800 seconds and allows up to 7200. |
 | `agent_message` | Steer a running worker or resume a stopped native session as a new job. See [Messages and input](#messages-and-input). A stopped or question-expired job resumes as a new follow-up job that inherits its session and settings (optional `mode`, `model`, `effort`, `timeoutMin` override them). |
-| `agent_answer` | Answer with `answer` and optional `qid`, or respond to a pending approval with `decision`. Accepts `wait`. |
+| `agent_answer` | Answer with `answer` and optional `qid`, or respond to a pending approval with `decision` and its `approvalId`. Accepts `wait`. |
 | `agent_stop` | Stop an owned process tree. Allow 30 seconds for Windows cleanup (10 elsewhere), plus up to 3 seconds for native interruption, and report unconfirmed cleanup (R1). |
 | `agent_list` | List recent jobs across connectors. The default is 50 and the maximum is 100. |
 | `agent_read` | Page saved `prompt`, `stdout`, `stderr`, `final`, `patch`, `verify`, `reasoning` or `notes`. |
@@ -156,7 +156,7 @@ Set `approvals` to select the job's policy within the transport's capabilities. 
 
 Codex `app-server` steers mid-turn. Agy queues `stream-json` user turns. Queued jobs reject messages. Messages return immediately while steering, and messages resuming stopped jobs return an MCP task for Tasks clients and otherwise return at once, unless `wait: true` or `defaultWait` waits for the next event. Mode, model, effort and timeout overrides apply only to resumed jobs. Expired-question cleanup finishes before a continuation starts.
 
-Pending questions and approvals require `agent_answer` with exactly one of `answer` or `decision` (`accept`, `acceptForSession`, `decline`, `cancel`). Codex native user-input requests and MCP elicitations share the bridge question mailbox:
+Pending questions and approvals require `agent_answer` with exactly one of `answer` or `decision` (`accept`, `acceptForSession`, `decline`, `cancel`). A `decision` for a pending approval must also carry its `approvalId` (the `id` in `pendingApproval`). The manager and each transport (Codex app-server, the agy and Claude mailbox) check it against the current pending approval just before delivery and refuse a missing or different id with an error, so a late decision for an expired approval cannot answer the next one. Codex native user-input requests and MCP elicitations share the bridge question mailbox:
 
 - Question claims prevent competing askers. Stale IDs return an error.
 - A complete answer or expiry wins one immutable per-question decision file. Readers use that decision even if its compatibility mailbox was not written before a crash. Identical answers are idempotent. A different answer returns an error.

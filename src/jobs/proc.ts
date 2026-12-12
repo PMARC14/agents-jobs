@@ -455,7 +455,7 @@ export interface ProcessOutcome {
 export interface RunningProcess {
   done: Promise<ProcessOutcome>;
   steer?: (message: string) => Promise<SteerResult>;
-  respond?: (decision: ApprovalDecision) => void;
+  respond?: (decision: ApprovalDecision, approvalId?: string | number) => void;
   stop(reason?: 'cancel' | 'timeout'): Promise<ProcessOutcome>;
 }
 
@@ -716,10 +716,10 @@ export function startProcess(options: {
       }
       return action;
     } } : {}),
-    ...(inputHandler?.onRespond ? { respond: (decision: ApprovalDecision) => {
+    ...(inputHandler?.onRespond ? { respond: (decision: ApprovalDecision, approvalId?: string | number) => {
       if (closed || outcome || !child?.stdin?.writable || child.stdin.destroyed || child.stdin.writableEnded)
         throw new JobInputClosedError('Job input has closed');
-      applyInput(inputHandler.onRespond!(decision));
+      applyInput(inputHandler.onRespond!(decision, approvalId));
     } } : {}),
     async stop(reason = 'cancel') {
       if (closed) return done;
