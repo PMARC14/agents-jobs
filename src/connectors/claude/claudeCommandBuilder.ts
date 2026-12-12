@@ -87,6 +87,14 @@ export function bridgeMcpConfig(opts: {
 }
 
 /**
+ * The synthetic `result` the CLI emits for a background-task notification (for example `unfinished_at_resume`
+ * on a resumed session). It ends no turn of ours; treating it as the answer closed stdin before the prompt ran.
+ */
+export function isNotificationResult(data: { origin?: { kind?: unknown } } | null | undefined): boolean {
+  return data?.origin?.kind === 'task-notification';
+}
+
+/**
  * Stdin plan: stdin stays open while a turn runs. A steer is queued and written
  * as the next user turn after the running turn's result; stdin closes once a
  * result arrives with nothing queued. One handler per process.
@@ -103,7 +111,7 @@ export function createClaudeStdinPlan(): StdinPlan {
       } catch {
         return;
       }
-      if (data?.type !== 'result') return;
+      if (data?.type !== 'result' || isNotificationResult(data)) return;
       const next = queued.shift();
       if (next !== undefined) return { write: claudeUserLine(next) };
       return { close: true, done: true };
