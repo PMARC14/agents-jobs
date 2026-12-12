@@ -23,5 +23,7 @@ test('a job paused by a usage limit says until when and how to override', async 
     assert.ok(progressMessage(manager, store.get('queued')).includes('Paused by a usage limit'));
     assert.equal(pauseNote({ state: 'paused', reason: 'question_expired' }), undefined);
     assert.equal(pauseNote({ state: 'running' }), undefined);
+    // A collected pause never retries, so it promises no re-check.
+    assert.equal(pauseNote({ ...store.get('queued'), pauseCleared: true }), undefined);
   } finally { await manager.dispose(); f.cleanup(); }
 });
