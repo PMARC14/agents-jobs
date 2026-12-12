@@ -752,12 +752,22 @@ test('policy marks agents MCP calls for approval in every mode, including full',
         assert.equal(result.kind, 'permissions');
       }
       // Worker bridge remains allowed in every mode.
+      for (const ToolName of ['ask_orchestrator', 'report_progress', 'search_files'])
+        assert.equal(
+          classifyAgyCall(
+            { ...job, mode },
+            { toolCall: { name: 'call_mcp_tool', args: { ServerName: 'agent_bridge', ToolName } } }
+          ).allowed,
+          true,
+          `${mode} ${ToolName}`
+        );
+      // No other bridge tool is auto-allowed.
       assert.equal(
         classifyAgyCall(
           { ...job, mode },
-          { toolCall: { name: 'call_mcp_tool', args: { ServerName: 'agent_bridge', ToolName: 'ask_orchestrator' } } }
+          { toolCall: { name: 'call_mcp_tool', args: { ServerName: 'agent_bridge', ToolName: 'search_files_all' } } }
         ).allowed,
-        true
+        mode === 'full'
       );
       // Unrelated MCP servers follow normal mode rules (only auto-allowed in full).
       assert.equal(

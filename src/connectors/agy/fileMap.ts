@@ -2,8 +2,8 @@ import { readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
-/** Folders never listed: VCS data, dependencies, build output and caches. */
-const SKIP_DIRS = new Set([
+/** Folders never listed or searched: VCS data, dependencies, build output and caches. */
+export const SKIP_DIRS = new Set([
   '.git',
   '.hg',
   '.svn',
@@ -87,7 +87,7 @@ export function fileMapSection(root: string, options?: FileMapOptions): string {
   if (!files.length) return '';
   const note = truncated ? ' (truncated; ask the orchestrator for other paths)' : '';
   return (
-    `Files under the working folder ${root}${note}. There is no directory-listing or search tool: ` +
+    `Files under the working folder ${root}${note}. There is no directory-listing tool: ` +
     `open files from this list with read_file (relative to the working folder).\n` +
     files.join('\n') +
     '\n\n'

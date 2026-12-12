@@ -388,6 +388,9 @@ test('bridge preamble requires a global entry; worker identity is supplied only 
     writeFileSync(configPath, original);
     const command = c.build(job);
     assert.match(command.stdin, /ask_orchestrator/);
+    assert.match(c.build({ ...job, mode: 'read' }).stdin, /search_files/);
+    for (const mode of ['write', 'trusted', 'full'] as const)
+      assert.doesNotMatch(c.build({ ...job, mode }).stdin, /search_files/, mode);
     assert.equal(command.env.AGENT_JOB_ID, job.id);
     assert.equal(command.env.AGENTS_JOBS_HOME, cwd);
     assert.equal(command.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');

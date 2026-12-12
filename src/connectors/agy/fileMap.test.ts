@@ -69,7 +69,7 @@ test('read-mode first turn carries the file map before the prompt; other modes a
   try {
     const read = turn({ mode: 'read', workingDir: root });
     assert.match(read, /^This is a read-only task/);
-    assert.match(read, /no directory-listing or search tool/);
+    assert.match(read, /no directory-listing tool/);
     assert.ok(read.indexOf('src/lib/b.ts') < read.indexOf('THE PROMPT'));
     assert.ok(read.endsWith('THE PROMPT'));
     assert.ok(!read.includes('node_modules'));
