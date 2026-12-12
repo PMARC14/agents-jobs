@@ -912,6 +912,45 @@ test('Review 2: a late decision naming an expired approval does not answer the q
   } finally { await other.dispose(); f.cleanup(); }
 });
 
+test('Review 1: a foreign stop or a shutdown during the baseline keeps the worker from launching', async () => {
+  const f = fixture();
+  const log = join(f.home, 'worker.log');
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const other = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    await other.initialize();
+    manager.store.create(meta(f.home, { id: 'r1-stop' }), JSON.stringify({ log }));
+    let stopping: Promise<unknown> | undefined;
+    (manager as any).recordBaseline = async (job: { id: string }) => {
+      // The reserved job is not ours to end directly, so the foreign server leaves a request in control/.
+      stopping = other.cancel(job.id);
+      stopping.catch(() => {});
+      await until(() => (manager as any).pendingStop(job.id) !== undefined, 'the stop request was written');
+    };
+    await (manager as any).pump();
+    await stopping;
+    const stored = manager.store.get('r1-stop');
+    assert.equal(stored.state, 'killed');
+    assert.equal(stored.reason, 'cancelled');
+    assert.equal(stored.reserved, false);
+    assert.equal((manager as any).active.has('r1-stop'), false);
+    assert.deepEqual(readdirSync(join(manager.store.dir('r1-stop'), 'control')), []);
+
+    await other.dispose(); // A live sibling would take the handed-back job.
+    manager.store.create(meta(f.home, { id: 'r1-down' }), JSON.stringify({ log }));
+    (manager as any).recordBaseline = async () => { (manager as any).disposed = true; };
+    await (manager as any).pump();
+    const down = manager.store.get('r1-down');
+    assert.equal(down.state, 'queued');
+    assert.equal(down.reserved, false);
+    assert.equal(down.owner, undefined);
+    assert.equal((manager as any).active.has('r1-down'), false);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(existsSync(log), false, 'the worker must never have started');
+  } finally { await manager.dispose(); await other.dispose(); f.cleanup(); }
+});
+
 test('Review 5: an approval that expired before the owner applied it is acked expired, not mismatch', async () => {
   const f = fixture();
   const owner = new JobManager(fakeConnector(f.script), f.config);

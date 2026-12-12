@@ -822,6 +822,21 @@ export class JobManager {
   /** Request ids being applied; a later tick must not apply one twice. */
   private readonly controlling = new Set<string>();
 
+  /** The id of an unexpired stop request addressed to this manager, if any. */
+  private pendingStop(jobId: string): string | undefined {
+    const dir = this.controlDir(jobId);
+    let names: string[];
+    try { names = readdirSync(dir); } catch { return undefined; }
+    for (const name of names) {
+      if (!name.endsWith('.json') || name.endsWith('.ack.json')) continue;
+      try {
+        const request = JSON.parse(readFileSync(join(dir, name), 'utf8')) as ControlRequest;
+        if (request.kind === 'stop' && Date.now() < request.expiresAt && request.targetOwner && sameOwner(request.targetOwner.owner, this.owner) && request.targetOwner.managerId === this.id) return request.id;
+      } catch { /* Half-written or gone. */ }
+    }
+    return undefined;
+  }
+
   /**
    * Caller side of cross-server control: write one uniquely named request addressed to the job's owner and
    * poll for the ack of that request until it expires. Resolves with an `applied` or `expired` ack; a
@@ -916,13 +931,16 @@ export class JobManager {
     }
   }
 
-  /** Drops control files a caller never collected (it gave up or died). Run when a job launches or settles. */
-  private sweepControl(jobId: string): void {
+  /**
+   * Drops control files a caller never collected (it gave up or died): the old ones when a job launches,
+   * all of them when it ends or settles, since no request can apply to a job that has no process.
+   */
+  private sweepControl(jobId: string, all = false): void {
     const dir = this.controlDir(jobId);
     try {
       for (const name of readdirSync(dir)) {
         const file = join(dir, name);
-        try { if (Date.now() - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000) unlinkSync(file); } catch { /* Gone already. */ }
+        try { if (all || Date.now() - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000) unlinkSync(file); } catch { /* Gone already. */ }
       }
     } catch { /* No control folder. */ }
   }
@@ -1161,7 +1179,19 @@ export class JobManager {
             let stored: JobMeta | undefined;
             try { stored = this.store.get(job.id); } catch { /* Removed meanwhile. */ }
             // Otherwise cancel() already ended the record and released its reservation.
-            if (stored && stored.state === 'queued' && stored.reserved && this.owns(stored)) this.launch(job);
+            if (!(stored && stored.state === 'queued' && stored.reserved && this.owns(stored))) continue;
+            // A foreign stop cannot end a reserved job directly; it leaves a request for this server. A
+            // shutting-down server hands the job back instead of starting a worker it would stop at once.
+            if (this.disposed) {
+              this.store.write({ ...stored, state: 'queued', reserved: false, owner: undefined, managerId: undefined });
+              continue;
+            }
+            if (this.pendingStop(job.id)) {
+              this.store.save({ ...stored, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() }, this.owner);
+              this.sweepControl(job.id, true);
+              continue;
+            }
+            this.launch(job);
           }
         });
       }
