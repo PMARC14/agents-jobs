@@ -1516,6 +1516,10 @@ export class JobManager {
     } else if (outcome.kind === 'error' || outcome.code !== 0 || event.error) {
       job.state = 'failed';
       job.reason = job.approvalReason ?? (outcome.kind === 'error' ? 'spawn_error' : 'cli_error');
+    } else if (this.connector.requiresResult && event.final === undefined) {
+      job.state = 'failed';
+      job.reason = 'no_result';
+      job.error = 'Claude exited without a final result; resume the session to continue';
     } else {
       job.state = 'completed';
       job.reason = job.approvalReason;

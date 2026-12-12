@@ -138,6 +138,8 @@ export interface Connector {
   readonly loginHint?: string;
   readonly usagePools?: Readonly<Record<string, UsagePoolSource>>;
   readonly capabilities: ConnectorCapabilities;
+  /** A clean exit with no final event fails the job as `no_result` (the CLI died mid-run). */
+  readonly requiresResult?: boolean;
   capabilitiesFor?(job: Pick<JobSpec, 'transport'>): ConnectorCapabilities;
   normalizeOptions?(options: Pick<JobSpec, 'model' | 'effort'>): Pick<JobSpec, 'model' | 'effort'>;
   validateLaunch?(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>): void;
