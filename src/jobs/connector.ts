@@ -121,6 +121,9 @@ export type ConnectorDetectState = 'cli_missing' | 'cli_unusable' | 'needs_login
 export interface UsagePoolSource {
   /** Cache name before the `-usage.json` suffix. */
   readonly cache: string;
+  /** Model patterns and windows of the default pool; a `models.json` pool of the same name replaces it. */
+  readonly models?: readonly string[];
+  readonly windows?: readonly string[];
   /** Flat snapshots need no selector. */
   window?(parsed: any, key: 'fiveHour' | 'weekly'): { usedPercent: number; resetsAt: number } | undefined;
 }

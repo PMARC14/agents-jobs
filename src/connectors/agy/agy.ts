@@ -22,9 +22,11 @@ import {
 const QUOTA_PATTERN =
   /\b(?:resource[ _]exhausted|resource has been exhausted|quota(?:\s+for\b[^.\n]{0,80})?\s+(?:exceeded|exhausted|reached|depleted|limit)|(?:individual|model|api|daily|hourly|weekly)\s+quota|rate[ _-]?limit(?:ed|s|\s+(?:exceeded|reached|hit))?|usage\s+limit|too\s+many\s+requests|(?:error|code|status|http)[\s:=]+429|429\s+(?:too\s+many\s+requests|rate[ _-]?limit|resource[ _]exhausted|quota))\b/i;
 const DENIED_PATTERN = /no output produced.*auto-denied/i;
-function usagePool(short: string): UsagePoolSource {
+function usagePool(short: string, models: string[]): UsagePoolSource {
   return {
     cache: 'agy',
+    models,
+    windows: ['5h', 'weekly'],
     window: (parsed, key) => Array.isArray(parsed.groups)
       ? parsed.groups.find((group: UsageGroup | null) => group?.short === short)?.[key]
       : undefined,
@@ -61,8 +63,8 @@ export class AgyConnector implements Connector {
   readonly label = 'agy';
   readonly loginHint = 'Run `agy` once interactively to sign in, then call health again.';
   readonly usagePools = {
-    'agy-gemini': usagePool('gem'),
-    'agy-claude-gpt': usagePool('3p'),
+    'agy-gemini': usagePool('gem', ['gemini-*']),
+    'agy-claude-gpt': usagePool('3p', ['claude-*', 'gpt-*']),
   };
   readonly capabilities = { steering: 'next-turn', approvals: 'experimental', resume: true } as const;
   /** The approval hook writes the mailbox. */

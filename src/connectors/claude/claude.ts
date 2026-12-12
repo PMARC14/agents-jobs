@@ -31,7 +31,7 @@ export class ClaudeConnector implements Connector {
   readonly id = 'claude';
   readonly label = 'Claude';
   readonly loginHint = 'Run `claude` once interactively and sign in with /login, then call health again.';
-  readonly usagePools = { claude: { cache: 'claude' } };
+  readonly usagePools = { claude: { cache: 'claude', models: ['*'], windows: ['5h', 'weekly'] } };
   readonly capabilities = { steering: 'next-turn', approvals: 'native', resume: true } as const;
   /** on-request permission prompts reach the bridge's `approve` tool, which writes the mailbox. */
   readonly approvalMailbox = true;

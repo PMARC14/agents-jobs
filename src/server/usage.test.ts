@@ -52,3 +52,30 @@ test('usage scheduling reports active pool counts without estimating costs', asy
     f.cleanup();
   }
 });
+
+test('usage reports configured pools that match the connector\'s registry models, beside its declared pools', async () => {
+  const f = fixture();
+  const previous = process.env.AGENTS_JOBS_HOME;
+  process.env.AGENTS_JOBS_HOME = f.home;
+  try {
+    writeFileSync(join(f.home, 'models.json'), JSON.stringify({
+      pools: {
+        local: { models: ['llama-*'], windows: ['5h'] },
+        other: { models: ['mistral-*'], windows: ['5h'] },
+        'codex-lab': { models: ['gpt-lab-*'], windows: ['weekly'] },
+      },
+      categories: { light: { codex: 'llama-3', effort: 'low' } },
+    }));
+    const entry: ConnectorEntry = {
+      id: 'codex', prefix: 'codex', connector: new CodexConnector(), unsupported: {},
+      async usage() { return { available: true }; },
+    };
+    const report = JSON.parse(await createUsageTool(entry).execute({}) as string);
+    assert.deepEqual(report.scheduling.windows.map((w: any) => `${w.pool} ${w.window}`), ['local 5h', 'codex-lab weekly', 'codex 5h', 'codex weekly']);
+    assert.equal(report.scheduling.windows[0].observed.state, 'unavailable');
+  } finally {
+    if (previous === undefined) delete process.env.AGENTS_JOBS_HOME;
+    else process.env.AGENTS_JOBS_HOME = previous;
+    f.cleanup();
+  }
+});
