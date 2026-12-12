@@ -104,7 +104,7 @@ export class CodexConnector implements Connector {
       : this.capabilities;
   }
   /** Fallback; health reports the registry's frontier-review model when there is one. */
-  readonly reviewModel = MODELS.GPT6_2_ASTRA;
+  readonly reviewModel = MODELS.GPT6_3_ASTRA;
   readonly defaultTransport = 'app-server' as const;
 
   normalizeOptions(options: Pick<JobSpec, 'model' | 'effort'>) {

@@ -1,6 +1,6 @@
 export const CLAUDE_EXE = 'claude';
 export const DEFAULT_MODEL = 'sonnet';
-export const MODEL_ALIASES = ['opus', 'sonnet', 'haiku'] as const;
+export const MODEL_ALIASES = ['fable', 'opus', 'sonnet', 'haiku'] as const;
 /** One plain token starting with a letter or digit: aliases, `[1m]` suffixes, full and provider model IDs. */
 export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:[\]@-]*$/;
 /** Other vendors' model IDs: `claude` cannot run these, so reject them before launch. */

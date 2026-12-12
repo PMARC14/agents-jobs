@@ -225,7 +225,7 @@ test('claude: health lists the model aliases', () =>
     });
     const health = await connector.health();
     assert.equal(health.available, true);
-    assert.deepEqual(health.models, ['opus', 'sonnet', 'haiku']);
+    assert.deepEqual(health.models, ['fable', 'opus', 'sonnet', 'haiku']);
   }));
 
 test('claude: usage reports both windows from the shared cache', () =>
