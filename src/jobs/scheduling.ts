@@ -69,7 +69,10 @@ export function registryReviewModel(home: string, connector: string): string | u
 
 /** Prefer declared pools for model matches. A model-less launch uses the pool named for its connector. */
 export function poolsFor(home: string, sources: UsagePoolLookup, connector: string, model?: string): Pool[] {
-  const { configured, defaults } = loadPools(home, sources);
+  return resolvePools(loadPools(home, sources), sources, connector, model);
+}
+
+function resolvePools({ configured, defaults }: { configured: Pool[]; defaults: Pool[] }, sources: UsagePoolLookup, connector: string, model?: string): Pool[] {
   if (!model) return [...configured, ...defaults].filter(pool => pool.name === connector);
   // Configured pools the connector declares win, then configured pools named for it (`claude-team`),
   // then its remaining defaults, then any other configured match. A pool another connector declares
@@ -81,6 +84,27 @@ export function poolsFor(home: string, sources: UsagePoolLookup, connector: stri
   const found = configured.filter(declared).find(hits) ?? configured.filter(named).find(hits)
     ?? defaults.filter(declared).find(hits) ?? configured.filter(pool => !foreign(pool)).find(hits);
   return found ? [found] : [];
+}
+
+/**
+ * Names of the pools a connector's usage report covers, from one read of `models.json`: pools the connector
+ * declares, pools named for it, and the pool each of its registry models resolves to, as a launch would.
+ */
+export function poolNamesFor(home: string, sources: UsagePoolLookup, connector: string): string[] {
+  const loaded = loadPools(home, sources);
+  const categories = readJson(join(home, 'models.json'))?.categories;
+  const models = new Set<string>();
+  if (categories && typeof categories === 'object') {
+    for (const category of Object.values<any>(categories)) {
+      const entry = category?.[connector];
+      for (const model of Array.isArray(entry) ? entry : [entry]) if (typeof model === 'string' && model) models.add(model);
+    }
+  }
+  const names = new Set<string>();
+  for (const pool of [...loaded.configured, ...loaded.defaults])
+    if (sources.get(pool.name)?.connectorId === connector || pool.name === connector || pool.name.startsWith(`${connector}-`)) names.add(pool.name);
+  for (const model of models) for (const pool of resolvePools(loaded, sources, connector, model)) names.add(pool.name);
+  return [...names];
 }
 
 const windowKey = (window: string) => (window === '5h' ? 'fiveHour' : window === 'weekly' ? 'weekly' : undefined);
