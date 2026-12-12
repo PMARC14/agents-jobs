@@ -137,8 +137,18 @@ export function compactDiagnostics(stderr: string, stdout: string): string {
   return lines.join('\n').slice(-4000);
 }
 
-/** A request to the server that owns a running job (`control.json` in the job folder). */
-type ControlRequest = { kind: 'stop'; requestedAt: number } | { kind: 'approval'; requestedAt: number; approvalId: string | number; decision: ApprovalDecision };
+/**
+ * A request to the server that owns a running job: `control/<id>.json` in the job folder, answered by
+ * `control/<id>.ack.json`. Only the owner named in `targetOwner` acts on it, and only before `expiresAt`.
+ */
+type ControlRequest = {
+  id: string;
+  targetOwner: { owner: Owner; managerId?: string };
+  requestedAt: number;
+  expiresAt: number;
+} & ({ kind: 'stop' } | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision });
+type ControlAck = { id: string; status: 'applied' | 'expired' | 'mismatch' | 'error'; error?: string; ackedAt: number };
+type ControlBody = { kind: 'stop' } | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision };
 /** A request older than its caller's wait is void: the caller has already reported failure. */
 const CONTROL_STOP_WAIT_MS = KILL_TIMEOUT_MS + 5000;
 const CONTROL_APPROVAL_WAIT_MS = 15000;
@@ -788,13 +798,9 @@ export class JobManager {
     if (foreign) {
       // A native approval needs the worker's process: the owning server applies it.
       if (job.state !== 'running' || !job.pendingApproval) throw new Error('No pending approval for this running job');
-      const approvalId = job.pendingApproval.id;
-      atomicWrite(this.controlPath(jobId), JSON.stringify({ kind: 'approval', requestedAt: Date.now(), approvalId, decision } satisfies ControlRequest));
-      if (!(await this.awaitForeign(jobId, current => current.pendingApproval?.id !== approvalId, CONTROL_APPROVAL_WAIT_MS))) {
-        try { unlinkSync(this.controlPath(jobId)); } catch { /* The owner consumed it. */ }
-        throw new Error('The owning server did not apply the decision in time; check agent_status');
-      }
-      return { responded: true };
+      const ack = await this.requestControl(jobId, { kind: 'approval', approvalId: job.pendingApproval.id, decision },
+        CONTROL_APPROVAL_WAIT_MS, 'The owning server did not apply the decision in time; check agent_status');
+      return ack.status === 'applied' ? { responded: true } : expired;
     }
     if (job.state !== 'running' || !job.pendingApproval || !active?.process.respond || active.cancelled)
       throw new Error('No pending approval for this running job');
@@ -803,32 +809,110 @@ export class JobManager {
   }
 
   // Must run under the shared lock after the replacement exists. Quota pauses are independent.
-  private controlPath(jobId: string): string { return join(this.store.dir(jobId), 'control.json'); }
-  /** Requests being applied; the file stays until done, so a later tick must not apply it twice. */
+  private controlDir(jobId: string): string { return join(this.store.dir(jobId), 'control'); }
+  /** Request ids being applied; a later tick must not apply one twice. */
   private readonly controlling = new Set<string>();
 
   /**
-   * Owner side of cross-server control: a server that does not own a running job writes one request
-   * into `control.json`, and the owner applies it on its next tick.
+   * Caller side of cross-server control: write one uniquely named request addressed to the job's owner and
+   * poll for the ack of that request until it expires. Resolves with an `applied` or `expired` ack; a
+   * mismatch or error ack, a job that ended (a stop counts as done), a dead owner and a timeout reject.
+   * A timeout unlinks only this caller's request file.
+   */
+  private async requestControl(jobId: string, body: ControlBody, ms: number, timeoutMessage: string): Promise<ControlAck> {
+    const target = this.store.get(jobId);
+    if (!target.owner) throw new Error('This job has no owning server');
+    const id = randomUUID(), dir = this.controlDir(jobId);
+    const file = join(dir, `${id}.json`), ackFile = join(dir, `${id}.ack.json`);
+    const requestedAt = Date.now();
+    mkdirSync(dir, { recursive: true });
+    atomicWrite(file, JSON.stringify({ ...body, id, targetOwner: { owner: target.owner, managerId: target.managerId }, requestedAt, expiresAt: requestedAt + ms } satisfies ControlRequest));
+    const acked = (): ControlAck | undefined => {
+      try { return JSON.parse(readFileSync(ackFile, 'utf8')) as ControlAck; } catch { return undefined; }
+    };
+    const answer = (ack: ControlAck): ControlAck => {
+      try { unlinkSync(ackFile); } catch { /* Swept already. */ }
+      if (ack.status === 'mismatch') throw new Error('No pending approval for this running job');
+      if (ack.status === 'error') throw new Error(`The owning server could not apply the request: ${ack.error ?? 'failed'}`);
+      return ack;
+    };
+    const withdraw = () => { try { unlinkSync(file); } catch { /* The owner consumed it. */ } };
+    const ended = (current: JobMeta): ControlAck | undefined => {
+      if (!terminal(current)) return undefined;
+      withdraw();
+      if (body.kind === 'stop') return { id, status: 'applied', ackedAt: Date.now() };
+      throw new Error('The job ended before the decision was applied');
+    };
+    const deadline = requestedAt + ms;
+    for (let tick = 0; Date.now() < deadline; tick++) {
+      const ack = acked();
+      if (ack) return answer(ack);
+      const current = this.store.get(jobId);
+      const done = ended(current);
+      if (done) return done;
+      if (tick % 8 === 7 && current.owner && !(await ownerAlive(current.owner))) {
+        withdraw();
+        throw new Error('The owning server stopped before applying the request; check agent_status');
+      }
+      await sleep(250);
+    }
+    withdraw();
+    const late = acked();
+    if (late) return answer(late);
+    const done = ended(this.store.get(jobId));
+    if (done) return done;
+    throw new Error(timeoutMessage);
+  }
+
+  /**
+   * Owner side of cross-server control: applies each request addressed to this manager once and answers
+   * it with `control/<id>.ack.json`. Requests for another owner are left alone. A request that expired
+   * by the moment of applying is acked `expired` and not applied.
    */
   private applyControl(jobId: string): void {
-    if (this.controlling.has(jobId)) return;
-    let request: ControlRequest;
-    try { request = JSON.parse(readFileSync(this.controlPath(jobId), 'utf8')); }
-    catch { return; } // None, or half-written: the next tick reads it again.
-    const age = Date.now() - (Number.isFinite(request.requestedAt) ? request.requestedAt : 0);
-    const applied = request.kind === 'stop' && age < CONTROL_STOP_WAIT_MS
-      ? this.cancel(jobId)
-      : request.kind === 'approval' && age < CONTROL_APPROVAL_WAIT_MS && this.store.get(jobId).pendingApproval?.id === request.approvalId
-        ? this.respond(jobId, request.decision)
-        : Promise.resolve();
-    this.controlling.add(jobId);
-    void applied
-      .catch(error => this.logger.warn(`Job ${jobId} control request failed`, error))
-      .finally(() => {
-        try { unlinkSync(this.controlPath(jobId)); } catch { /* Gone already. */ }
-        this.controlling.delete(jobId);
-      });
+    const dir = this.controlDir(jobId);
+    let names: string[];
+    try { names = readdirSync(dir); } catch { return; }
+    for (const name of names) {
+      if (!name.endsWith('.json') || name.endsWith('.ack.json')) continue;
+      const id = name.slice(0, -'.json'.length), file = join(dir, name), ackFile = join(dir, `${id}.ack.json`);
+      if (this.controlling.has(id)) continue;
+      if (existsSync(ackFile)) { try { unlinkSync(file); } catch { /* Gone already. */ } continue; }
+      let request: ControlRequest;
+      try { request = JSON.parse(readFileSync(file, 'utf8')); }
+      catch { continue; } // Half-written: the next tick reads it again.
+      if (!request.targetOwner || !sameOwner(request.targetOwner.owner, this.owner) || request.targetOwner.managerId !== this.id) continue;
+      this.controlling.add(id);
+      const applied = (async (): Promise<Pick<ControlAck, 'status' | 'error'>> => {
+        if (!(Date.now() < request.expiresAt)) return { status: 'expired' };
+        if (request.kind === 'stop') { await this.cancel(jobId); return { status: 'applied' }; }
+        if (request.kind !== 'approval' || this.store.get(jobId).pendingApproval?.id !== request.approvalId) return { status: 'mismatch' };
+        return { status: (await this.respond(jobId, request.decision)).responded ? 'applied' : 'expired' };
+      })();
+      void applied
+        .catch((error): Pick<ControlAck, 'status' | 'error'> => {
+          this.logger.warn(`Job ${jobId} control request failed`, error);
+          return { status: 'error', error: String((error as Error)?.message ?? error) };
+        })
+        .then(result => {
+          // Acknowledge first, so a request that cannot be removed is not applied again.
+          try { atomicWrite(ackFile, JSON.stringify({ id, ...result, ackedAt: Date.now() } satisfies ControlAck)); }
+          catch (error) { this.logger.warn(`Job ${jobId} control ack failed`, error); }
+          try { unlinkSync(file); } catch { /* Gone already. */ }
+        })
+        .finally(() => this.controlling.delete(id));
+    }
+  }
+
+  /** Drops control files a caller never collected (it gave up or died). Run when a job launches or settles. */
+  private sweepControl(jobId: string): void {
+    const dir = this.controlDir(jobId);
+    try {
+      for (const name of readdirSync(dir)) {
+        const file = join(dir, name);
+        try { if (Date.now() - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000) unlinkSync(file); } catch { /* Gone already. */ }
+      }
+    } catch { /* No control folder. */ }
   }
 
   /** Waits (bounded) for a condition another server's action should bring about. */
@@ -1106,6 +1190,7 @@ export class JobManager {
     };
     let workerProcess: RunningProcess | undefined;
     try {
+      this.sweepControl(job.id);
       const prompt = this.store.read(job.id, 'prompt');
       try { unlinkSync(join(this.store.dir(job.id), 'question.json')); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -1328,6 +1413,7 @@ export class JobManager {
   }
 
   private async settle(job: JobMeta, outcome: ProcessOutcome, event: JobEvent, stalledKill = false, hookInactive = false): Promise<void> {
+    this.sweepControl(job.id);
     job.reserved = outcome.killFailed ?? false;
     job.exitCode = outcome.code;
     job.finishedAt = Date.now();
@@ -1628,12 +1714,8 @@ export class JobManager {
       });
       if (ended) return this.status(jobId);
       // Another live server runs it: ask that server to stop it and wait for the stop.
-      atomicWrite(this.controlPath(jobId), JSON.stringify({ kind: 'stop', requestedAt: Date.now() } satisfies ControlRequest));
-      if (!(await this.awaitForeign(jobId, terminal, CONTROL_STOP_WAIT_MS))) {
-        // Withdraw the request so a later tick (after a pause clears, say) cannot act on it.
-        try { unlinkSync(this.controlPath(jobId)); } catch { /* The owner consumed it. */ }
-        throw new Error('The owning server did not stop this job in time; check agent_status');
-      }
+      const ack = await this.requestControl(jobId, { kind: 'stop' }, CONTROL_STOP_WAIT_MS, 'The owning server did not stop this job in time; check agent_status');
+      if (ack.status !== 'applied') throw new Error('The owning server did not stop this job in time; check agent_status');
       return this.status(jobId);
     }
     let active: { process: RunningProcess; finished: Promise<void>; cancelled: boolean } | undefined;
