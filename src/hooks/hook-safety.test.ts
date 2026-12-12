@@ -207,3 +207,53 @@ test('installed shim fails closed for an identified job whose metadata is unread
     f.cleanup();
   }
 });
+
+// Valid JSON that is not a usable job record: the policy cannot be evaluated, so it is denied like an unreadable one.
+const badRecords: [string, string][] = [
+  ['empty-object', '{}'],
+  ['array', '[]'],
+  ['null', 'null'],
+  ['other-id', JSON.stringify({ id: 'someone-else', connector: 'agy', mode: 'read', approvals: 'never' })],
+  ['no-mode', JSON.stringify({ id: 'no-mode', connector: 'agy', approvals: 'never' })],
+  ['numeric-approvals', JSON.stringify({ id: 'numeric-approvals', connector: 'agy', mode: 'write', approvals: 1 })],
+];
+
+test('Review 3: hook and shim deny an identified job whose record is valid JSON but not a job', () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  const shim = join(f.home, 'shim', 'agy-pretool.mjs');
+  const install = run(bash, [installer], { AGY_HOOKS_CONFIG_PATH: join(f.home, 'hooks.json'), AGY_HOOKS_SHIM_PATH: shim }, '');
+  try {
+    assert.equal(install.status, 0, install.stderr);
+    writeFileSync(shim, readFileSync(shim, 'utf8').replace(/const target = ".*";/, 'const target = "file:///nonexistent/agy-pretool.js";'));
+    for (const [name, text] of badRecords) {
+      const id = `bad-${name}`;
+      store.create(meta(f.home, { id, connector: 'agy', mode: 'write', approvals: 'never', state: 'running' }), 'fake');
+      writeFileSync(join(store.dir(id), 'meta.json'), text.replace(/"id":"[^"]*"/, m => (name === 'other-id' ? m : `"id":"${id}"`)));
+      const env = { AGENT_JOB_ID: id, AGENTS_JOBS_HOME: f.home };
+      const hook = run(process.execPath, [entry, 'hook', 'agy-pretool'], env, mcpCall);
+      assert.equal(JSON.parse(hook.stdout).decision, 'deny', `hook: ${name}`);
+      const viaShim = run(process.execPath, [shim], env, mcpCall);
+      assert.equal(JSON.parse(viaShim.stdout).decision, 'deny', `shim: ${name}`);
+    }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('Review 3: the shim treats a missing record as stale only while no hook-seen marker exists', () => {
+  const f = fixture();
+  const shim = join(f.home, 'shim', 'agy-pretool.mjs');
+  const install = run(bash, [installer], { AGY_HOOKS_CONFIG_PATH: join(f.home, 'hooks.json'), AGY_HOOKS_SHIM_PATH: shim }, '');
+  try {
+    assert.equal(install.status, 0, install.stderr);
+    writeFileSync(shim, readFileSync(shim, 'utf8').replace(/const target = ".*";/, 'const target = "file:///nonexistent/agy-pretool.js";'));
+    const env = { AGENT_JOB_ID: 'pruned-job', AGENTS_JOBS_HOME: f.home };
+    assert.equal(run(process.execPath, [shim], env, mcpCall).stdout, '', 'no record and no marker: no opinion');
+    mkdirSync(join(f.home, 'jobs', 'pruned-job'), { recursive: true });
+    writeFileSync(join(f.home, 'jobs', 'pruned-job', 'hook-seen'), 'c:1\n');
+    assert.equal(JSON.parse(run(process.execPath, [shim], env, mcpCall).stdout).decision, 'deny', 'the hook already ran for this job');
+  } finally {
+    f.cleanup();
+  }
+});
