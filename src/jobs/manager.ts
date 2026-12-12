@@ -22,6 +22,7 @@ import { JobError } from './errors.js';
 import {
   JobStore,
   atomicWrite,
+  pauseNote,
   sameOwner,
   terminal,
   type JobFile,
@@ -1758,6 +1759,7 @@ export class JobManager {
       model: job.model, effort: job.effort, finishedAt, supersededBy: job.supersededBy, seq: job.seq ?? 0, capabilities: this.capabilities(job),
       elapsedSec: ((finishedAt ?? Date.now()) - (job.startedAt ?? job.createdAt)) / 1000,
       awaitingInput: job.awaitingInput, pendingApproval: job.pendingApproval,
+      ...(pauseNote(job) ? { pauseNote: pauseNote(job) } : {}),
       worktree: job.worktree?.path,
       lastActivity: activity.replace(/\s+/g, ' ').slice(0, 200),
     };
@@ -1795,6 +1797,7 @@ export class JobManager {
       error: job.error?.slice(0, 20000),
       sessionId: job.sessionId,
       resetAt: job.resetAt,
+      ...(pauseNote(job) ? { pauseNote: pauseNote(job) } : {}),
       awaitingInput: job.awaitingInput,
       final: final.text,
       truncated: final.total > 20000,
