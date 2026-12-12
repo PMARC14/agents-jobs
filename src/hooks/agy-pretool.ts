@@ -56,8 +56,8 @@ export async function main(input?: string) {
     print({});
     return;
   }
-  // Deny only once the job is known to be an on-request job; before that every failure is no opinion.
-  let owned = false;
+  // The job is identified by its environment. Once its record exists, any failure to evaluate the
+  // policy is a deny (fail closed); only a malformed ID or an absent record is no opinion.
   try {
     if (!/^[a-zA-Z0-9-]+$/.test(id)) return;
     const dir = join(resolve(home), 'jobs', id);
@@ -65,10 +65,10 @@ export async function main(input?: string) {
     const marker = join(dir, HOOK_MARKER);
     const read = await readMeta(metaPath);
     if (!read.job) {
-      // Deny only a job already confirmed on-request by an earlier handled call; otherwise no-op.
-      if (existsSync(marker))
+      // No record and no marker: a stale ID or a pruned job, so no opinion. Anything else is a deny.
+      const absent = (read.error as NodeJS.ErrnoException)?.code === 'ENOENT' && !existsSync(marker);
+      if (!absent)
         print({ decision: 'deny', reason: `agents-jobs hook: cannot read job metadata: ${String(read.error)}` });
-      else print({});
       return;
     }
     const job = read.job;
@@ -87,8 +87,7 @@ export async function main(input?: string) {
       print((await readDenied()) ? READ_DENY : {});
       return;
     }
-    owned = job.id === id && job.connector === 'agy';
-    if (!owned) return;
+    if (job.id !== id || job.connector !== 'agy') return;
     // Acknowledge this exact step before deciding, so a slow or denied approval still counts.
     let key = ':';
     try {
@@ -126,6 +125,6 @@ export async function main(input?: string) {
     const outcome = await requestApproval(dir, call as { kind: ApprovalKind; summary: string }, timeoutMs, stillRunning, sleepMs);
     print(outcome.allow ? { decision: 'allow' } : { decision: 'deny', reason: outcome.reason });
   } catch (error) {
-    if (owned) print({ decision: 'deny', reason: `agents-jobs hook: ${String(error)}` });
+    print({ decision: 'deny', reason: `agents-jobs hook: ${String(error)}` });
   }
 }
