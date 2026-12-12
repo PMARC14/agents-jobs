@@ -46,7 +46,6 @@ test('portable registration exposes prefixed tools with bounded schemas and expl
         'agent_result',
         'agent_follow',
         'agent_message',
-        'agent_resume',
         'agent_answer',
         'agent_stop',
         'agent_list',
@@ -127,28 +126,27 @@ test('each connector gets a launch schema without the options it does not suppor
     assert.match(codex.transport.description, /default.*app-server/);
     assert.match(codex.approvals.description, /Codex native approvals/);
     assert.deepEqual(agy.effort.enum, ['low', 'medium', 'high', 'xhigh', 'max']);
-    assert.deepEqual(agy.transport.enum, ['exec']);
+    assert.equal(agy.transport, undefined, 'one transport: no option');
     assert.deepEqual(agy.approvals.enum, ['never', 'on-request']);
-    assert.doesNotMatch(agy.transport.description, /app-server/);
     assert.match(agy.approvals.description, /experimental/);
     assert.deepEqual(claude.effort.enum, ['low', 'medium', 'high', 'xhigh', 'max']);
-    assert.deepEqual(claude.transport.enum, ['exec']);
+    assert.equal(claude.transport, undefined);
     assert.deepEqual(claude.approvals.enum, ['never', 'on-request']);
     assert.match(claude.approvals.description, /Claude native approvals\./);
     assert.doesNotMatch(JSON.stringify(claude.approvals), /app-server|Codex|agy/);
-    assert.doesNotMatch(JSON.stringify(claude.transport), /app-server/);
     for (const prefix of ['codex', 'agy', 'claude']) assert.ok(props(prefix).wait, `${prefix} keeps wait`);
     // The schema is enforced, not only advertised.
     assert.throws(() => launch.agy.zodSchema.parse({ prompt: 'p', cwd: f.home, effort: 'ultra' }));
-    assert.throws(() => launch.agy.zodSchema.parse({ prompt: 'p', cwd: f.home, transport: 'app-server' }));
-    assert.throws(() => launch.claude.zodSchema.parse({ prompt: 'p', cwd: f.home, transport: 'app-server' }));
+    // One transport: the option is gone from the schema, and the tool still refuses another value.
+    await assert.rejects(() => launch.agy.execute({ prompt: 'p', cwd: f.home, transport: 'app-server' }), (error: any) => error.reason === 'invalid_arguments' && /does not support transport: app-server/.test(error.message));
+    await assert.rejects(() => launch.claude.execute({ prompt: 'p', cwd: f.home, transport: 'app-server' }), /does not support transport: app-server/);
     assert.equal(launch.claude.zodSchema.parse({ prompt: 'p', cwd: f.home, approvals: 'on-request' }).approvals, 'on-request');
     assert.equal(launch.codex.zodSchema.parse({ prompt: 'p', cwd: f.home, effort: 'ultra', transport: 'app-server', approvals: 'on-request' }).effort, 'ultra');
     // Only the launch tool differs; shared tools keep one schema and the broad, connector-dependent effort.
     const shared = (prefix: string) => all[prefix].slice(1).map(tool => JSON.stringify(toJSONSchema(tool.zodSchema, { io: 'input' })));
     assert.deepEqual(shared('agy'), shared('codex'));
     assert.deepEqual(shared('claude'), shared('codex'));
-    for (const name of ['agent_message', 'agent_resume']) {
+    for (const name of ['agent_message']) {
       const tool = all.codex.find(t => t.name === name)!;
       const effort = (toJSONSchema(tool.zodSchema, { io: 'input' }) as any).properties.effort;
       assert.ok(effort.enum.includes('ultra'));
@@ -162,4 +160,18 @@ test('each connector gets a launch schema without the options it does not suppor
     await Promise.all(managers.map(manager => manager.dispose()));
     f.cleanup();
   }
+});
+
+test('agent_retry keeps its connector enum even after a registration without connector IDs', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    const plain: JobTool[] = [];
+    const withIds: JobTool[] = [];
+    registerJobTools(plain, 'retry-plain', manager);
+    registerJobTools(withIds, 'retry-ids', manager, { connectorIds: ['codex', 'agy'] });
+    const retry = withIds.find(tool => tool.name === 'agent_retry')!;
+    const schema: any = toJSONSchema(retry.zodSchema as any, { io: 'input' });
+    assert.deepEqual(schema.properties.connector.enum, ['codex', 'agy']);
+  } finally { await manager.dispose(); f.cleanup(); }
 });

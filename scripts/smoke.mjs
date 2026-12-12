@@ -683,7 +683,7 @@ async function checkClaudeResume(client, ctx, lightModel, report) {
 
     const second = await callToolJson(
       client,
-      'agent_resume',
+      'agent_message',
       { jobId: first.jobId, message: 'What was the code word? Reply with just the code word.' },
       ctx.stepTimeoutMs,
       p => {

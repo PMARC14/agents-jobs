@@ -117,7 +117,7 @@ test('readConfig: AGENTS_JOBS_WAIT wins over config.json defaultWait; default is
   }
 });
 
-test('agent_resume and agent_retry honor wait:false and return the new job immediately', async () => {
+test('agent_message (resume) and agent_retry honor wait:false and return the new job immediately', async () => {
   const s = await setup();
   try {
     s.open();
@@ -126,7 +126,7 @@ test('agent_resume and agent_retry honor wait:false and return the new job immed
     // Resume the finished session with the gate closed so the new job keeps running.
     const { rmSync } = await import('node:fs');
     rmSync(s.gate);
-    const resumed = await s.call('agent_resume', { jobId: first.jobId, message: s.prompt(), wait: false });
+    const resumed = await s.call('agent_message', { jobId: first.jobId, message: s.prompt(), wait: false });
     assert.notEqual(resumed.jobId, first.jobId);
     assert.ok(['queued', 'running'].includes(resumed.state));
     s.open();
@@ -185,7 +185,7 @@ test('wait is accepted by every launch and advancing schema, described for non-T
   const s = await setup();
   try {
     const tools = toolRegistry as unknown as JobTool[];
-    for (const name of ['test_agent', 'agent_retry', 'agent_resume', 'agent_answer', 'agent_message']) {
+    for (const name of ['test_agent', 'agent_retry', 'agent_answer', 'agent_message']) {
       const tool = tools.find(candidate => candidate.name === name)!;
       const schema: any = toJSONSchema(tool.zodSchema as any, { io: 'input' });
       assert.equal(schema.properties.wait.type, 'boolean', name);

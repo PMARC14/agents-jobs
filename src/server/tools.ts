@@ -11,6 +11,7 @@ for (const entry of connectors) {
   registerJobTools(toolRegistry, entry.prefix, manager, {
     validate: args => validateOptions(entry, args),
     managerForJob,
+    connectorIds: connectors.map(candidate => candidate.id) as [string, ...string[]],
     managerForConnector: id => Object.hasOwn(jobManagers, id) ? jobManagers[id] : undefined,
     validateRetry: (source, args) => {
       const job = source.store.get(args.jobId);

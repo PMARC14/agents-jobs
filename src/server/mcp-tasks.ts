@@ -32,7 +32,7 @@ const POLL_MS = 15000;
 export const taskCapabilities = { list: {}, cancel: {}, requests: { tools: { call: {} } } };
 const modern = (params: any) => params?._meta?.[VERSION_META] === MODERN_PROTOCOL;
 const supportsTask = (prefix: string | readonly string[], name: string): boolean =>
-  ['agent_follow', 'agent_retry', 'agent_resume', 'agent_answer', 'agent_message'].includes(name) ||
+  ['agent_follow', 'agent_retry', 'agent_answer', 'agent_message'].includes(name) ||
   (typeof prefix === 'string' ? [prefix] : prefix).some(item => name === `${item}_agent`);
 
 function modernTask(task: Task) {
@@ -428,6 +428,8 @@ export function registerMcpTasks(
         manager = managerFor(manager.store.get(String(args.jobId)).connector);
       }
       const tool = registry.find(tool => tool.name === name)!;
+      try { tool.checkArgs?.(args); }
+      catch (error) { throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for ${name}: ${error instanceof Error ? error.message : String(error)}`, { reason: 'invalid_arguments' }); }
       const parsed = tool.zodSchema.safeParse(args);
       if (!parsed.success)
         throw new McpError(

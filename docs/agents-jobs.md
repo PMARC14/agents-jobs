@@ -40,17 +40,16 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 
 | Tool | Behavior |
 | --- | --- |
-| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. The schema is built per connector: the enum values a connector lists in `unsupportedOptions` (`effort: ultra`, `transport: app-server`) are absent from its schema, and its `transport` and `approvals` text describes that connector. The `effort` on `agent_message` and `agent_resume` stays broad, because those tools dispatch by job; the connector rejects unsupported values. Pass `wait: false` to return `{ jobId, state, advisory }` at once (see [Non-blocking calls](#non-blocking-calls)). |
+| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. The schema is built per connector: the enum values a connector lists in `unsupportedOptions` (`effort: ultra`, `transport: app-server`) are absent from its schema, and its `transport` and `approvals` text describes that connector. The `effort` on `agent_message` stays broad, because it dispatches by job; the connector rejects unsupported values. Pass `wait: false` to return `{ jobId, state, advisory }` at once (see [Non-blocking calls](#non-blocking-calls)). |
 | `agent_status` | Read compact state, capabilities, latest `seq` and last activity. Set `verbose: true` for raw events and stderr. Omit `jobId` for compact live jobs across connectors. |
 | `agent_result` | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line. `waitSec` is 0–10. Marks stopped output collected. |
 | `agent_follow` | Wait for the next stop, pause, question or approval. `maxWaitSec` defaults to 1800 seconds and allows up to 7200. |
-| `agent_message` | Steer a running worker or resume a stopped native session as a new job. See [Messages and input](#messages-and-input). |
-| `agent_resume` | Resume a stopped session with a nonblank message. Accepts `wait`. |
+| `agent_message` | Steer a running worker or resume a stopped native session as a new job. See [Messages and input](#messages-and-input). A stopped or question-expired job resumes as a new follow-up job that inherits its session and settings (optional `mode`, `model`, `effort`, `timeoutMin` override them). |
 | `agent_answer` | Answer with `answer` and optional `qid`, or respond to a pending approval with `decision`. Accepts `wait`. |
 | `agent_stop` | Stop an owned process tree. Allow 30 seconds for Windows cleanup (10 elsewhere), plus up to 3 seconds for native interruption, and report unconfirmed cleanup (R1). |
 | `agent_list` | List recent jobs across connectors. The default is 50 and the maximum is 100. |
 | `agent_read` | Page saved `prompt`, `stdout`, `stderr`, `final`, `patch`, `verify`, `reasoning` or `notes`. |
-| `agent_retry` | Replace paused, lost, failed or stalled work. You can specify a model or target `connector`. The server defaults to the job's connector and validates the target connector options. |
+| `agent_retry` | Replace paused, lost, failed or stalled work. You can specify a model or target `connector` (one of the registered connector IDs). The server defaults to the job's connector and validates the target connector options. |
 | `agent_collect` | Save a binary patch and return diff stat, patch path and removal result. Set `includePatch: true` for capped patch text. Optionally remove a stopped worktree and branch. |
 | `<p>_usage` | Read cached quota, used percentages, reset times and meters, plus the advisory `scheduling` summary. |
 | `health` | Check state, models and capabilities for all connectors. |
@@ -70,7 +69,7 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | `invalid_arguments` | -32602 | Arguments fail the tool schema, or a `jobId` is malformed. |
 | `unknown_tool` | -32602 | No such tool. |
 | `unknown_job` | -32602 | No job has this `jobId`. |
-| `unknown_connector` | -32602 | The job or `agent_retry.connector` names no loaded connector. |
+| `unknown_connector` | -32602 | A stored job names no loaded connector. (An unknown `agent_retry.connector` fails schema validation with `invalid_arguments`: the option is an enum of loaded connectors.) |
 | `still_reserved`, `not_resumable` | -32603 | `agent_message` on a job that is still running, queued or cleaning up. |
 | `no_session` | -32603 | `agent_message` on a job with no session to resume. |
 
@@ -96,7 +95,7 @@ Launching on an unavailable connector returns the same reason.
 | --- | --- |
 | `mode` | Defaults to `read`. See [Execution modes](#execution-modes). Request `full` explicitly. |
 | `model`, `effort` | Omission uses connector defaults. With explicit effort, agy drops the model's `-low`, `-medium`, `-high`, `-xhigh` or `-max` suffix and passes effort separately. Codex preserves the pair. Metadata and immediate results report the resolved pair. Agy and Claude reject `ultra`. |
-| `transport` | Codex defaults to `app-server` and also accepts `exec`. Agy and Claude accept only `exec`. |
+| `transport` | Codex only: defaults to `app-server` and also accepts `exec`. Agy and Claude have one transport (`exec`), so their launch schema has no `transport` option; another value is refused. |
 | `approvals` | Defaults to `never`. `on-request` uses native Codex approvals, Claude's permission prompts (see [Claude connector](#claude-connector)) or the experimental [agy approval hook](#agy-approval-hook). |
 | `approvalTimeoutMin` | Decline unanswered approvals and Codex MCP elicitations after 30 minutes by default. Agy rejects values above the registered hook ceiling. |
 | `timeoutMin` | Positive wall-clock limit. The default is 120 minutes. Cleanup covers descendants. |
@@ -196,7 +195,7 @@ Without task augmentation, advancing calls wait for the next event with no two-h
 
 ### Non-blocking calls
 
-Clients without MCP Tasks support (for example agy, plain Codex CLI and most other MCP clients) freeze the orchestrator's turn for the whole job, or hit their own tool timeout, when a call waits. `<p>_agent`, `agent_retry`, `agent_resume`, `agent_answer` and `agent_message` (when it resumes a stopped session) accept `wait`:
+Clients without MCP Tasks support (for example agy, plain Codex CLI and most other MCP clients) freeze the orchestrator's turn for the whole job, or hit their own tool timeout, when a call waits. `<p>_agent`, `agent_retry`, `agent_answer` and `agent_message` (when it resumes a stopped session) accept `wait`:
 
 - **`wait: false`:** return at once with `{ jobId, state, advisory? }` (plus the launch's own fields such as `warning`, and `delivered` for `agent_message`) without waiting for the next stop, pause, question or approval. For `agent_answer` that resumes an expired question, `jobId` is the new job. Steering messages already return immediately.
 - **`wait: true`:** wait for the next event, as before.
@@ -245,7 +244,7 @@ Quota pauses persist and retry after known reset times. Reset times are read fro
 - A successful job started after a pause lifts only pauses covering its model and releases affected quota-paused peers. Extending a pause updates its deadline without creating another pause event. Other pause reasons stay in effect.
 - Recently passed clock-only resets retry after 60 seconds. Older times roll to tomorrow.
 
-Usage probes share a machine cache and failure backoff. Failed snapshots honor the battery interval. The `usage-refresh` subcommand sets `automatic: true`, skipping signed-out re-probes and leaving failure snapshots intact. Codex sign-in is detected from app-server JSON-RPC errors and auth stderr; an explicit `health` or `<p>_usage` call re-probes a signed-out result immediately, and automatic refreshes after 60 seconds. `usage.intervalMin` and `usage.batteryIntervalMin` default to 15 and 30 minutes (`AGENTS_JOBS_USAGE_INTERVAL_MIN` and `AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN` override). Job edges refresh at most once per minute. Codex falls back to session logs. While a Codex app-server job runs, its rolling `account/rateLimits/updated` notifications merge into the same snapshot (sparse: a missing window keeps its last value; other limit buckets are ignored), as Claude `rate_limit_event` updates do, so the band stays current without extra probes. Agy `refresh` respects caching. `tallies` adds local job token totals (Codex ignores these compatibility options).
+Usage probes share a machine cache and failure backoff. Failed snapshots honor the battery interval. The `usage-refresh` subcommand sets `automatic: true`, skipping signed-out re-probes and leaving failure snapshots intact. Codex sign-in is detected from app-server JSON-RPC errors and auth stderr; an explicit `health` or `<p>_usage` call re-probes a signed-out result immediately, and automatic refreshes after 60 seconds. `usage.intervalMin` and `usage.batteryIntervalMin` default to 15 and 30 minutes (`AGENTS_JOBS_USAGE_INTERVAL_MIN` and `AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN` override). Job edges refresh at most once per minute. Codex falls back to session logs. While a Codex app-server job runs, its rolling `account/rateLimits/updated` notifications merge into the same snapshot (sparse: a missing window keeps its last value; other limit buckets are ignored), as Claude `rate_limit_event` updates do, so the band stays current without extra probes. `agy_usage` takes `tallies` (local agy job token totals); the other usage tools take no options.
 
 ## Scheduling
 

@@ -261,7 +261,7 @@ for (const prefix of ['codex', 'agy']) {
           assert.deepEqual(
             tools.filter((t: any) => t.execution).map((t: any) => t.name),
             [
-              'codex_agent', 'agent_follow', 'agent_message', 'agent_resume',
+              'codex_agent', 'agent_follow', 'agent_message',
               'agent_answer', 'agent_retry', 'agy_agent', 'claude_agent',
             ]
           );
@@ -419,7 +419,7 @@ for (const prefix of ['codex', 'agy']) {
         assert.equal(result.final, 'resumed');
         assert.equal(result.delivered, 'resumed');
         const explicit = await s.call(
-          `agent_resume`,
+          `agent_message`,
           { jobId: resumeId, message: JSON.stringify({ final: 'explicit resume' }) },
           taskArg
         );
@@ -606,7 +606,7 @@ for (const prefix of ['codex', 'agy']) {
         assert.notEqual(result.jobId, source.jobId);
         assert.equal(result.event, 'stopped');
         const resumeGate = join(s.f.home, 'resume-finish');
-        const resume = s.call(`agent_resume`, {
+        const resume = s.call(`agent_message`, {
           jobId: result.jobId,
           message: JSON.stringify({ gate: resumeGate }),
         });
@@ -1016,7 +1016,7 @@ for (const prefix of ['codex', 'agy']) {
       const result = eventResult(await s.rpc('tasks/result', { taskId: replacementId }));
       assert.equal(result.event, 'stopped');
       assert.equal(result.jobId, replacementId);
-      const resumed = await s.call(`agent_resume`, {
+      const resumed = await s.call(`agent_message`, {
         jobId: replacementId,
         message: 'continue handoff',
       });
