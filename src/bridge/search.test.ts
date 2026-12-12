@@ -8,7 +8,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { fixture, meta } from '../jobs/test-helpers.js';
 import { JobStore } from '../jobs/store.js';
 import { createBridge } from './agent-bridge.js';
-import { formatSearch, searchFiles } from './search.js';
+import { MAX_OUTPUT_BYTES, formatSearch, searchFiles } from './search.js';
 
 function write(root: string, file: string, content: string | Buffer) {
   mkdirSync(dirname(join(root, file)), { recursive: true });
@@ -224,5 +224,15 @@ test('search refuses the home folder or a drive root as the working folder', () 
     writeFileSync(join(dir, 'a.txt'), 'secret\n');
     assert.throws(() => searchFiles(dir, { pattern: 'secret' }, { home: dir }), /home folder or a drive root/);
     assert.equal(searchFiles(dir, { pattern: 'secret' }, { home: join(dir, 'elsewhere') }).matches.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a byte-capped result, footer included, stays within the output budget', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'search-cap-'));
+  try {
+    writeFileSync(join(dir, 'big.txt'), Array.from({ length: 2000 }, (_, i) => `hit ${i} ${'x'.repeat(400)}`).join('\n'));
+    const result = searchFiles(dir, { pattern: 'hit', maxResults: 500 });
+    assert.equal(result.truncated, true);
+    assert.ok(Buffer.byteLength(formatSearch(result)) <= MAX_OUTPUT_BYTES, 'formatted text fits the cap');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

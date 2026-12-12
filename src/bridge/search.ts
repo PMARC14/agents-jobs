@@ -7,7 +7,9 @@ import { SKIP_DIRS, isPrivateRoot } from '../connectors/agy/fileMap.js';
 const DEFAULT_RESULTS = 100;
 const MAX_RESULTS = 500;
 const MAX_FILE_BYTES = 1024 * 1024;
-const MAX_OUTPUT_BYTES = 64 * 1024;
+export const MAX_OUTPUT_BYTES = 64 * 1024;
+/** The longest footer formatSearch appends, reserved inside the output budget. */
+const FOOTER_BYTES = Buffer.byteLength('\ntruncated: false');
 const MAX_LINE_CHARS = 500;
 const TIMEOUT_MS = 10000;
 
@@ -113,7 +115,7 @@ export function searchFiles(
       const shown = line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}…` : line;
       const match = `${rel}:${index + 1}: ${shown}`;
       bytes += Buffer.byteLength(match) + 1;
-      if (matches.length >= limit || bytes > MAX_OUTPUT_BYTES) {
+      if (matches.length >= limit || bytes > MAX_OUTPUT_BYTES - FOOTER_BYTES) {
         truncated = true;
         return false;
       }
