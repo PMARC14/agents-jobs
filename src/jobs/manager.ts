@@ -114,6 +114,8 @@ const PRUNE_INTERVAL_MS = 60 * 60_000;
 // Backstop for a step that never finishes; a finished step is checked at once.
 const HOOK_GRACE_MS = 30_000;
 const GIT_BOUND_MS = 10_000;
+/** Live collect claims in this process: marker file -> claim token. Shared by every manager, whatever its connector. */
+const collectClaims = new Map<string, string>();
 /** Resolves to the promise's value, or undefined after `ms`; the promise keeps running but its result is dropped. */
 function bounded<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: NodeJS.Timeout;
@@ -584,9 +586,6 @@ export class JobManager {
       throw new Error('This worktree is being collected; retry after agent_collect returns');
   }
 
-  /** Worktree paths this server is collecting now. */
-  private readonly collecting = new Set<string>();
-
   /** Marker that reserves a worktree while agent_collect runs its git calls outside the shared lock. */
   private collectMark(worktreePath: string) {
     return join(this.config.home, 'collecting', `${createHash('sha256').update(worktreePath).digest('hex').slice(0, 16)}.json`);
@@ -600,10 +599,11 @@ export class JobManager {
     for (const name of names) {
       const file = join(dir, name);
       try {
-        const mark = JSON.parse(readFileSync(file, 'utf8')) as { path: string; owner: Owner };
-        // This server's own marker outlives its collect only if the final unlink failed.
+        const mark = JSON.parse(readFileSync(file, 'utf8')) as { path: string; owner: Owner; token?: string };
+        // A marker of this process outlives its collect only if the final unlink failed. Every manager
+        // in the process shares the claim registry, so a sibling connector's live claim is never reaped.
         const mine = sameOwner(mark.owner, this.owner);
-        if (reap && (mine ? !this.collecting.has(mark.path) : !(await ownerAlive(mark.owner)))) { unlinkSync(file); continue; }
+        if (reap && (mine ? !mark.token || collectClaims.get(file) !== mark.token : !(await ownerAlive(mark.owner)))) { unlinkSync(file); continue; }
         paths.add(mark.path);
       } catch { /* Partly written or already removed. */ }
     }
@@ -1792,7 +1792,7 @@ export class JobManager {
   // timeout each) run without stalling every server's queue.
   async collect(jobId: string, remove: 'none' | 'worktree' | 'worktree+branch' = 'none') {
     await this.initialize();
-    const mark = { path: '', file: '' };
+    const mark = { path: '', file: '', token: randomUUID() };
     const job = await withLock(this.config.home, async () => {
       const job = this.store.get(jobId);
       if (!job.worktree) throw new Error('This job has no worktree');
@@ -1814,8 +1814,8 @@ export class JobManager {
       mark.path = job.worktree.path;
       mark.file = this.collectMark(mark.path);
       mkdirSync(dirname(mark.file), { recursive: true });
-      atomicWrite(mark.file, JSON.stringify({ path: mark.path, jobId, owner: this.owner, ts: Date.now() }));
-      this.collecting.add(mark.path);
+      atomicWrite(mark.file, JSON.stringify({ path: mark.path, jobId, owner: this.owner, token: mark.token, ts: Date.now() }));
+      collectClaims.set(mark.file, mark.token);
       return job;
     });
     try {
@@ -1851,9 +1851,11 @@ export class JobManager {
         return result;
       });
     } finally {
-      this.collecting.delete(mark.path);
-      // A failed unlink (a scanner holding the file) is retried by the next reap.
-      try { unlinkSync(mark.file); } catch { /* Reaped, never written, or reaped later. */ }
+      if (collectClaims.get(mark.file) === mark.token) collectClaims.delete(mark.file);
+      // Remove only this claim's marker; a failed unlink (a scanner holding the file) is retried by the next reap.
+      try {
+        if ((JSON.parse(readFileSync(mark.file, 'utf8')) as { token?: string }).token === mark.token) unlinkSync(mark.file);
+      } catch { /* Reaped, never written, or reaped later. */ }
     }
   }
 
