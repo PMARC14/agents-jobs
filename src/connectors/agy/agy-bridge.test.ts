@@ -170,6 +170,34 @@ test('global bridge installer leaves unrelated servers alone, even under pre-ren
   }
 });
 
+test('global bridge installer never overwrites or removes an agent_bridge entry it does not own', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy installer foreign '));
+  const config = join(dir, 'mcp_config.json');
+  const run = (...args: string[]) =>
+    spawn.sync(bash, [installer, ...args], {
+      env: { ...process.env, AGY_MCP_CONFIG_PATH: config },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  const seeded = JSON.stringify({
+    mcpServers: { agent_bridge: { command: 'node', args: ['/somewhere/else/bridge.js'] }, other: { command: 'user-command' } },
+  });
+  try {
+    writeFileSync(config, seeded);
+    let result = run();
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /agent_bridge MCP entry that does not run this checkout/);
+    assert.equal(readFileSync(config, 'utf8'), seeded);
+    assert.equal(readdirSync(dir).some(name => name.includes('.backup-')), false);
+    result = run('--uninstall');
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Kept an agent_bridge entry/);
+    assert.equal(readFileSync(config, 'utf8'), seeded);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('shared runner passes worker identity through agy spawn env to an inheriting fake MCP child', async () => {
   const f = fixture();
   const connector = new AgyConnector({

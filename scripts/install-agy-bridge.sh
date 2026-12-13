@@ -114,16 +114,21 @@ try {
   const entry = { command: nodePath, args: [bridge], timeoutSeconds: 86500 };
   const orchestratorEntry = { command: nodePath, args: [orchestrator], timeoutSeconds: 86500 };
   let targetLabel = withOrchestrator ? "agent_bridge and agents" : "agent_bridge";
-  // Only an `agents` entry that runs this checkout's dist/index.js belongs to this installer.
+  // Only entries that run this checkout's dist files belong to this installer.
   const sameFile = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+  const existingBridge = config.mcpServers?.agent_bridge;
+  const ownsBridge = !existingBridge || (Array.isArray(existingBridge.args) && typeof existingBridge.args[0] === "string" &&
+    sameFile(path.resolve(existingBridge.args[0]), bridge));
   const existingAgents = config.mcpServers?.agents;
   const ownsAgents = !existingAgents || (Array.isArray(existingAgents.args) && typeof existingAgents.args[0] === "string" &&
     sameFile(path.resolve(existingAgents.args[0]), orchestrator));
   if (mode === "uninstall") {
     const removed = [];
     if (config.mcpServers && Object.hasOwn(config.mcpServers, "agent_bridge")) {
-      delete config.mcpServers.agent_bridge;
-      removed.push("agent_bridge");
+      if (ownsBridge) {
+        delete config.mcpServers.agent_bridge;
+        removed.push("agent_bridge");
+      } else console.log("Kept an agent_bridge entry that does not run this checkout's dist/bridge/agent-bridge.js");
     }
     if (config.mcpServers && Object.hasOwn(config.mcpServers, "agents")) {
       if (ownsAgents) {
@@ -138,9 +143,15 @@ try {
     targetLabel = removed.join(" and ");
   } else {
     config.mcpServers ??= {};
+    if (!ownsBridge) {
+      console.error("An agent_bridge MCP entry that does not run this checkout already exists; remove it first, then rerun");
+      process.exitCode = 1;
+      return; // the finally block releases the lock
+    }
     if (withOrchestrator && !ownsAgents) {
       console.error("An agents MCP entry that does not run this checkout already exists; remove it first, then rerun");
-      process.exit(1);
+      process.exitCode = 1;
+      return; // the finally block releases the lock
     }
     const bridgeUnchanged = JSON.stringify(config.mcpServers.agent_bridge) === JSON.stringify(entry);
     const orchestratorUnchanged =
