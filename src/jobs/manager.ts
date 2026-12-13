@@ -752,7 +752,7 @@ export class JobManager {
     return { delivered, ...(capabilities.steering === 'next-turn' ? { message: 'Message queued for the next turn.' } : {}) };
   }
 
-  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }, approvalId?: string | number): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
+  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }, approvalId?: string | number, qid?: string): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
     await this.initialize();
     // The sampler runs every 500 ms; a request written since then must not read as expired.
     try { this.active.get(jobId)?.sample?.(); }
@@ -830,7 +830,7 @@ export class JobManager {
     if (approvalId !== undefined && !job.pendingApproval) return expired;
     // A pending Codex elicitation is a question, not an approval; decline and cancel answer it.
     if ((decision === 'decline' || decision === 'cancel') && !job.pendingApproval && job.awaitingInput && job.state === 'running' && !active?.cancelled)
-      return this.respond(jobId, { answer: decision });
+      return this.respond(jobId, { answer: decision, qid });
     if (this.mailbox(job)) {
       // The worker reads the committed decision itself, so any server may deliver it.
       if (job.state !== 'running' || !job.pendingApproval || (!foreign && (!active || active.cancelled)))
