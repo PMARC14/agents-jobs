@@ -378,3 +378,27 @@ test('a late close callback leaves a retry registered under the same id alone', 
     assert.equal((f.manager as any).active.get(f.job.id), retry);
   } finally { await f.cleanup(); }
 });
+
+test('the final mailbox sample is retried after a transient error', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t);
+  try {
+    const jobDir = f.manager.store.dir(f.job.id);
+    const stat = fs.statSync;
+    let failures = 0;
+    let attempts = 0;
+    t.mock.method(fs, 'statSync', (path: any, ...args: any[]) => {
+      if (String(path) === jobDir && f.manager.store.get(f.job.id).state !== 'queued') {
+        attempts++;
+        if (failures < 2) { failures++; throw Object.assign(new Error('busy'), { code: 'EBUSY' }); }
+      }
+      return (stat as any)(path, ...args);
+    });
+    syncBuiltinESMExports();
+    const before = attempts;
+    f.children[0].close();
+    await f.active.finished;
+    assert.equal(failures, 2, 'two transient failures were absorbed');
+    assert.ok(attempts - before >= 3, 'a third try succeeded');
+    assert.equal(f.manager.store.get(f.job.id).state, 'completed');
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
+});

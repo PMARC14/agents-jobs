@@ -113,6 +113,8 @@ async function verifyShell(): Promise<string> {
 }
 const quiet: JobLogger = { warn() {} };
 const DETECT_TTL_MS = 60_000;
+/** Tries for the final mailbox sample at worker exit; a transient file lock usually clears at once. */
+const FINAL_SAMPLE_TRIES = 3;
 /** A quota pause is checked against fresh usage at most this often per pause scope. */
 const PAUSE_PROBE_MS = 5 * 60_000;
 const PRUNE_INTERVAL_MS = 60 * 60_000;
@@ -1427,8 +1429,14 @@ export class JobManager {
           pendingSteps.clear();
           // Catch expiry even when the CLI exits between sampler ticks. A transient mailbox error must
           // not fail the settlement; the sampler's next tick retries.
-          try { bridgeSampler(this.store, job, true)(); }
-          catch (error) { this.logger.warn(`Job ${job.id} final bridge sample failed`, error); }
+          // Nothing samples after this, so a missed question expiry would let the job complete: retry briefly.
+          for (let attempt = 1; ; attempt++) {
+            try { bridgeSampler(this.store, job, true)(); break; }
+            catch (error) {
+              if (attempt >= FINAL_SAMPLE_TRIES) { this.logger.warn(`Job ${job.id} final bridge sample failed`, error); break; }
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * attempt);
+            }
+          }
           job.pendingApproval = undefined;
           if (job.reason !== 'question_expired') job.awaitingInput = undefined;
           if (event.final && !(await this.store.page(job.id, 'final', 0, 20000)).text.trim())
