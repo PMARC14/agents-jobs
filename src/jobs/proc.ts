@@ -449,7 +449,7 @@ export async function killProcessGroup(root: Owner, deps = groupKillDeps): Promi
   const groupAlive = () => {
     try {
       deps.kill(-root.pid, 0);
-      return true;
+      return deps.groupLive?.(root.pid) !== false;
     } catch (error) {
       return (error as NodeJS.ErrnoException).code !== 'ESRCH';
     }
@@ -470,9 +470,7 @@ export async function killProcessGroup(root: Owner, deps = groupKillDeps): Promi
   }
   // The root may be gone while a descendant keeps the group alive, so confirm the group itself.
   await wait(deps.killWaitMs);
-  // Zombies awaiting a reaper are dead; only judge by members after the normal wait, because a
-  // zombie that is about to be reaped must still be waited for so its PID is free on return.
-  if (groupAlive() && deps.groupLive?.(root.pid) !== false) throw new Error('kill-failed: process group is still alive after SIGKILL');
+  if (groupAlive()) throw new Error('kill-failed: process group is still alive after SIGKILL');
 }
 
 export interface ProcessOutcome {
