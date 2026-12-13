@@ -529,7 +529,8 @@ export function registerMcpTasks(
       const job = manager.store.get(jobId);
       manager = managerFor(job.connector);
       const taskId =
-        acknowledgement || name === 'agent_answer' || existsSync(path(jobId)) ? randomUUID() : jobId;
+        // A replay shares the original's job; concurrent servers could both pick the job id, so it never gets it.
+        context.reused === true || acknowledgement || name === 'agent_answer' || existsSync(path(jobId)) ? randomUUID() : jobId;
       const record: EventTask = {
         taskId,
         jobId,

@@ -68,6 +68,8 @@ test('cancelling an observation task never stops the worker; cancelling a launch
     const replay = await tasks.call('codex_agent', { prompt: 'work', reused: true });
     assert.equal((await handle('tasks/cancel', { taskId: replay.task.taskId })).status, 'cancelled');
     assert.deepEqual(cancelled, []);
+    assert.notEqual(replay.task.taskId, 'observed', 'a replay never takes the original job id as its task id');
+    assert.equal(launch.task.taskId, 'observed', 'a fresh launch still uses the job id');
   } finally { await h.cleanup(); }
 });
 
