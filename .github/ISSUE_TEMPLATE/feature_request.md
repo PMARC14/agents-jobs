@@ -25,6 +25,7 @@ assignees: ''
 <!-- Which tool(s) would this feature affect? -->
 - [ ] Codex background agents
 - [ ] agy background agents
+- [ ] Claude background agents
 - [ ] New tool (please describe)
 - [ ] Core MCP server functionality
 - [ ] Integration/compatibility
