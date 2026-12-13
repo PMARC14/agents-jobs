@@ -17,7 +17,7 @@ async function setup(t: any, verify = false, treeAlive?: typeof processTreeAlive
     emit = context.emit;
     return () => undefined;
   } });
-  const manager = new JobManager(connector, f.config, undefined, { verifyShell: async () => process.execPath, processTreeAlive: treeAlive });
+  const manager = new JobManager(connector, f.config, undefined, { verifyShell: async () => process.execPath, processTreeAlive: treeAlive, sleep: async () => {} });
   await manager.initialize();
   t.mock.method(manager as any, 'pump', async () => {});
   const owner = await currentOwner();
@@ -414,4 +414,27 @@ test('a failed save while marking a job stalled still stops it', { skip: process
     assert.throws(() => f.active.sample(), /busy/);
     assert.equal(stops, 1);
   } finally { t.mock.restoreAll(); f.children.forEach((child: any) => { f.alive.delete(child.pid); child.close(); }); await f.cleanup(); }
+});
+
+test('a final mailbox sample that keeps failing settles the job as failed, resumable, not completed', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t, true);
+  try {
+    f.emit({ sessionId: 'session-1' });
+    const jobDir = f.manager.store.dir(f.job.id);
+    const stat = fs.statSync;
+    t.mock.method(fs, 'statSync', (path: any, ...args: any[]) => {
+      if (String(path) === jobDir) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return (stat as any)(path, ...args);
+    });
+    syncBuiltinESMExports();
+    f.children[0].close();
+    await f.active.finished;
+    const stored = f.manager.store.get(f.job.id);
+    assert.equal(stored.state, 'failed');
+    assert.equal(stored.reason, 'sample_error');
+    assert.equal(stored.failureReason, 'cli_error');
+    assert.equal(stored.sessionId, 'session-1');
+    assert.equal(stored.verify, undefined, 'verification does not run on an unjudged job');
+    assert.equal(stored.reserved, false);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
 });

@@ -186,6 +186,7 @@ export class JobManager {
   private readonly usagePools: UsagePoolLookup;
   private cleanupTried = new Map<string, number>();
   private readonly watchShutdown = new AbortController();
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(
     readonly connector: Connector,
@@ -197,8 +198,10 @@ export class JobManager {
       processTreeAlive?: typeof processTreeAlive;
       connectorFor?: (id: string) => Connector | undefined;
       usagePools?: UsagePoolLookup;
+      sleep?: (ms: number) => Promise<void>;
     } = {}
   ) {
+    this.sleep = deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
     this.kill = deps.killTree ?? killTree;
     this.treeAlive = deps.processTreeAlive ?? processTreeAlive;
     this.resolveVerifyShell = deps.verifyShell ?? verifyShell;
@@ -1304,6 +1307,7 @@ export class JobManager {
       }, HOOK_GRACE_MS));
     };
     let workerProcess: RunningProcess | undefined;
+    let sampleFailed = false;
     let entry: ActiveJob | undefined;
     try {
       this.sweepControl(job.id);
@@ -1427,21 +1431,20 @@ export class JobManager {
             if (outcome.kind === 'exit' && acknowledged(key) === false) hookInactive = true;
           }
           pendingSteps.clear();
-          // Catch expiry even when the CLI exits between sampler ticks. A transient mailbox error must
-          // not fail the settlement; the sampler's next tick retries.
-          // Nothing samples after this, so a missed question expiry would let the job complete: retry briefly.
+          // Catch expiry even when the CLI exits between sampler ticks. Nothing samples after this, so
+          // retry a transient mailbox error briefly; if it persists the job cannot be judged complete.
           for (let attempt = 1; ; attempt++) {
             try { bridgeSampler(this.store, job, true)(); break; }
             catch (error) {
-              if (attempt >= FINAL_SAMPLE_TRIES) { this.logger.warn(`Job ${job.id} final bridge sample failed`, error); break; }
-              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * attempt);
+              if (attempt >= FINAL_SAMPLE_TRIES) { this.logger.warn(`Job ${job.id} final bridge sample failed`, error); sampleFailed = true; break; }
+              await this.sleep(25 * attempt);
             }
           }
           job.pendingApproval = undefined;
           if (job.reason !== 'question_expired') job.awaitingInput = undefined;
           if (event.final && !(await this.store.page(job.id, 'final', 0, 20000)).text.trim())
             atomicWrite(job.finalPath, event.final);
-          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !outcome.killFailed && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand &&
+          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !outcome.killFailed && !sampleFailed && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand &&
             !(this.connector.requiresResult && event.final === undefined)) {
             let shell: string;
             try { shell = await this.resolveVerifyShell(); } catch (error) {
@@ -1472,7 +1475,7 @@ export class JobManager {
             if (checked.kind === 'cancel') { await this.settle(job, checked, event); return; }
             if (checked.killFailed) { await this.settle(job, checked, event); return; }
           }
-          await this.settle(job, outcome, event, stalledKill, hookInactive);
+          await this.settle(job, outcome, event, stalledKill, hookInactive, sampleFailed);
         })
         .catch(error => {
           this.logger.warn(`Failed saving job ${job.id}`, error);
@@ -1544,7 +1547,7 @@ export class JobManager {
     }
   }
 
-  private async settle(job: JobMeta, outcome: ProcessOutcome, event: JobEvent, stalledKill = false, hookInactive = false): Promise<void> {
+  private async settle(job: JobMeta, outcome: ProcessOutcome, event: JobEvent, stalledKill = false, hookInactive = false, sampleFailed = false): Promise<void> {
     this.sweepControl(job.id);
     job.reserved = outcome.killFailed ?? false;
     job.exitCode = outcome.code;
@@ -1553,6 +1556,11 @@ export class JobManager {
     if (outcome.killFailed) {
       job.state = 'failed';
       job.reason = 'kill-failed';
+    } else if (sampleFailed) {
+      // The mailbox could not be read at exit, so a question may have gone unseen: not a success.
+      job.state = 'failed';
+      job.reason = 'sample_error';
+      job.error = 'The job mailbox could not be read when the worker exited; resume the session to continue';
     } else if (job.reason === 'question_expired') {
       job.state = 'paused';
       job.resetAt = undefined;
