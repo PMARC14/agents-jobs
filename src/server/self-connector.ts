@@ -1,4 +1,4 @@
-import { readConfig } from '../jobs/config.js';
+import { startupConfig } from '../jobs/config.js';
 
 /**
  * Which connector the connected MCP client itself is, from the name it sends at initialize. A client
@@ -17,7 +17,7 @@ export function selfConnectorOf(clientName: string | undefined): string | undefi
 }
 
 /** Tool names hidden from this client: its own connector's launch and usage tools. */
-export function hiddenToolsFor(clientName: string | undefined, prefixOf: (connector: string) => string | undefined, show = readConfig().showSelfConnector): Set<string> {
+export function hiddenToolsFor(clientName: string | undefined, prefixOf: (connector: string) => string | undefined, show = startupConfig().showSelfConnector): Set<string> {
   const self = selfConnectorOf(clientName);
   const prefix = self && prefixOf(self);
   return show || !prefix ? new Set() : new Set([`${prefix}_agent`, `${prefix}_usage`]);

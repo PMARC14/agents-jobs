@@ -71,7 +71,7 @@ test('a registered connector supplies launch and task labels, health, quota and 
     assert.equal(taskMeta.kind, 'example-agent');
     assert.match(taskMeta.modelImmediateResponse!, /^Example Worker agent/);
     assert.equal(ack.advisory?.windows[0].observed.usedPercent, 34);
-    const usage = JSON.parse(await createUsageTool(entry, pools).execute({}) as string);
+    const usage = JSON.parse(await createUsageTool(entry, pools, f.config).execute({}) as string);
     assert.deepEqual(usage.scheduling.windows.map((window: any) => [window.pool, window.observed.usedPercent]), [['fake-fallback', undefined], ['shared-budget', 34]]);
     const jobId = ack.task.taskId;
     await manager.watch(jobId, 20);

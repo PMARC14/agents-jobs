@@ -1,5 +1,6 @@
 import { JobManager } from '../jobs/manager.js';
 import { JobError } from '../jobs/errors.js';
+import { startupConfig } from '../jobs/config.js';
 import type { Connector, UsagePoolLookup } from '../jobs/connector.js';
 import { Logger } from '../server/logger.js';
 import { CodexConnector } from './codex/codex.js';
@@ -39,7 +40,7 @@ export function createUsagePoolLookup(entries: readonly ConnectorEntry[]): Usage
 }
 export const usagePools = createUsagePoolLookup(connectors);
 export const jobManagers = Object.fromEntries(
-  connectors.map(entry => [entry.id, new JobManager(entry.connector, undefined, Logger, {
+  connectors.map(entry => [entry.id, new JobManager(entry.connector, startupConfig(), Logger, {
     connectorFor: id => connectors.find(candidate => candidate.id === id)?.connector,
     usagePools,
   })])

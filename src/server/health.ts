@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { connectors, type ConnectorEntry } from '../connectors/index.js';
-import { readConfig } from '../jobs/config.js';
+import { startupConfig } from '../jobs/config.js';
 import { clientInfo } from './self-connector.js';
 import type { Connector, ConnectorDetectState } from '../jobs/connector.js';
 import { registryReviewModel } from '../jobs/scheduling.js';
@@ -27,7 +27,7 @@ export function describeState({ id, loginHint }: Pick<Connector, 'id' | 'loginHi
 
 export async function buildHealthStatus(
   entries: readonly ConnectorEntry[] = connectors,
-  config = readConfig()
+  config = startupConfig()
 ) {
   const issues: string[] = [];
   const checks = await Promise.all(
