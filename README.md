@@ -83,7 +83,7 @@ See [Execution modes](docs/agents-jobs.md#execution-modes) for what each mode al
 ## Uninstall
 
 1. Remove the server from your client, for example `claude mcp remove agents`, or delete the `agents` entry from its MCP config.
-2. If you installed the agy bridge or hooks, run `bash scripts/install-agy-bridge.sh --uninstall` and `bash scripts/install-agy-hooks.sh --uninstall`. They remove only their own entries from the agy config and delete the hook shim.
+2. If you installed the agy bridge or hooks, run `bash scripts/install-agy-bridge.sh --uninstall` and `bash scripts/install-agy-hooks.sh --uninstall`. They remove only their own entries from the agy config and delete the hook shim. The shim lives in `~/.agents-jobs/hooks` even when `AGENTS_JOBS_HOME` is set, so remove that folder too if you set a custom home.
 3. Optionally delete the state folder (`~/.agents-jobs`, or `AGENTS_JOBS_HOME` if set) and leftover job worktrees (`git worktree list`, then `git worktree remove`).
 
 ## Documentation

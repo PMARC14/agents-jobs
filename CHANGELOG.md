@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-agents-jobs is a fork of [codex-mcp-tool](https://github.com/x51xxx/codex-mcp-tool) (MIT). It turns the original single-call Codex bridge into an MCP server that runs long-lived background jobs on Codex, agy (Antigravity) and Claude Code CLIs.
+agents-jobs is a fork of [codex-mcp-tool](https://github.com/x51xxx/codex-mcp-tool) (MIT) and also draws on [antigravity-mcp-server](https://github.com/x51xxx/antigravity-mcp-server) (MIT). It turns the original single-call Codex bridge into an MCP server that runs long-lived background jobs on Codex, agy (Antigravity) and Claude Code CLIs.
 
 Changes since the fork:
 
@@ -20,7 +20,7 @@ Changes since the fork:
 - Updated Codex CLI compatibility and model catalog; dropped removed model names and approval policies.
 - Renamed to `agents-jobs`: package, state home, `AGENTS_JOBS_*` variables and hook names.
 - CI: Linux lint, build and pack on pull requests; the Windows test suite runs on request.
-- Smaller npm package: tests, test helpers and source maps are no longer published.
+- Package contents: tests, test helpers, source maps and type declarations are not published.
 
 ## Versioning
 

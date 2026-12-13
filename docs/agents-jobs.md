@@ -1,6 +1,6 @@
 # Background agents
 
-`agents` runs Codex, agy and Claude jobs through one MCP server. All connectors share the queue, job store, worktree manager and every `agent_*` tool schema. Each `<p>_agent` launch schema is built per connector (see [Tools](#tools)). See [design rationale](agents-jobs.reasoning.md) for the numbered decisions.
+`agents` runs Codex, agy and Claude jobs through one MCP server. All connectors share the queue, job store, worktree manager and every `agent_*` tool schema. Each `<p>_agent` launch schema is built per connector (see [Tools](#tools)). See [design rationale](https://github.com/PMARC14/agents-jobs/blob/main/docs/agents-jobs.reasoning.md) for the numbered decisions.
 
 ## Contents
 
@@ -122,7 +122,7 @@ Every agy launch outside `full` passes `--mode` explicitly (R10). The agy termin
 
 ### What a worker can do
 
-The same mode grants different powers per connector. This table is the contract; [ROADMAP.md](../ROADMAP.md) lists the open gaps.
+The same mode grants different powers per connector. This table is the contract; [ROADMAP.md](https://github.com/PMARC14/agents-jobs/blob/main/ROADMAP.md) lists the open gaps.
 
 | Mode | Codex | agy | Claude |
 | --- | --- | --- | --- |
