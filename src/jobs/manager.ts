@@ -917,7 +917,7 @@ export class JobManager {
         const cancelled = await withLock(this.config.home, () => {
           const job = this.store.get(jobId);
           if (job.state !== 'paused') return terminal(job);
-          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() });
+          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
           return true;
         });
         if (!cancelled) return undefined;
@@ -1619,8 +1619,10 @@ export class JobManager {
         const current = this.store.get(job.id);
         const usage = finishUsage(current);
         if (usage && usage !== current.usage) {
+          // Save the re-read record itself: assigning onto the stale in-memory job would restore keys
+          // the serialized record omits, such as a cleared resetAt.
           Object.assign(job, current, { usage });
-          this.store.save(job, this.owner);
+          this.store.save({ ...current, usage }, this.owner);
         }
       });
     } catch (error) { this.logger.warn(`Job ${job.id} usage release failed`, error); }
@@ -1938,7 +1940,7 @@ export class JobManager {
       const ended = await withLock(this.config.home, () => {
         const job = this.store.get(jobId);
         if (!((job.state === 'queued' && !job.reserved) || job.state === 'paused')) return false;
-        this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() });
+        this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
         return true;
       });
       if (ended) return this.status(jobId);

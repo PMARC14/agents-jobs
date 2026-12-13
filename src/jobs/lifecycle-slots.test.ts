@@ -79,7 +79,7 @@ test('cancelling a job paused during its settlement usage refresh ends the recor
     const { jobId } = await manager.start({ cwd: f.home, model: 'gpt-6-astra', effort: 'high', category: 'frontier-review', prompt: JSON.stringify({ limit: true, once }) });
     await probing;
     await until(() => manager.store.get(jobId).state === 'paused', 'pause published');
-    await manager.cancel(jobId);
+    await Promise.race([manager.cancel(jobId), new Promise((_, reject) => setTimeout(() => reject(new Error('cancel hung')), 10000).unref())]);
     assert.equal(manager.store.get(jobId).state, 'killed');
     assert.equal(manager.store.get(jobId).reason, 'cancelled');
     release();
@@ -88,6 +88,7 @@ test('cancelling a job paused during its settlement usage refresh ends the recor
     const final = manager.store.get(jobId);
     assert.equal(final.state, 'killed');
     assert.equal(final.reserved, false);
+    assert.equal(final.resetAt, undefined, 'the late usage release does not restore the pause time');
   } finally { release(); await manager.dispose(); f.cleanup(); }
 });
 
