@@ -274,7 +274,8 @@ export async function processTreeAlive(root?: Owner, recorded: Owner[] = [], dep
   if ((await Promise.all(identities.map(identity => deps.ownerAlive(identity)))).some(Boolean)) return true;
   if (deps.platform === 'win32' || !root) return false;
   const current = await deps.startTime(root.pid);
-  if (current && current !== root.startTime) return false;
+  // An empty start time is unidentified: it cannot prove the group was reused, so probe it.
+  if (root.startTime && current && current !== root.startTime) return false;
   try {
     deps.kill(-root.pid, 0);
     return true;
@@ -379,6 +380,13 @@ export async function killTree(root?: Owner, recorded: Owner[] = [], child?: Chi
       await runCommand(systemBinary('taskkill.exe'), [...batch.flatMap(t => ['/PID', String(t.pid)]), '/T', '/F']).catch(() => {});
     }
     if (heldChild) child!.kill();
+    // An unidentified root can't be signalled without a live handle, so success may not be
+    // reported while its PID still exists: the slot stays reserved (a reused PID errs the same way).
+    if (root && !root.startTime && !heldChild) {
+      const now = await processRows().catch(() => undefined);
+      if (!now || now.some(row => row.ProcessId === root.pid))
+        throw new Error('kill-failed: an unidentified worker process may still be alive');
+    }
     if (!targets.length) return;
     const after = await processRows().catch(() => undefined);
     const survivors = after ? liveIn(after, targets.filter(t => t.startTime)) : (await Promise.all(targets.map(ownerAlive))).some(Boolean) ? targets : [];
@@ -386,7 +394,19 @@ export async function killTree(root?: Owner, recorded: Owner[] = [], child?: Chi
       throw new Error('kill-failed: processes in the tree are still alive');
     return;
   }
-  if (!root?.startTime) { child?.kill(); return; }
+  if (!root?.startTime) {
+    child?.kill();
+    if (!root) return;
+    // Without an identity no group signal is safe, but success may not be reported while the group
+    // still exists: the slot stays reserved and a later retry can try again once identified.
+    const exists = () => {
+      try { process.kill(-root.pid, 0); return true; }
+      catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+    };
+    for (let waited = 0; exists() && waited < 2000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+    if (exists()) throw new Error('kill-failed: process group exists and its identity could not be confirmed');
+    return;
+  }
   await killProcessGroup(root);
 }
 
@@ -468,6 +488,12 @@ export function startProcess(options: {
   env?: NodeJS.ProcessEnv;
   stdout: string;
   stderr: string;
+  /**
+   * Called with `{ pid, startTime: '' }` before the start-time lookup, which can outlive the cleanup
+   * deadline. A caller that persists it keeps the worker findable: an empty start time means
+   * unidentified, so liveness checks hold the slot while the pid or group exists and never signal it.
+   */
+  onProvisional?(identity: Owner): void;
   onSpawn(identity: Owner): Promise<void>;
   onSnapshot(identities: Owner[]): void;
   onLine(line: string, stream: 'stdout' | 'stderr'): void;
@@ -602,8 +628,33 @@ export function startProcess(options: {
     }, true);
     child.once('close', () => {
       // A bounded finalizer may precede real process closure. Recheck its reservation.
-      if (finalized) options.onClosed?.();
-      else void complete();
+      if (finalized) { options.onClosed?.(); return; }
+      // A POSIX worker can leave a background child that no longer holds the pipes (redirected
+      // output). Closing alone would then finish the job while the group still runs, so end the
+      // group first, with the same bounded cleanup; a failure reports killFailed and keeps the slot.
+      if (process.platform === 'win32' || termination) { void complete(); return; }
+      void (async () => {
+        try {
+          // A fast exit can close before the asynchronous identity lookup finishes.
+          if (child.pid !== undefined) { await spawnEvent; await spawnReady; }
+          if (root && !termination) {
+            if (root.startTime) {
+              if (await processTreeAlive(root)) beginTermination();
+            } else {
+              // No identity to check a signal against: never signal the group, but keep the slot
+              // reserved while it exists. ESRCH means nothing is left.
+              let exists = false;
+              try { process.kill(-root.pid, 0); exists = true; }
+              catch (error) { exists = (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+              if (exists) {
+                claim({ kind: 'error', code: null, error: 'Process group left running; its identity could not be confirmed' });
+                outcome!.killFailed = true;
+              }
+            }
+          }
+        } catch { /* Fall through to completion. */ }
+        await complete();
+      })();
     });
     child.on('error', error => {
       spawned();
@@ -620,9 +671,15 @@ export function startProcess(options: {
     });
     child.once('spawn', () => {
       spawnReady = (async () => {
+        // Cleanup sees the provisional identity even if recording it fails.
+        root = { pid: child.pid!, startTime: '' };
+        options.onProvisional?.(root);
         let startTime = await processStartTime(child.pid!);
         if (!startTime && child.exitCode === null && child.signalCode === null)
           startTime = await processStartTime(child.pid!);
+        // A slow lookup can outlast the cleanup deadline; a job already reported done must not be
+        // revived by a late spawn registration.
+        if (finalized || outcome?.killFailed) return;
         root = { pid: child.pid!, startTime: startTime ?? '' };
         await options.onSpawn(root);
         if (process.platform === 'win32' && !closed) {

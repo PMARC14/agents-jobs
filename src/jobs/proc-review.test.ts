@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { fixture } from './test-helpers.js';
 import { fakeChild, flush } from './review-fakes.js';
-import { ownerAlive, startProcess } from './proc.js';
+import { killTree, ownerAlive, startProcess } from './proc.js';
 import { jobWrapper } from './jobobject.js';
 
 function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false) {
@@ -200,4 +200,47 @@ test('cleanup budget finalizes resources even while spawn registration is blocke
     assert.equal(closed, 1);
     assert.equal(f.child.stdout.destroyed, true);
   } finally { releaseSpawn(); await flush(); f.close(); await proc.done; f.cleanup(); }
+});
+
+test('a start-time lookup that outlives the cleanup deadline cannot register the finished worker', { skip: process.platform !== 'win32' }, async t => {
+  const f = fixture();
+  const child = fakeChild();
+  const noJob = process.env.AGENTS_JOBS_NO_JOBOBJECT;
+  process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
+  const realKill = process.kill.bind(process);
+  t.mock.method(process, 'kill', (pid: number, signal: any) => pid === child.pid ? true : realKill(pid, signal));
+  let releaseLookup!: () => void;
+  t.mock.method(cp, 'spawn', (exe: string, args: string[]) => {
+    if (exe === process.execPath) { queueMicrotask(() => child.emit('spawn')); return child; }
+    const command = fakeChild(424243);
+    if (args.join(' ').includes('Get-Process -Id')) {
+      // The identity lookup stays pending until the test releases it.
+      releaseLookup = () => { command.stdout.emit('data', Buffer.from('1234')); command.close(0); };
+    } else queueMicrotask(() => { command.stdout.emit('data', Buffer.from('[]')); command.close(); });
+    return command;
+  });
+  let spawns = 0;
+  const provisional: { pid: number; startTime: string }[] = [];
+  const proc = startProcess({ exe: process.execPath, args: [], cwd: f.home, stdout: join(f.home, 'out'), stderr: join(f.home, 'err'),
+    onProvisional(identity) { provisional.push(identity); }, async onSpawn() { spawns++; }, onSnapshot() {}, onLine() {} });
+  const timers: { ms: number; fire(): void }[] = [];
+  try {
+    await flush();
+    t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => { timers.push({ ms, fire }); return { unref() {} } as any; });
+    const stopping = proc.stop();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
+    assert.equal((await stopping).killFailed, true);
+    releaseLookup();
+    await flush();
+    await flush();
+    assert.equal(spawns, 0, 'the late identity must not be registered after the outcome');
+    assert.deepEqual(provisional, [{ pid: child.pid, startTime: '' }], 'the pid was recorded before the lookup');
+    assert.equal(await ownerAlive(provisional[0]), true, 'an unidentified worker holds its slot while the pid exists');
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); child.close(); await proc.done; f.cleanup(); if (noJob === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT; else process.env.AGENTS_JOBS_NO_JOBOBJECT = noJob; }
+});
+
+test('killTree keeps an unidentified live Windows root reserved instead of reporting it killed', { skip: process.platform !== 'win32' }, async () => {
+  // This test process stands in for a worker whose start time was never recorded: it must not be
+  // signalled, and cleanup must not report success while its PID exists.
+  await assert.rejects(killTree({ pid: process.pid, startTime: '' }, []), /kill-failed/);
 });

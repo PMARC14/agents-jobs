@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -474,4 +474,60 @@ test('POSIX reservation liveness includes root groups, permission failures and v
   livePid = undefined; current = undefined;
   assert.equal(await processTreeAlive(root, [], { ...deps, platform: 'win32' }), false);
   assert.equal(probes.length, before, 'Windows does not probe negative PIDs');
+});
+
+test('POSIX close ends a background child that no longer holds the pipes', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
+  const f = fixture();
+  const gate = join(f.home, 'exit');
+  let proc: ReturnType<typeof startProcess> | undefined;
+  let grandchild: Owner | undefined;
+  let identity: string | undefined;
+  try {
+    proc = startProcess({
+      exe: process.execPath,
+      // The root exits only after the test has recorded the background child's identity.
+      args: ['-e', `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); p.unref(); console.log(p.pid); const t = setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(gate)})) process.exit(0); }, 20);`],
+      cwd: f.home, stdout: join(f.home, 'out'), stderr: join(f.home, 'err'),
+      async onSpawn() {}, onSnapshot() {},
+      onLine(line) { if (/^\d+$/.test(line)) grandchild = { pid: Number(line), startTime: '' }; },
+    });
+    await until(() => !!grandchild, 'background child started');
+    identity = await processStartTime(grandchild!.pid);
+    assert.ok(identity);
+    grandchild!.startTime = identity!;
+    assert.equal(await isAlive(grandchild!), true);
+    writeFileSync(gate, '');
+    const outcome = await proc.done;
+    assert.equal(outcome.kind, 'exit');
+    assert.equal(outcome.code, 0);
+    assert.equal(outcome.killFailed, undefined);
+    assert.equal(await isAlive(grandchild!), false, 'the background child is gone once the job is reported done');
+  } finally {
+    if (proc) await proc.stop();
+    if (grandchild && identity && await isAlive(grandchild)) process.kill(grandchild.pid, 'SIGKILL');
+    f.cleanup();
+  }
+});
+
+test('POSIX killTree never reports success for a live group it cannot identify', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
+  const child = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  child.unref();
+  try {
+    await new Promise<void>((resolve, reject) => { child.once('spawn', () => resolve()); child.once('error', reject); });
+    // A retry has only the recorded pid: no handle to signal and no start time to check a group signal against.
+    await assert.rejects(() => killTree({ pid: child.pid!, startTime: '' }), /kill-failed/);
+    process.kill(-child.pid!, 0); // the group was left alone and still exists
+  } finally {
+    try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* Already gone. */ }
+  }
+});
+
+test('an unidentified POSIX root holds its slot while its group exists and never fails the identity check', async () => {
+  const deps = (groupAlive: boolean) => ({
+    platform: 'linux' as const, ownerAlive: async () => false, startTime: async () => 'some-start',
+    kill() { if (!groupAlive) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); },
+  });
+  assert.equal(await processTreeAlive({ pid: 77, startTime: '' }, [], deps(true)), true);
+  assert.equal(await processTreeAlive({ pid: 77, startTime: '' }, [], deps(false)), false);
+  assert.equal(await processTreeAlive({ pid: 77, startTime: 'other' }, [], deps(true)), false, 'an identified root that was replaced still frees the slot');
 });
