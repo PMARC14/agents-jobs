@@ -253,7 +253,7 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
     });
     return { pass: steps.every(step => step.pass), steps, logPath: log.path };
   } finally {
-    tasks.close();
+    await tasks.close();
     await server.close();
     for (const entry of pending.values()) clearTimeout(entry.timer);
     input.destroy();

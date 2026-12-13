@@ -232,7 +232,7 @@ async function main() {
   Logger.debug('init agents-jobs');
   const transport = new TaskStdioTransport(connectors.map(entry => entry.prefix));
   server.onclose = () => {
-    mcpTasks.close();
+    void mcpTasks.close();
     // The SDK aborts in-flight requests. Job processes and their queue keep running;
     // their open pipes keep this server alive until their results have been saved.
   };
@@ -262,8 +262,7 @@ async function main() {
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
-    mcpTasks.close();
-    void Promise.all(Object.values(jobManagers).map(manager => manager.dispose())).finally(() =>
+    void Promise.all([mcpTasks.close(), ...Object.values(jobManagers).map(manager => manager.dispose())]).finally(() =>
       process.exit(0)
     );
   });
