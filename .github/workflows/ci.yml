@@ -36,6 +36,8 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+      - name: POSIX permission tests
+        run: node --import ./scripts/test-env.mjs --test dist/jobs/private-fs.test.js
       - run: npm pack --dry-run
 
   test:
