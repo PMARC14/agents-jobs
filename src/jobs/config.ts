@@ -87,7 +87,10 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   // (Connector.defaultTransport: app-server for Codex). exec stays selectable.
   if (env.AGENTS_JOBS_CODEX_TRANSPORT !== undefined || connectors.codex?.defaultTransport !== undefined)
     connectors.codex = { ...connectors.codex, defaultTransport: transport };
-  const rawDelete = env.AGENTS_JOBS_AGY_DELETE_CONVERSATIONS?.trim().toLowerCase() || connectors.agy?.deleteConversations;
+  const fileDelete: unknown = connectors.agy?.deleteConversations;
+  if (fileDelete !== undefined && typeof fileDelete !== 'boolean')
+    throw new Error('connectors.agy.deleteConversations must be a boolean');
+  const rawDelete: unknown = env.AGENTS_JOBS_AGY_DELETE_CONVERSATIONS?.trim().toLowerCase() || fileDelete;
   if (rawDelete !== undefined && rawDelete !== null) {
     const on = rawDelete === true || rawDelete === '1' || rawDelete === 'true';
     const off = rawDelete === false || rawDelete === '0' || rawDelete === 'false';

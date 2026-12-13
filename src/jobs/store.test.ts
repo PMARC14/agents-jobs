@@ -39,6 +39,10 @@ test('agy conversation deletion is off by default and opt-in by config or enviro
     writeFileSync(join(f.home, 'config.json'), JSON.stringify({ connectors: { agy: { deleteConversations: true } } }));
     assert.equal(readConfig(home).connectors.agy.deleteConversations, true);
     assert.equal(readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: '0' }).connectors.agy.deleteConversations, false);
+    writeFileSync(join(f.home, 'config.json'), JSON.stringify({ connectors: { agy: { deleteConversations: false } } }));
+    assert.equal(readConfig(home).connectors.agy.deleteConversations, false);
+    writeFileSync(join(f.home, 'config.json'), JSON.stringify({ connectors: { agy: { deleteConversations: 'false' } } }));
+    assert.throws(() => readConfig(home), /must be a boolean/);
     writeFileSync(join(f.home, 'config.json'), '{}');
     assert.equal(readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: '1' }).connectors.agy.deleteConversations, true);
     assert.throws(() => readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: 'maybe' }), /DELETE_CONVERSATIONS/);
