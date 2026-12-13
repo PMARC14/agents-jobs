@@ -1,7 +1,7 @@
 import spawn from 'cross-spawn';
 import { spawnStats } from './spawn-stats.js';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
-import { closeSync, openSync, readFileSync, readSync, writeSync, statSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readFileSync, readSync, writeSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { JobEvent, Owner } from './connector.js';
 import { closedPipe, updateStdin, type ApprovalDecision, type SteerResult, type StdinAction, type StdinPlan } from './stdin.js';
@@ -263,12 +263,39 @@ export async function ownerAlive(owner: Owner): Promise<boolean> {
   return startTime === undefined || startTime === owner.startTime;
 }
 
+/**
+ * Linux: whether any non-zombie process is in the group. A zombie whose parent never reaps it (a
+ * container PID 1 that does not wait) keeps kill(-pgid, 0) succeeding forever. Undefined when the
+ * answer is unavailable (other platforms, unreadable /proc), which callers treat as alive.
+ */
+export function linuxGroupLive(pgid: number): boolean | undefined {
+  if (process.platform !== 'linux') return undefined;
+  try {
+    for (const name of readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue;
+      let stat: string;
+      try { stat = readFileSync(`/proc/${name}/stat`, 'utf8'); } catch { continue; }
+      // "pid (comm) S ppid pgrp ...": comm may hold spaces and parentheses, so cut at the last ')'.
+      const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (Number(rest[2]) === pgid && rest[0] !== 'Z' && rest[0] !== 'X') return true;
+    }
+    return false;
+  } catch { return undefined; }
+}
+
 /** Conservative slot-release check, including a POSIX group that outlives its root. */
-export async function processTreeAlive(root?: Owner, recorded: Owner[] = [], deps = {
+export async function processTreeAlive(root?: Owner, recorded: Owner[] = [], deps: {
+  platform: NodeJS.Platform;
+  ownerAlive(owner: Owner): Promise<boolean>;
+  startTime(pid: number): Promise<string | undefined>;
+  kill(pid: number, signal: 0): void;
+  groupLive?(pgid: number): boolean | undefined;
+} = {
   platform: process.platform as NodeJS.Platform,
   ownerAlive,
   startTime: processStartTime,
   kill: (pid: number, signal: 0) => { process.kill(pid, signal); },
+  groupLive: linuxGroupLive,
 }): Promise<boolean> {
   const identities = [...(root ? [root] : []), ...recorded];
   if ((await Promise.all(identities.map(identity => deps.ownerAlive(identity)))).some(Boolean)) return true;
@@ -277,7 +304,7 @@ export async function processTreeAlive(root?: Owner, recorded: Owner[] = [], dep
   if (current && current !== root.startTime) return false;
   try {
     deps.kill(-root.pid, 0);
-    return true;
+    return deps.groupLive?.(root.pid) !== false;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== 'ESRCH';
   }
@@ -393,6 +420,7 @@ export async function killTree(root?: Owner, recorded: Owner[] = [], child?: Chi
 export interface GroupKillDeps {
   kill(pid: number, signal: NodeJS.Signals | 0): void;
   startTime(pid: number): Promise<string | undefined>;
+  groupLive?(pgid: number): boolean | undefined;
   graceMs: number;
   killWaitMs: number;
   pollMs: number;
@@ -402,6 +430,7 @@ export interface GroupKillDeps {
 const groupKillDeps: GroupKillDeps = {
   kill: (pid, signal) => process.kill(pid, signal),
   startTime: processStartTime,
+  groupLive: linuxGroupLive,
   graceMs: 5000,
   killWaitMs: 4000,
   pollMs: 50,
@@ -420,7 +449,7 @@ export async function killProcessGroup(root: Owner, deps = groupKillDeps): Promi
   const groupAlive = () => {
     try {
       deps.kill(-root.pid, 0);
-      return true;
+      return deps.groupLive?.(root.pid) !== false;
     } catch (error) {
       return (error as NodeJS.ErrnoException).code !== 'ESRCH';
     }
