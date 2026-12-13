@@ -51,6 +51,41 @@ Add the built server to your MCP client configuration using the absolute path to
 
 Call `health` to check which connectors are ready. For agy worker questions, [install the bridge](docs/agents-jobs.md#worker-bridge).
 
+## First job
+
+1. Register the server with your client (see above). For Claude Code:
+
+   ```sh
+   claude mcp add agents -- node <repo>/dist/index.js
+   ```
+
+2. Call `health` and confirm at least one connector is `ready`.
+3. Launch a read-only job. Call `codex_agent`, `agy_agent` or `claude_agent` with:
+
+   ```json
+   { "prompt": "Summarize this repository in five bullets.", "cwd": "/absolute/path/to/a/repo" }
+   ```
+
+   The call returns a `jobId`. A client that is itself one of these CLIs does not see its own connector; use another one.
+4. Call `agent_follow` with the `jobId` to wait for the job to stop, then `agent_result` to read its final text.
+
+## Modes and safety
+
+- `mode` defaults to `read` and `approvals` to `never`. Request more access explicitly.
+- `trusted` and `full` run workers on the host with no sandbox. `full` also skips permission checks.
+- Claude has no OS sandbox, so Claude `write` is unsandboxed and behaves as `trusted`.
+- `verify` commands run on the host, not in a worker sandbox.
+- Workers get an allowlisted environment, not the server's full environment.
+- `AGENTS_JOBS_HOME` must be a dedicated directory.
+
+See [Execution modes](docs/agents-jobs.md#execution-modes) for what each mode allows.
+
+## Uninstall
+
+1. Remove the server from your client, for example `claude mcp remove agents`, or delete the `agents` entry from its MCP config.
+2. If you installed the agy bridge or hooks, run `bash scripts/install-agy-bridge.sh --uninstall` and `bash scripts/install-agy-hooks.sh --uninstall`. They remove only their own entries from the agy config and delete the hook shim.
+3. Optionally delete the state folder (`~/.agents-jobs`, or `AGENTS_JOBS_HOME` if set) and leftover job worktrees (`git worktree list`, then `git worktree remove`).
+
 ## Documentation
 
 - [Tools, routing and configuration](docs/agents-jobs.md)
