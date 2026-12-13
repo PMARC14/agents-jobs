@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { fixture } from './test-helpers.js';
 import { fakeChild, flush } from './review-fakes.js';
-import { ownerAlive, startProcess } from './proc.js';
+import { killTree, ownerAlive, startProcess } from './proc.js';
 import { jobWrapper } from './jobobject.js';
 
 function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false) {
@@ -237,4 +237,10 @@ test('a start-time lookup that outlives the cleanup deadline cannot register the
     assert.deepEqual(provisional, [{ pid: child.pid, startTime: '' }], 'the pid was recorded before the lookup');
     assert.equal(await ownerAlive(provisional[0]), true, 'an unidentified worker holds its slot while the pid exists');
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); child.close(); await proc.done; f.cleanup(); if (noJob === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT; else process.env.AGENTS_JOBS_NO_JOBOBJECT = noJob; }
+});
+
+test('killTree keeps an unidentified live Windows root reserved instead of reporting it killed', { skip: process.platform !== 'win32' }, async () => {
+  // This test process stands in for a worker whose start time was never recorded: it must not be
+  // signalled, and cleanup must not report success while its PID exists.
+  await assert.rejects(killTree({ pid: process.pid, startTime: '' }, []), /kill-failed/);
 });

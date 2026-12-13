@@ -380,6 +380,13 @@ export async function killTree(root?: Owner, recorded: Owner[] = [], child?: Chi
       await runCommand(systemBinary('taskkill.exe'), [...batch.flatMap(t => ['/PID', String(t.pid)]), '/T', '/F']).catch(() => {});
     }
     if (heldChild) child!.kill();
+    // An unidentified root can't be signalled without a live handle, so success may not be
+    // reported while its PID still exists: the slot stays reserved (a reused PID errs the same way).
+    if (root && !root.startTime && !heldChild) {
+      const now = await processRows().catch(() => undefined);
+      if (!now || now.some(row => row.ProcessId === root.pid))
+        throw new Error('kill-failed: an unidentified worker process may still be alive');
+    }
     if (!targets.length) return;
     const after = await processRows().catch(() => undefined);
     const survivors = after ? liveIn(after, targets.filter(t => t.startTime)) : (await Promise.all(targets.map(ownerAlive))).some(Boolean) ? targets : [];
@@ -664,7 +671,9 @@ export function startProcess(options: {
     });
     child.once('spawn', () => {
       spawnReady = (async () => {
-        options.onProvisional?.({ pid: child.pid!, startTime: '' });
+        // Cleanup sees the provisional identity even if recording it fails.
+        root = { pid: child.pid!, startTime: '' };
+        options.onProvisional?.(root);
         let startTime = await processStartTime(child.pid!);
         if (!startTime && child.exitCode === null && child.signalCode === null)
           startTime = await processStartTime(child.pid!);
