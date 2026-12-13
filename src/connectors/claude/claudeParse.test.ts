@@ -15,7 +15,7 @@ const turn = fixture('claude-turn.ndjson').trim().split('\n');
 const [initLine, assistantLine, allowedLine, resultLine] = turn;
 const rejectedLine = fixture('claude-rate-limit-rejected.json').trim();
 const warningLine = fixture('claude-rate-limit-warning.json').trim();
-const SESSION = '47fc280d-3491-4f97-8545-7a4275af276e';
+const SESSION = 'd767baa7-715b-4e92-9e7c-27f573c81968';
 const line = (value: unknown) => JSON.stringify(value);
 
 test('claude parse: init gives the session id', () => {
@@ -58,7 +58,7 @@ test('claude parse: an allowed rate limit only reports to the callback', () => {
   assert.equal(parseClaudeLine(allowedLine, 'stdout', info => seen.push(info)), null);
   assert.equal(seen.length, 1);
   assert.equal(seen[0].status, 'allowed');
-  assert.equal(seen[0].unifiedWindows?.five_hour.utilization, 0.08);
+  assert.equal(seen[0].unifiedWindows?.five_hour.utilization, 0.1);
   assert.equal(seen[0].unifiedWindows?.seven_day.resetsAt, 1795626000);
 });
 
@@ -208,18 +208,18 @@ test('claude parse: noise is rate limits and non-init system events only', () =>
 test('claude usage text: session and weekly percentages with finite resets', () => {
   const now = new Date('2026-11-24T20:00:00Z');
   const parsed = parseClaudeUsageText(fixture('claude-usage.txt'), now);
-  assert.equal(parsed.fiveHour?.usedPercent, 28);
-  assert.equal(parsed.weekly?.usedPercent, 66);
+  assert.equal(parsed.fiveHour?.usedPercent, 25);
+  assert.equal(parsed.weekly?.usedPercent, 60);
   assert.ok(Number.isFinite(parsed.fiveHour?.resetsAt));
   assert.ok(Number.isFinite(parsed.weekly?.resetsAt));
   assert.equal(parsed.fiveHour?.windowMinutes, 300);
   assert.equal(parsed.weekly?.windowMinutes, 10080);
 });
 
-test('claude usage text: resets are read in the named zone (EST in November)', () => {
+test('claude usage text: resets are read in the named zone (UTC)', () => {
   const now = new Date('2026-11-24T20:00:00Z');
   const parsed = parseClaudeUsageText(fixture('claude-usage.txt'), now);
-  assert.equal(parsed.fiveHour?.resetAtIso, '2026-11-25T08:09:00.000Z'); // 3:09am EST = UTC-5
+  assert.equal(parsed.fiveHour?.resetAtIso, '2026-11-25T08:09:00.000Z');
   assert.equal(parsed.weekly?.resetAtIso, '2026-11-25T16:59:00.000Z');
 });
 
@@ -243,7 +243,7 @@ test('claude usage text: DST offsets, year rollover and same-day times', () => {
 
 test('claude usage text: only the session line still parses the session and does not throw', () => {
   const parsed = parseClaudeUsageText(fixture('claude-usage-session-only.txt'), new Date('2026-11-24T20:00:00Z'));
-  assert.equal(parsed.fiveHour?.usedPercent, 28);
+  assert.equal(parsed.fiveHour?.usedPercent, 25);
   assert.equal(parsed.weekly, undefined);
 });
 
@@ -259,13 +259,13 @@ test('claude rate limit to parsed: utilization becomes a whole percent', () => {
   const info: RateLimitInfo = {
     status: 'allowed',
     unifiedWindows: {
-      five_hour: { utilization: 0.08, resetsAt: 1795594200 },
-      seven_day: { utilization: 0.63, resetsAt: 1795626000 },
+      five_hour: { utilization: 0.1, resetsAt: 1795594200 },
+      seven_day: { utilization: 0.6, resetsAt: 1795626000 },
     },
   };
   const parsed = rateLimitToParsed(info, 1795590000000);
-  assert.equal(parsed.fiveHour?.usedPercent, 8);
-  assert.equal(parsed.weekly?.usedPercent, 63);
+  assert.equal(parsed.fiveHour?.usedPercent, 10);
+  assert.equal(parsed.weekly?.usedPercent, 60);
   assert.equal(parsed.fiveHour?.resetsAt, 1795594200);
   assert.equal(parsed.fiveHour?.resetAtIso, '2026-11-25T08:10:00.000Z');
   assert.deepEqual(rateLimitToParsed({ status: 'allowed' }, 0), {});
