@@ -104,3 +104,21 @@ test('concurrent reconnect reads share one record and both receive the completed
     assert.deepEqual(b, a);
   } finally { await h.cleanup(); }
 });
+
+test('reconnect notifications follow the observing client dialect, not the creating one', async () => {
+  const h = await harness();
+  try {
+    const first = h.instance();
+    const launch = await first.tasks.call('codex_agent', { prompt: 'work' }); // legacy client
+    const taskId = launch.task.taskId;
+    first.tasks.close();
+    const { handle } = h.instance();
+    assert.equal((await handle('tasks/get', { taskId, _meta: MODERN_META })).status, 'working');
+    h.notifications.length = 0;
+    h.finish();
+    await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
+    const done = h.notifications.find(n => n.params.status === 'completed').params;
+    assert.ok('ttlMs' in done && !('ttl' in done), 'modern timing fields');
+    assert.ok(done.result, 'modern projection carries the result');
+  } finally { await h.cleanup(); }
+});

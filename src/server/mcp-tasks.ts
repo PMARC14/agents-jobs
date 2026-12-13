@@ -155,6 +155,9 @@ export function registerMcpTasks(
   };
   const directory = join(Object.values(table)[0].store.home, 'tasks');
   const records = new Map<string, EventTask>();
+  // Notifications use the dialect of the connection that is observing, whichever client created the task.
+  let connectionModern: boolean | undefined;
+  const observer = (params: any) => (connectionModern = modern(params));
   // Terminal results whose write failed; a later read retries them.
   const unsaved = new Set<string>();
   const watches = new Map<
@@ -239,7 +242,7 @@ export function registerMcpTasks(
     void server
       .notification({
         method: 'notifications/tasks/status',
-        params: record.modern ? projection(record) : base(record),
+        params: (connectionModern ?? record.modern) ? projection(record) : base(record),
       })
       .catch(error => trafficLog.error('notifications/tasks/status', error));
   };
@@ -349,6 +352,7 @@ export function registerMcpTasks(
       params: z.object({}).passthrough().optional(),
     }),
     async () => {
+      connectionModern = true;
       const { tasks: _tasks, ...capabilities } = discovery.capabilities;
       return {
         supportedVersions: [MODERN_PROTOCOL],
@@ -359,9 +363,10 @@ export function registerMcpTasks(
   );
   server.setRequestHandler(GetTaskRequestSchema, async request => {
     const record = await get(request.params.taskId);
-    return modern(request.params) ? projection(record) : base(record);
+    return observer(request.params) ? projection(record) : base(record);
   });
   server.setRequestHandler(GetTaskPayloadRequestSchema, async (request, extra) => {
+    observer(request.params);
     const record = await get(request.params.taskId);
     const active = ensureWatch(record);
     if (active)
@@ -389,6 +394,7 @@ export function registerMcpTasks(
     return record.result;
   });
   server.setRequestHandler(CancelTaskRequestSchema, async request => {
+    observer(request.params);
     const record = await get(request.params.taskId);
     if (record.status !== 'working')
       throw new McpError(ErrorCode.InvalidParams, 'Cannot cancel a terminal task');
@@ -402,14 +408,14 @@ export function registerMcpTasks(
       const persisted = read(record.taskId);
       if (persisted.status !== 'working') {
         Object.assign(record, persisted);
-        return modern(request.params) ? projection(record) : base(record);
+        return observer(request.params) ? projection(record) : base(record);
       }
       record.status = 'cancelled';
       record.statusMessage = `${record.jobId}: watch cancelled`;
       record.updatedAt = Date.now();
       save(record);
       notify(record);
-      return modern(request.params) ? projection(record) : base(record);
+      return observer(request.params) ? projection(record) : base(record);
     }
     try {
       await managerFor(record.connector).cancel(record.jobId);
@@ -418,7 +424,7 @@ export function registerMcpTasks(
       throw error;
     }
     await active.done;
-    return modern(request.params) ? projection(record) : base(record);
+    return observer(request.params) ? projection(record) : base(record);
   });
   server.setRequestHandler(ListTasksRequestSchema, async request => {
     await Promise.all(Object.values(table).map(manager => manager.initialize?.()));
@@ -434,7 +440,7 @@ export function registerMcpTasks(
         continue;
       }
       await refresh(record);
-      tasks.push(modern(request.params) ? projection(record) : base(record));
+      tasks.push(observer(request.params) ? projection(record) : base(record));
     }
     return { tasks };
   });
@@ -484,7 +490,7 @@ export function registerMcpTasks(
         connector: job.connector,
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        modern: modern({ _meta: requestMeta }),
+        modern: observer({ _meta: requestMeta }),
         status: acknowledgement ? 'completed' : 'working',
         statusMessage: acknowledgement ? `${jobId}: message ${context.delivered}` : progressMessage(manager, job),
         ...(acknowledgement ? { result: { content: [{ type: 'text' as const, text: JSON.stringify(context) }], isError: false } } : {}),
