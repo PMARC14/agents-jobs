@@ -32,7 +32,7 @@
 | Codex CLI | `0.171.0` | GPT-6.2 Astra and GPT-6.2 Sol |
 | Node.js | `26.13.1` | |
 
-Your MCP client selects the connector by calling its launch tool. The server applies no routing policy. Routing policy lives in the orchestrator's own rules, for example the companion multi-agent repo. You can register `agents` with any MCP client.
+Your MCP client selects the connector by calling its launch tool. The server applies no routing policy. Routing policy lives in the orchestrator's own rules. You can register `agents` with any MCP client.
 
 ## Tools
 
