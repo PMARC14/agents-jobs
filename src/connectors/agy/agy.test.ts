@@ -117,7 +117,7 @@ test('a slash-command looking prompt still travels on stdin, never argv', () => 
 
 test('parses the real write-run fixture', () => {
   const event = parseAll(fixture('agy-write-success.ndjson'));
-  assert.equal(event.sessionId, 'ae1e3504-5457-4ded-a5b9-b607da8afb1f');
+  assert.equal(event.sessionId, '00000000-0000-4000-8000-0000000000a2');
   assert.match(event.final ?? '', /has been fixed/);
   assert.equal(event.error, undefined);
   assert.equal(event.usageLimit, undefined);
@@ -125,7 +125,7 @@ test('parses the real write-run fixture', () => {
 
 test('real denied run fails with the stderr reason', () => {
   const event = parseAll(fixture('agy-denied.ndjson'), fixture('agy-denied.stderr.txt'));
-  assert.equal(event.sessionId, '2e89aa8e-4c69-4c50-a64e-0e48ccbbebe1');
+  assert.equal(event.sessionId, '00000000-0000-4000-8000-0000000000a1');
   assert.equal(event.final, undefined);
   assert.match(event.error ?? '', /auto-denied/);
   assert.match(parseAll(fixture('agy-denied.ndjson')).error ?? '', /auto-denied actions: command/);
