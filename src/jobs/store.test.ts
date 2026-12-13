@@ -221,3 +221,15 @@ test('peek shares one idle scan per home and in-process writes clear it', () => 
   stop();
   assert.deepEqual(seen, ['own'], 'a write through one store reaches listeners on another');
 });
+
+test('a case-variant job id is unknown even where the filesystem is case-insensitive', () => {
+  const f = fixture();
+  try {
+    const store = new JobStore(f.home);
+    store.create(meta(f.home, { id: 'abcdef12-0000-4000-8000-000000000001', state: 'running' }), 'p');
+    assert.throws(() => store.get('ABCDEF12-0000-4000-8000-000000000001'), { reason: 'unknown_job' });
+    assert.equal(store.get('abcdef12-0000-4000-8000-000000000001').state, 'running');
+  } finally {
+    f.cleanup();
+  }
+});

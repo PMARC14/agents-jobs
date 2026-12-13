@@ -184,7 +184,10 @@ export class JobStore {
 
   get(id: string): JobMeta {
     try {
-      return JSON.parse(readFileSync(join(this.dir(id), 'meta.json'), 'utf8'));
+      const meta: JobMeta = JSON.parse(readFileSync(join(this.dir(id), 'meta.json'), 'utf8'));
+      // A case-variant id reaches the same file on a case-insensitive filesystem but is not the job's id.
+      if (meta.id !== id) throw new JobError('unknown_job', `Unknown jobId: ${id}`);
+      return meta;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new JobError('unknown_job', `Unknown jobId: ${id}`);
       throw error;
