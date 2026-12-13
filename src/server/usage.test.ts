@@ -42,7 +42,7 @@ test('usage scheduling reports active pool counts without estimating costs', asy
       unsupported: {},
       async usage() { return { available: true }; },
     };
-    const report = JSON.parse(await createUsageTool(entry).execute({}) as string);
+    const report = JSON.parse(await createUsageTool(entry, undefined, f.config).execute({}) as string);
     assert.deepEqual(report.scheduling.windows.map((w: any) => w.activeJobs), [1, 1]);
     assert.deepEqual(Object.keys(report.scheduling.windows[0]).sort(), ['activeJobs', 'observed', 'pool', 'window']);
     assert.match(report.scheduling.warnings.join(' '), /no usage snapshot/);
@@ -70,7 +70,7 @@ test('usage reports configured pools that match the connector\'s registry models
       id: 'codex', prefix: 'codex', connector: new CodexConnector(), unsupported: {},
       async usage() { return { available: true }; },
     };
-    const report = JSON.parse(await createUsageTool(entry).execute({}) as string);
+    const report = JSON.parse(await createUsageTool(entry, undefined, f.config).execute({}) as string);
     assert.deepEqual(report.scheduling.windows.map((w: any) => `${w.pool} ${w.window}`), ['local 5h', 'codex-lab weekly', 'codex 5h', 'codex weekly']);
     assert.equal(report.scheduling.windows[0].observed.state, 'unavailable');
   } finally {

@@ -1,6 +1,6 @@
 import { Logger } from '../../server/logger.js';
 import { executeCommand } from '../../server/commandExecutor.js';
-import { usageIntervals } from '../../jobs/config.js';
+import { startupUsageIntervals } from '../../jobs/config.js';
 import { CODEX_PATH_ENV, describeUnresolvedBinary, resolveBinary } from './binaryResolver.js';
 import { codexUsageEnv } from './codexUsage.js';
 
@@ -43,7 +43,7 @@ let cachedCommand: string | undefined;
 let cacheTimestamp = 0;
 // The installed CLI does not change under a running server; every uncached lookup spawns it, so
 // the check repeats at most on the usage interval (15 min, configurable) and only when asked.
-const versionCacheTtl = () => usageIntervals().intervalMs;
+const versionCacheTtl = () => startupUsageIntervals().intervalMs;
 
 /**
  * Parse version string into structured format

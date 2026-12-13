@@ -280,7 +280,7 @@ export function registerJobTools(
     z.object({ jobId, wait: waitField, decision: z.enum(['accept', 'acceptForSession', 'decline', 'cancel']).optional(), approvalId: z.union([z.string(), z.number()]).optional().describe('id from pendingApproval in agent_status; required with decision while an approval is pending, refused if it is not the current one'), answer: z.string().trim().min(1).max(20000).optional(), qid: z.string().optional() })
       .refine(args => (args.decision === undefined) !== (args.answer === undefined), { message: 'Provide exactly one of answer or decision' }),
     async (manager, args) => {
-      const response = await manager.respond(args.jobId, args.answer !== undefined ? { answer: args.answer, qid: args.qid } : args.decision, args.approvalId);
+      const response = await manager.respond(args.jobId, args.answer !== undefined ? { answer: args.answer, qid: args.qid } : args.decision, args.approvalId, args.qid);
       return { ...response, ...(response.resumedJobId ? { jobId: response.resumedJobId } : {}) };
     }
   );

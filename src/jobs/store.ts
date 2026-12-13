@@ -108,6 +108,9 @@ function startsEvent(job: JobMeta, previous?: JobMeta): boolean {
   if (job.state === 'paused') return previous?.state !== 'paused';
   if (terminal(job)) return !previous || !terminal(previous);
   if (job.state !== 'running') return false;
+  // Answering one of several pending inputs leaves the rest as a new event; a watch already claimed the old seq.
+  const pending = (item: JobMeta) => (item.awaitingInput ? 1 : 0) + (item.pendingApproval ? 1 : 0);
+  if (previous?.state === 'running' && pending(job) > 0 && pending(job) < pending(previous)) return true;
   return !!(
     (job.awaitingInput && job.awaitingInput.qid !== previous?.awaitingInput?.qid) ||
     (job.pendingApproval && (job.pendingApproval.id !== previous?.pendingApproval?.id ||
