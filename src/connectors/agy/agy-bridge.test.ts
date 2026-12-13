@@ -179,20 +179,52 @@ test('global bridge installer never overwrites or removes an agent_bridge entry 
       encoding: 'utf8',
       windowsHide: true,
     });
+  const foreignBridge = join(dir, 'else', 'bridge.js');
+  mkdirSync(join(dir, 'else'));
+  writeFileSync(foreignBridge, '');
   const seeded = JSON.stringify({
-    mcpServers: { agent_bridge: { command: 'node', args: ['/somewhere/else/bridge.js'] }, other: { command: 'user-command' } },
+    mcpServers: { agent_bridge: { command: 'node', args: [foreignBridge] }, other: { command: 'user-command' } },
   });
   try {
     writeFileSync(config, seeded);
     let result = run();
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /agent_bridge MCP entry that does not run this checkout/);
+    assert.match(result.stderr, /else[\\/]bridge\.js/);
     assert.equal(readFileSync(config, 'utf8'), seeded);
     assert.equal(readdirSync(dir).some(name => name.includes('.backup-')), false);
     result = run('--uninstall');
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Kept an agent_bridge entry/);
+    assert.match(result.stdout, /Nothing removed/);
     assert.equal(readFileSync(config, 'utf8'), seeded);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('global bridge installer replaces an agent_bridge entry whose target file no longer exists', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy installer stale '));
+  const config = join(dir, 'mcp_config.json');
+  const run = (...args: string[]) =>
+    spawn.sync(bash, [installer, ...args], {
+      env: { ...process.env, AGY_MCP_CONFIG_PATH: config },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  const stale = join(dir, 'moved-checkout', 'dist', 'bridge', 'agent-bridge.js');
+  try {
+    writeFileSync(config, JSON.stringify({ mcpServers: { agent_bridge: { command: 'node', args: [stale] }, other: { command: 'user-command' } } }));
+    // Uninstall leaves a stale entry alone: it is not provably ours.
+    let result = run('--uninstall');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(readFileSync(config, 'utf8')).mcpServers.agent_bridge.args[0], stale);
+    result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Replacing a stale agent_bridge entry/);
+    const servers = JSON.parse(readFileSync(config, 'utf8')).mcpServers;
+    assert.equal(servers.agent_bridge.args[0], fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url)));
+    assert.deepEqual(servers.other, { command: 'user-command' });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
