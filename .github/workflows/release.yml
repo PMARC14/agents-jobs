@@ -75,21 +75,27 @@ jobs:
           fi
           echo "✅ Build output verified"
       
-      - name: Create tarball and check size
+      - name: Pack and validate tarball
         run: |
-          npm pack --dry-run
-          SIZE=$(npm pack --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s)[0].size))')
-          echo "📦 Package size: $SIZE bytes"
-          if [ $SIZE -gt 10485760 ]; then
-            echo "⚠️ Warning: Package size exceeds 10MB"
-          fi
-      
+          npm pack --json > pack.json
+          node -e '
+            const out = JSON.parse(require("fs").readFileSync("pack.json", "utf8"));
+            const pack = Array.isArray(out) ? out[0] : Object.values(out)[0];
+            const limit = 10485760;
+            console.log(`Package ${pack.filename}: ${pack.size} bytes, ${pack.entryCount} files`);
+            if (pack.size > limit) { console.error(`Package size exceeds ${limit} bytes`); process.exit(1); }
+            const bad = pack.files.map(f => f.path).filter(p => /\.test\.|test-helpers|review-fakes|\.map$/.test(p));
+            if (bad.length) { console.error("Test or map files in package:\n" + bad.join("\n")); process.exit(1); }
+            if (!pack.files.some(f => f.path === "dist/index.js")) { console.error("dist/index.js missing"); process.exit(1); }
+            require("fs").writeFileSync(process.env.GITHUB_ENV, `PACKAGE_TARBALL=${pack.filename}\n`, { flag: "a" });
+          '
+
       - name: Publish to npm
         run: |
-          npm publish --access public
+          npm publish "$PACKAGE_TARBALL" --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
