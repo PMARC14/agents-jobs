@@ -329,3 +329,29 @@ test('a clean exit whose process cleanup failed does not start verification or d
     assert.equal(stored.verify, undefined);
   } finally { await f.cleanup(); }
 });
+
+test('a transient mailbox error in the final sample keeps an unconfirmed worker reserved', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t);
+  try {
+    const timers: { fire(): void; ms: number }[] = [];
+    t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => { timers.push({ fire, ms }); return { unref() {} } as any; });
+    const jobDir = f.manager.store.dir(f.job.id);
+    const stat = fs.statSync;
+    t.mock.method(fs, 'statSync', (path: any, ...args: any[]) => {
+      if (String(path) === jobDir) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return (stat as any)(path, ...args);
+    });
+    syncBuiltinESMExports();
+    f.children[0].exitCode = 0;
+    f.children[0].emit('exit', 0, null);
+    await flush();
+    timers.find(timer => timer.ms === closeGrace.ms)!.fire();
+    await flush();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
+    await f.active.finished;
+    const stored = f.manager.store.get(f.job.id);
+    assert.equal(stored.reason, 'kill-failed');
+    assert.equal(stored.reserved, true);
+    assert.equal((f.manager as any).active.has(f.job.id), true);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
+});

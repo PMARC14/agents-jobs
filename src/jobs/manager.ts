@@ -1408,9 +1408,10 @@ export class JobManager {
       workerProcess = process;
       const finished = process.done
         .then(async outcome => {
-          // Catch expiry even when the CLI exits between sampler ticks.
-          bridgeSampler(this.store, job, true)();
           workerDone = true;
+          // Record an unconfirmed cleanup first: nothing below may lose it, or the slot would be freed.
+          killFailed = outcome.killFailed ?? false;
+          clearTimeout(timer);
           // A completed step unacknowledged at exit also proves the hook missing.
           for (const [key, timer] of pendingSteps) {
             clearTimeout(timer);
@@ -1418,10 +1419,12 @@ export class JobManager {
             if (outcome.kind === 'exit' && acknowledged(key) === false) hookInactive = true;
           }
           pendingSteps.clear();
+          // Catch expiry even when the CLI exits between sampler ticks. A transient mailbox error must
+          // not fail the settlement; the sampler's next tick retries.
+          try { bridgeSampler(this.store, job, true)(); }
+          catch (error) { this.logger.warn(`Job ${job.id} final bridge sample failed`, error); }
           job.pendingApproval = undefined;
           if (job.reason !== 'question_expired') job.awaitingInput = undefined;
-          killFailed = outcome.killFailed ?? false;
-          clearTimeout(timer);
           if (event.final && !(await this.store.page(job.id, 'final', 0, 20000)).text.trim())
             atomicWrite(job.finalPath, event.final);
           if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !outcome.killFailed && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand &&
