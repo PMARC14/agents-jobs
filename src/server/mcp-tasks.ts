@@ -163,7 +163,7 @@ export function registerMcpTasks(
   const unsaved = new Set<string>();
   const watches = new Map<
     string,
-    { controller: AbortController; done: Promise<void>; ready: Promise<void>; sample?: () => void; cancelling: boolean; completing: boolean }
+    { controller: AbortController; done: Promise<void>; ready: Promise<void>; sample?: () => void; cancelling: boolean; completing: boolean; release: () => void }
   >();
   let closed = false;
   const path = (id: string) => {
@@ -286,7 +286,12 @@ export function registerMcpTasks(
     if (active || record.status !== 'working' || closed) return active;
     const controller = new AbortController();
     let ready!: () => void;
-    const entry = { controller, done: Promise.resolve(), ready: new Promise<void>(resolve => { ready = resolve; }), sample: undefined as (() => void) | undefined, cancelling: false, completing: false };
+    const entry = { controller, done: Promise.resolve(), ready: new Promise<void>(resolve => { ready = resolve; }), sample: undefined as (() => void) | undefined, cancelling: false, completing: false, release: () => {} };
+    entry.release = () => {
+      if (watches.get(record.taskId) !== entry) return;
+      watches.delete(record.taskId);
+      if (!unsaved.has(record.taskId)) records.delete(record.taskId);
+    };
     watches.set(record.taskId, entry);
     const poll = setInterval(() => {
       try {
@@ -338,8 +343,9 @@ export function registerMcpTasks(
       .finally(() => {
         ready();
         clearInterval(poll);
-        watches.delete(record.taskId);
-        if (!unsaved.has(record.taskId)) records.delete(record.taskId);
+        // A cancelling watch stays registered until tasks/cancel has persisted its outcome, so a
+        // concurrent read cannot start a new watch that claims the next event for a cancelled task.
+        if (!entry.cancelling) entry.release();
       });
     return entry;
   };
@@ -439,20 +445,30 @@ export function registerMcpTasks(
         Object.assign(record, persisted);
         return observer(request.params) ? projection(record) : base(record);
       }
-      record.status = 'cancelled';
-      record.statusMessage = `${record.jobId}: watch cancelled`;
-      record.updatedAt = Date.now();
-      save(record);
-      notify(record);
+      try {
+        record.status = 'cancelled';
+        record.statusMessage = `${record.jobId}: watch cancelled`;
+        record.updatedAt = Date.now();
+        save(record);
+        notify(record);
+      } finally {
+        active.release();
+      }
       return observer(request.params) ? projection(record) : base(record);
     }
     try {
       await managerFor(record.connector).cancel(record.jobId);
     } catch (error) {
       active.cancelling = false;
+      // The watch may have ended while cancelling; release it once it is done either way.
+      void active.done.finally(active.release);
       throw error;
     }
-    await active.done;
+    try {
+      await active.done;
+    } finally {
+      active.release();
+    }
     return observer(request.params) ? projection(record) : base(record);
   });
   server.setRequestHandler(ListTasksRequestSchema, async request => {
@@ -546,6 +562,7 @@ export function registerMcpTasks(
     },
     /** Number of task records held in memory (active observations and unwritten results); a test seam. */
     cachedTasks: () => records.size,
+    activeWatches: () => watches.size,
     close() {
       closed = true;
       for (const record of [...unsaved].flatMap(id => records.get(id) ?? [])) settle(record); // One best-effort flush of results that never reached disk.

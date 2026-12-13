@@ -298,3 +298,25 @@ test('terminal task records are not retained in memory', async () => {
     assert.equal(tasks.cachedTasks(), 0, 'reading a terminal task does not cache it');
   } finally { await h.cleanup(); }
 });
+
+test('an observation cancel keeps its watch registered until the cancellation is written', async () => {
+  const h = await harness();
+  try {
+    let tasks: any;
+    let registeredAtWrite: number | undefined;
+    // While the aborted watch stays registered, a concurrent read reuses it instead of starting a
+    // new watch that could claim the next event for a task that is about to be cancelled.
+    const writer = (file: string, data: string) => {
+      if (data.includes('watch cancelled')) registeredAtWrite = tasks.activeWatches();
+      atomicWrite(file, data);
+    };
+    const inst = h.instance(writer);
+    tasks = inst.tasks;
+    const late = await tasks.call('agent_answer', { jobId: 'observed', answer: 'late' });
+    assert.equal((await inst.handle('tasks/cancel', { taskId: late.task.taskId })).status, 'cancelled');
+    assert.equal(registeredAtWrite, 1);
+    assert.equal(tasks.activeWatches(), 0);
+  } finally {
+    await h.cleanup();
+  }
+});
