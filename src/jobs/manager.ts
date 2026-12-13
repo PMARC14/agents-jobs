@@ -1932,6 +1932,15 @@ export class JobManager {
     await withLock(this.config.home, () => {
       const job = this.store.get(jobId);
       if (!this.owns(job)) throw new Error('Only the owning server can cancel this job');
+      // A paused (or unreserved queued) record has no live worker, even while a settling attempt's
+      // active entry lingers through its usage refresh; end the record itself so it cannot retry.
+      if (job.state === 'paused' || (job.state === 'queued' && !job.reserved)) {
+        this.store.save(
+          { ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() },
+          this.owner
+        );
+        return;
+      }
       if ((job.reason === 'kill-failed' || job.state === 'lost') && job.reserved) retry = job;
       else { active = this.active.get(jobId); if (active) active.cancelled = true; }
       if (!active && !retry && !terminal(job)) {

@@ -60,3 +60,33 @@ test('a transient file error while sampling one job does not throw from the pump
     assert.ok(warnings.some(message => message.includes('broken')));
   } finally { (manager as any).active.clear(); await manager.dispose(); f.cleanup(); }
 });
+
+test('cancelling a job paused during its settlement usage refresh ends the record and it never retries', async () => {
+  const f = fixture();
+  usageSetup(f);
+  const connector = fakeConnector(f.script, 'codex', Date.now() + 1);
+  let entered!: () => void;
+  let release!: () => void;
+  const probing = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let blocked = false;
+  connector.refreshUsage = async () => {
+    if (!blocked && manager.store.list().some(job => job.state === 'paused')) { blocked = true; entered(); await gate; }
+  };
+  const manager = new JobManager(connector, f.config, undefined, { usagePools: sources });
+  try {
+    const once = join(f.home, 'once');
+    const { jobId } = await manager.start({ cwd: f.home, model: 'gpt-6-astra', effort: 'high', category: 'frontier-review', prompt: JSON.stringify({ limit: true, once }) });
+    await probing;
+    await until(() => manager.store.get(jobId).state === 'paused', 'pause published');
+    await manager.cancel(jobId);
+    assert.equal(manager.store.get(jobId).state, 'killed');
+    assert.equal(manager.store.get(jobId).reason, 'cancelled');
+    release();
+    await until(() => (manager as any).active.size === 0, 'settlement ends');
+    await (manager as any).pump();
+    const final = manager.store.get(jobId);
+    assert.equal(final.state, 'killed');
+    assert.equal(final.reserved, false);
+  } finally { release(); await manager.dispose(); f.cleanup(); }
+});
