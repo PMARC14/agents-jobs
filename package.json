@@ -56,6 +56,10 @@
   },
   "files": [
     "dist/",
+    "!dist/**/*.test.*",
+    "!dist/**/*.map",
+    "!dist/jobs/test-helpers.*",
+    "!dist/jobs/review-fakes.*",
     "server.json",
     "README.md",
     "LICENSE",
