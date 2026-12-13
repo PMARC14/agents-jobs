@@ -513,7 +513,7 @@ test('POSIX group kill ignores a group that only holds zombies', async () => {
   // kill(-pgid, 0) keeps succeeding for an unreaped zombie; the member scan says nothing is live.
   const deps = { ...groupDeps(undefined), groupLive: () => false };
   await killProcessGroup({ pid: 77, startTime: '42' }, deps);
-  assert.deepEqual(deps.signals, ['SIGTERM']);
+  assert.deepEqual(deps.signals, ['SIGTERM', 'SIGKILL']);
   const alive = await processTreeAlive({ pid: 77, startTime: '42' }, [], {
     platform: 'linux', ownerAlive: async () => false, startTime: async () => undefined, kill() {}, groupLive: () => false,
   });
