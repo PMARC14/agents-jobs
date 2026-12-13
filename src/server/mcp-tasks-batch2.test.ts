@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { fixture, fakeConnector, meta, until } from '../jobs/test-helpers.js';
 import { JobManager } from '../jobs/manager.js';
+import { atomicWrite } from '../jobs/store.js';
+import { trafficLog } from './traffic-log.js';
 import { MODERN_PROTOCOL, registerMcpTasks, taskCapabilities } from './mcp-tasks.js';
 
 const MODERN_META = { 'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL };
@@ -23,18 +25,23 @@ async function harness() {
   )) as any;
   const notifications: any[] = [];
   const instances: Array<{ close(): void }> = [];
-  const instance = () => {
+  const instance = (writeFile?: (file: string, data: string) => void) => {
     const server = new Server({ name: 'tasks-batch2', version: '1' }, { capabilities: { tools: {}, tasks: taskCapabilities } });
     (server as any).notification = async (notification: unknown) => { notifications.push(notification); };
-    const tasks = registerMcpTasks(server, ['codex'], { codex: manager }, { capabilities: {}, pollMs: 20 }, startTool, registry);
+    const tasks = registerMcpTasks(server, ['codex'], { codex: manager }, { capabilities: {}, pollMs: 20 }, startTool, registry, writeFile);
     instances.push(tasks);
     const handle = (method: string, params: Record<string, unknown>) =>
       (server as any)._requestHandlers.get(method)({ method, params }, { signal: new AbortController().signal });
     return { tasks, handle };
   };
+  /** A writer that throws while the predicate says so. */
+  const attempt = (failing: () => boolean) => (file: string, data: string) => {
+    if (failing()) throw new Error('disk full');
+    atomicWrite(file, data);
+  };
   const finish = () => manager.store.write({ ...manager.store.get('observed'), state: 'completed', finishedAt: Date.now() });
   return {
-    f, manager, instance, finish, answers, notifications,
+    f, manager, instance, finish, attempt, answers, notifications,
     cleanup: async () => { for (const item of instances) item.close(); await manager.dispose(); f.cleanup(); },
   };
 }
@@ -63,29 +70,88 @@ test('cancelling an observation task never stops the worker; cancelling a launch
   } finally { await h.cleanup(); }
 });
 
-test('a persistent task-write failure is logged and retried on a later read instead of crashing', async () => {
+test('a failed background task write is logged, keeps the completed payload, and never crashes or fails the task', async t => {
   const h = await harness();
   const unhandled: unknown[] = [];
   const onRejection = (reason: unknown) => unhandled.push(reason);
   process.on('unhandledRejection', onRejection);
   try {
-    const { tasks, handle } = h.instance();
+    const logged: unknown[][] = [];
+    t.mock.method(trafficLog, 'error', (...args: unknown[]) => { logged.push(args); });
+    let failing = false;
+    const { tasks, handle } = h.instance(h.attempt(() => failing));
+    const launch = await tasks.call('codex_agent', { prompt: 'work' });
+    const taskId = launch.task.taskId;
+    failing = true; // only writes fail from here on
+    h.finish();
+    await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
+    assert.deepEqual(unhandled, []);
+    assert.ok(logged.some(args => args[0] === 'tasks/save'), 'the failure is logged');
+    assert.equal(tasks.cachedTasks(), 1, 'the unwritten result stays in memory');
+    const payload = await handle('tasks/result', { taskId });
+    assert.equal(payload.isError, false);
+    failing = false;
+    assert.equal((await handle('tasks/get', { taskId })).status, 'completed');
+    assert.equal(JSON.parse(readFileSync(join(h.f.home, 'tasks', `${taskId}.json`), 'utf8')).status, 'completed', 'a later read wrote it');
+  } finally { process.off('unhandledRejection', onRejection); await h.cleanup(); }
+});
+
+test('an unwritten result never overwrites a terminal record another server saved', async t => {
+  const h = await harness();
+  try {
+    t.mock.method(trafficLog, 'error', () => {});
+    let failing = false;
+    const { tasks, handle } = h.instance(h.attempt(() => failing));
     const launch = await tasks.call('codex_agent', { prompt: 'work' });
     const taskId = launch.task.taskId;
     const file = join(h.f.home, 'tasks', `${taskId}.json`);
-    unlinkSync(file);
-    mkdirSync(file); // every write and read of the record now fails
+    failing = true;
     h.finish();
-    await until(() => h.notifications.length > 0, 'the watcher finishes');
-    await new Promise<void>(resolve => setImmediate(resolve));
-    assert.deepEqual(unhandled, []);
-    assert.equal(tasks.cachedTasks(), 1, 'the unwritten result stays in memory');
-    rmSync(file, { recursive: true });
-    const status = await handle('tasks/get', { taskId });
-    assert.notEqual(status.status, 'working');
-    assert.equal(existsSync(file), true, 'the later read wrote it');
+    await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
+    // Another server cancelled the same task meanwhile.
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'cancelled', result: undefined }));
+    failing = false;
+    assert.equal((await handle('tasks/get', { taskId })).status, 'cancelled');
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).status, 'cancelled');
     assert.equal(tasks.cachedTasks(), 0);
-  } finally { process.off('unhandledRejection', onRejection); await h.cleanup(); }
+  } finally { await h.cleanup(); }
+});
+
+test('a failed reconciliation read keeps the assembled result instead of failing the task', async t => {
+  const h = await harness();
+  try {
+    t.mock.method(trafficLog, 'error', () => {});
+    const written: any[] = [];
+    let recording = false;
+    const { tasks } = h.instance((file, data) => { if (recording) written.push(JSON.parse(data)); else atomicWrite(file, data); });
+    const launch = await tasks.call('codex_agent', { prompt: 'work' });
+    const file = join(h.f.home, 'tasks', `${launch.task.taskId}.json`);
+    rmSync(file);
+    mkdirSync(file); // reading the record now fails; the recording writer ignores the disk
+    recording = true;
+    h.finish();
+    await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
+    assert.equal(written.at(-1)?.status, 'completed');
+    assert.equal(h.notifications.some(n => n.params.status === 'failed'), false);
+  } finally { await h.cleanup(); }
+});
+
+test('closing flushes a result that never reached disk', async t => {
+  const h = await harness();
+  try {
+    t.mock.method(trafficLog, 'error', () => {});
+    let failing = false;
+    const { tasks } = h.instance(h.attempt(() => failing));
+    const launch = await tasks.call('codex_agent', { prompt: 'work' });
+    const file = join(h.f.home, 'tasks', `${launch.task.taskId}.json`);
+    failing = true;
+    h.finish();
+    await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).status, 'working');
+    failing = false;
+    tasks.close();
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).status, 'completed');
+  } finally { await h.cleanup(); }
 });
 
 test('concurrent reconnect reads share one record and both receive the completed result', async () => {

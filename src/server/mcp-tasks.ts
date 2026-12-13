@@ -135,7 +135,8 @@ export function registerMcpTasks(
   managers: JobManager | Record<string, JobManager>,
   discovery: { capabilities: Record<string, unknown>; instructions?: string; pollMs?: number },
   startTool = executeTool,
-  registry = toolRegistry
+  registry = toolRegistry,
+  writeFile: (file: string, data: string) => void = atomicWrite
 ) {
   for (const tool of registry) {
     if (supportsTask(prefix, tool.name)) tool.execution = { taskSupport: 'optional' };
@@ -171,7 +172,7 @@ export function registerMcpTasks(
   };
   const save = (record: EventTask) => {
     mkdirPrivate(directory);
-    atomicWrite(path(record.taskId), JSON.stringify(record));
+    writeFile(path(record.taskId), JSON.stringify(record));
     unsaved.delete(record.taskId);
     // Disk is the source for terminal tasks; only active observations are cached.
     if (record.status === 'working') records.set(record.taskId, record);
@@ -186,6 +187,24 @@ export function registerMcpTasks(
       unsaved.add(record.taskId);
       records.set(record.taskId, record);
     }
+  };
+  /** Retry an unwritten result once. A terminal record that reached disk meanwhile (another server cancelled it, say) wins; ours is dropped. */
+  const retryUnsaved = (id: string): EventTask | undefined => {
+    const cached = records.get(id);
+    if (!cached) return undefined;
+    let disk: EventTask | undefined;
+    try {
+      disk = read(id);
+    } catch {
+      /* Unreadable: fall through to the write attempt. */
+    }
+    if (disk && disk.status !== 'working') {
+      unsaved.delete(id);
+      records.delete(id);
+      return disk;
+    }
+    persist(cached);
+    return cached;
   };
   const read = (id: string): EventTask => {
     try {
@@ -204,10 +223,7 @@ export function registerMcpTasks(
   };
   const load = (id: string) => {
     const cached = records.get(id);
-    if (cached && unsaved.has(id)) {
-      persist(cached);
-      return cached;
-    }
+    if (cached && unsaved.has(id)) return retryUnsaved(id) ?? cached;
     const record = read(id);
     // Concurrent readers must share one record, or a watch completes only one of them.
     if (cached) {
@@ -274,7 +290,11 @@ export function registerMcpTasks(
       markCollected: record.follow,
       showReasoning: record.showReasoning,
       onProgress(message) {
-        load(record.taskId);
+        try {
+          load(record.taskId);
+        } catch (error) {
+          trafficLog.error('tasks/reconcile', error); // A failed reconciliation read is not an observation failure.
+        }
         if (record.status !== 'working' || message === record.statusMessage) return;
         record.statusMessage = message;
         record.updatedAt = Date.now();
@@ -283,8 +303,13 @@ export function registerMcpTasks(
     })
       .then(result => {
         // Another connection may have collected this event first. Never overwrite that snapshot.
-        const persisted = read(record.taskId);
-        if (persisted.status !== 'working') {
+        let persisted: EventTask | undefined;
+        try {
+          persisted = read(record.taskId);
+        } catch (error) {
+          trafficLog.error('tasks/reconcile', error); // Keep the assembled result; the write below retries.
+        }
+        if (persisted && persisted.status !== 'working') {
           Object.assign(record, persisted);
           notify(record);
           return;
@@ -299,8 +324,7 @@ export function registerMcpTasks(
         record.updatedAt = Date.now();
         persist(record);
         notify(record);
-      })
-      .catch(error => {
+      }, error => {
         if (controller.signal.aborted) return; // Reconnect can resume a pending observation.
         record.status = 'failed';
         record.error = error instanceof Error ? error.message : String(error);
@@ -309,6 +333,7 @@ export function registerMcpTasks(
         persist(record);
         notify(record);
       })
+      .catch(error => trafficLog.error('tasks/watch', error))
       .finally(() => {
         ready();
         clearInterval(poll);
@@ -518,6 +543,8 @@ export function registerMcpTasks(
     cachedTasks: () => records.size,
     close() {
       closed = true;
+      for (const id of [...unsaved]) retryUnsaved(id); // One best-effort flush of results that never reached disk.
+
       for (const active of watches.values()) active.controller.abort();
       watches.clear();
       records.clear();
