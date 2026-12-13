@@ -437,24 +437,24 @@ export function registerMcpTasks(
     active.cancelling = true;
     if (!stopsWorker(record)) {
       // An observation (follow, or an answer or steering ack) ends only its own watch; the worker is not ours to stop.
-      active.controller.abort();
-      await active.done;
-      // Preserve an already-terminal task (for example, a watch that claimed an event before abort).
-      const persisted = read(record.taskId);
-      if (persisted.status !== 'working') {
-        Object.assign(record, persisted);
-        return observer(request.params) ? projection(record) : base(record);
-      }
       try {
+        active.controller.abort();
+        await active.done;
+        // Preserve an already-terminal task (for example, a watch that claimed an event before abort).
+        const persisted = read(record.taskId);
+        if (persisted.status !== 'working') {
+          Object.assign(record, persisted);
+          return observer(request.params) ? projection(record) : base(record);
+        }
         record.status = 'cancelled';
         record.statusMessage = `${record.jobId}: watch cancelled`;
         record.updatedAt = Date.now();
         save(record);
         notify(record);
+        return observer(request.params) ? projection(record) : base(record);
       } finally {
         active.release();
       }
-      return observer(request.params) ? projection(record) : base(record);
     }
     try {
       await managerFor(record.connector).cancel(record.jobId);
