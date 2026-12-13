@@ -1,13 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { fixture, fakeConnector, meta, until } from '../jobs/test-helpers.js';
 import { JobManager } from '../jobs/manager.js';
 import { atomicWrite } from '../jobs/store.js';
-import { withLock } from '../jobs/lock.js';
 import { trafficLog } from './traffic-log.js';
 import { MODERN_PROTOCOL, registerMcpTasks, taskCapabilities } from './mcp-tasks.js';
 
@@ -145,31 +144,42 @@ test('a failed reconciliation read writes nothing and keeps the result in memory
   } finally { await h.cleanup(); }
 });
 
-test('a terminal write waits for the machine-wide lock and keeps a cancellation another server saved meanwhile', async () => {
+test('a terminal result never overwrites a cancellation saved before the write, on completion or on watch failure', async t => {
   const h = await harness();
   try {
-    const { tasks } = h.instance();
+    t.mock.method(trafficLog, 'error', () => {});
+    // Completion: the other server's cancellation is on disk when the watch finishes.
+    const { tasks, handle } = h.instance();
     const launch = await tasks.call('codex_agent', { prompt: 'work' });
     const file = join(h.f.home, 'tasks', `${launch.task.taskId}.json`);
-    let release!: () => void;
-    const held = new Promise<void>(resolve => { release = resolve; });
-    let locked!: () => void;
-    const taken = new Promise<void>(resolve => { locked = resolve; });
-    const other = withLock(h.f.home, async () => {
-      locked();
-      await held;
-      // The other server's cancellation lands before our write.
-      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'cancelled' }));
-    });
-    await taken;
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), status: 'cancelled' }));
     h.finish();
-    await new Promise(resolve => setTimeout(resolve, 150));
-    assert.equal(JSON.parse(readFileSync(file, 'utf8')).status, 'working', 'no write while another holder has the lock');
-    release();
-    await other;
     await until(() => h.notifications.some(n => n.params.status === 'cancelled'), 'the cancellation is adopted');
+    assert.equal(h.notifications.some(n => n.params.status === 'completed'), false, 'no completed status is published');
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).status, 'cancelled');
-    assert.equal(tasks.cachedTasks(), 0);
+    assert.equal((await handle('tasks/get', { taskId: launch.task.taskId })).status, 'cancelled');
+
+    // Failure: the watch rejects while the disk says cancelled; a concurrent get must not see failed.
+    const real = h.manager.initialize.bind(h.manager);
+    let calls = 0;
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    t.mock.method(h.manager, 'initialize', async () => {
+      if (++calls === 2) { await gate; throw new Error('watch broke'); }
+      return real();
+    });
+    const before = new Set(readdirSync(join(h.f.home, 'tasks')));
+    const second = tasks.call('codex_agent', { prompt: 'again' });
+    await until(() => readdirSync(join(h.f.home, 'tasks')).some(name => !before.has(name)), 'the second task file');
+    const name = readdirSync(join(h.f.home, 'tasks')).find(entry => !before.has(entry))!;
+    const failing = join(h.f.home, 'tasks', name);
+    writeFileSync(failing, JSON.stringify({ ...JSON.parse(readFileSync(failing, 'utf8')), status: 'cancelled' }));
+    open();
+    await second;
+    assert.equal((await handle('tasks/get', { taskId: name.slice(0, -5) })).status, 'cancelled');
+    assert.equal(h.notifications.some(n => n.params.status === 'failed'), false);
+    assert.equal(JSON.parse(readFileSync(failing, 'utf8')).status, 'cancelled');
+    assert.equal(existsSync(failing), true);
   } finally { await h.cleanup(); }
 });
 
@@ -186,7 +196,7 @@ test('closing flushes a result that never reached disk', async t => {
     await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).status, 'working');
     failing = false;
-    await tasks.close();
+    tasks.close();
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).status, 'completed');
   } finally { await h.cleanup(); }
 });

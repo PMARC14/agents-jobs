@@ -19,7 +19,6 @@ import {
 import type { JobManager } from '../jobs/manager.js';
 import type { JobMeta } from '../jobs/connector.js';
 import { atomicWrite } from '../jobs/store.js';
-import { withLock } from '../jobs/lock.js';
 import { mkdirPrivate } from '../jobs/private-fs.js';
 import { toolRegistry, executeTool } from './registry.js';
 import { answeredInput, progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
@@ -193,40 +192,31 @@ export function registerMcpTasks(
     records.set(record.taskId, record);
   };
   /**
-   * Write a terminal record under the machine-wide lock. Another server may have saved a terminal record
-   * (a cancellation, say) meanwhile; that one wins and replaces ours. If the disk cannot be read or written,
-   * nothing is overwritten and the result stays in memory for a later attempt.
+   * Publish a terminal result: re-read the record and write synchronously, with nothing awaited in between.
+   * A terminal record another connection or server saved first (a cancellation, say) wins and replaces ours.
+   * If the disk cannot be read, nothing is overwritten and the result stays in memory for a later attempt.
+   * `next` holds the fields to apply; the record itself changes only after this decides.
    */
-  const commit = async (record: EventTask) => {
+  const settle = (record: EventTask, next: Partial<EventTask> = {}) => {
+    let disk: EventTask;
     try {
-      await withLock(Object.values(table)[0].store.home, () => {
-        let disk: EventTask;
-        try {
-          disk = read(record.taskId);
-        } catch (error) {
-          trafficLog.error('tasks/reconcile', error);
-          keep(record);
-          return;
-        }
-        if (disk.status !== 'working') {
-          delete record.result;
-          delete record.error;
-          Object.assign(record, disk);
-          unsaved.delete(record.taskId);
-          records.delete(record.taskId);
-          return;
-        }
-        persist(record);
-      });
+      disk = read(record.taskId);
     } catch (error) {
-      trafficLog.error('tasks/save', error);
+      trafficLog.error('tasks/reconcile', error);
+      Object.assign(record, next);
       keep(record);
+      return;
     }
-  };
-  /** Retry a result that never reached disk. */
-  const flush = async (id: string) => {
-    const cached = records.get(id);
-    if (cached && unsaved.has(id)) await commit(cached);
+    if (disk.status !== 'working') {
+      delete record.result;
+      delete record.error;
+      Object.assign(record, disk);
+      unsaved.delete(record.taskId);
+      records.delete(record.taskId);
+      return;
+    }
+    Object.assign(record, next);
+    persist(record);
   };
   const read = (id: string): EventTask => {
     try {
@@ -245,7 +235,10 @@ export function registerMcpTasks(
   };
   const load = (id: string) => {
     const cached = records.get(id);
-    if (cached && unsaved.has(id)) return cached;
+    if (cached && unsaved.has(id)) {
+      settle(cached); // Retry the unwritten result; a terminal record on disk wins.
+      return cached;
+    }
     const record = read(id);
     // Concurrent readers must share one record, or a watch completes only one of them.
     if (cached) {
@@ -323,25 +316,22 @@ export function registerMcpTasks(
         notify(record);
       },
     })
-      .then(async result => {
-        // commit() keeps a terminal record another connection or server saved first.
+      .then(result => {
         const { advisory: _advisory, ...context } = record.context;
-        record.result = {
-          content: [{ type: 'text', text: JSON.stringify({ ...context, ...result, warning: [context.warning, result.warning].filter(Boolean).join(' ') || undefined }) }],
-          isError: false,
-        };
-        record.status = entry.cancelling && stopsWorker(record) ? 'cancelled' : 'completed';
-        record.statusMessage = `${record.jobId}: ${result.event ?? 'already delivered'}`;
-        record.updatedAt = Date.now();
-        await commit(record);
+        settle(record, {
+          result: {
+            content: [{ type: 'text', text: JSON.stringify({ ...context, ...result, warning: [context.warning, result.warning].filter(Boolean).join(' ') || undefined }) }],
+            isError: false,
+          },
+          status: entry.cancelling && stopsWorker(record) ? 'cancelled' : 'completed',
+          statusMessage: `${record.jobId}: ${result.event ?? 'already delivered'}`,
+          updatedAt: Date.now(),
+        });
         notify(record);
-      }, async error => {
+      }, error => {
         if (controller.signal.aborted) return; // Reconnect can resume a pending observation.
-        record.status = 'failed';
-        record.error = error instanceof Error ? error.message : String(error);
-        record.statusMessage = `${record.jobId}: ${record.error}`;
-        record.updatedAt = Date.now();
-        await commit(record);
+        const message = error instanceof Error ? error.message : String(error);
+        settle(record, { status: 'failed', error: message, statusMessage: `${record.jobId}: ${message}`, updatedAt: Date.now() });
         notify(record);
       })
       .catch(error => trafficLog.error('tasks/watch', error))
@@ -365,7 +355,6 @@ export function registerMcpTasks(
     return record;
   };
   const get = async (id: string) => {
-    await flush(id);
     const record = load(id);
     await managerFor(record.connector).initialize?.();
     return refresh(record);
@@ -445,19 +434,16 @@ export function registerMcpTasks(
       active.controller.abort();
       await active.done;
       // Preserve an already-terminal task (for example, a watch that claimed an event before abort).
-      const wrote = await withLock(Object.values(table)[0].store.home, () => {
-        const persisted = read(record.taskId);
-        if (persisted.status !== 'working') {
-          Object.assign(record, persisted);
-          return false;
-        }
-        record.status = 'cancelled';
-        record.statusMessage = `${record.jobId}: watch cancelled`;
-        record.updatedAt = Date.now();
-        save(record);
-        return true;
-      });
-      if (wrote) notify(record);
+      const persisted = read(record.taskId);
+      if (persisted.status !== 'working') {
+        Object.assign(record, persisted);
+        return observer(request.params) ? projection(record) : base(record);
+      }
+      record.status = 'cancelled';
+      record.statusMessage = `${record.jobId}: watch cancelled`;
+      record.updatedAt = Date.now();
+      save(record);
+      notify(record);
       return observer(request.params) ? projection(record) : base(record);
     }
     try {
@@ -479,7 +465,6 @@ export function registerMcpTasks(
     for (const file of files.filter(file => file.endsWith('.json'))) {
       let record: EventTask;
       try {
-        await flush(file.slice(0, -5));
         record = load(file.slice(0, -5));
       } catch {
         continue;
@@ -561,14 +546,12 @@ export function registerMcpTasks(
     },
     /** Number of task records held in memory (active observations and unwritten results); a test seam. */
     cachedTasks: () => records.size,
-    /** Marks the server closed at once; resolves after one best-effort flush of results that never reached disk. */
     close() {
       closed = true;
-      const pending = [...unsaved].flatMap(id => records.get(id) ?? []);
+      for (const record of [...unsaved].flatMap(id => records.get(id) ?? [])) settle(record); // One best-effort flush of results that never reached disk.
       for (const active of watches.values()) active.controller.abort();
       watches.clear();
       records.clear();
-      return Promise.all(pending.map(commit)).then(() => undefined);
     },
   };
 }
