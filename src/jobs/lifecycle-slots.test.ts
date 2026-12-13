@@ -90,3 +90,28 @@ test('cancelling a job paused during its settlement usage refresh ends the recor
     assert.equal(final.reserved, false);
   } finally { release(); await manager.dispose(); f.cleanup(); }
 });
+
+test('a cancel that lands while the quota pause is being recorded ends the job instead of pausing it', async () => {
+  const f = fixture();
+  const connector = fakeConnector(f.script, 'codex', Date.now() + 1);
+  const manager = new JobManager(connector, f.config);
+  let entered!: () => void;
+  let release!: () => void;
+  const recording = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  (manager as any).recordQuota = async () => { entered(); await gate; };
+  try {
+    const { jobId } = await manager.start({ cwd: f.home, prompt: JSON.stringify({ limit: true, once: join(f.home, 'once') }) });
+    await recording;
+    const cancelling = manager.cancel(jobId);
+    await until(() => (manager as any).active.get(jobId)?.cancelled === true, 'cancel registered');
+    release();
+    await Promise.race([cancelling, new Promise((_, reject) => setTimeout(() => reject(new Error('cancel hung')), 10000).unref())]);
+    await (manager as any).pump();
+    await (manager as any).pump();
+    const final = manager.store.get(jobId);
+    assert.equal(final.state, 'killed');
+    assert.equal(final.reason, 'cancelled');
+    assert.equal(final.reserved, false);
+  } finally { release(); await manager.dispose(); f.cleanup(); }
+});

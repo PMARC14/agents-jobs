@@ -1576,6 +1576,14 @@ export class JobManager {
       job.reason = job.approvalReason;
       await this.recordQuota(job);
     }
+    // A cancel that landed while the pause was being recorded saw a running record; honour it
+    // instead of publishing a pause that would retry.
+    if (job.state === 'paused' && this.active.get(job.id)?.cancelled) {
+      job.state = 'killed';
+      job.reason = 'cancelled';
+      job.resetAt = undefined;
+      job.pauseModel = undefined;
+    }
     if (job.state !== 'paused') await this.checkEscape(job);
     if (!outcome.killFailed && (job.state === 'completed' || job.state === 'failed' || job.state === 'killed'))
       this.store.writeExit(job.id, {
