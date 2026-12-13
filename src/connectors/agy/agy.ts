@@ -7,7 +7,7 @@ import { executeCommand } from '../../server/commandExecutor.js';
 import { fetchModels } from './modelList.js';
 import type { UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { AGY_ENV_PASSTHROUGH, AGY_NO_AUTO_UPDATE, CLI, DEFAULT_MODEL, MODELS, REVIEW_MODEL } from './constants.js';
-import { usageIntervals } from '../../jobs/config.js';
+import { startupUsageIntervals } from '../../jobs/config.js';
 import { workerEnv } from '../../jobs/worker-env.js';
 import { agyHooksPath, requireAgyHook } from '../../hooks/agy-registration.js';
 import {
@@ -159,7 +159,7 @@ export class AgyConnector implements Connector {
 
   async detect(options?: { explicit?: boolean }): ReturnType<Connector['detect']> {
     const now = this.now();
-    const ttl = usageIntervals().intervalMs;
+    const ttl = startupUsageIntervals().intervalMs;
     let version = this.cachedVersion;
     if (!version || now - this.versionTimestamp >= ttl) {
       try {

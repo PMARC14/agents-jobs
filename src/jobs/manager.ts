@@ -431,7 +431,7 @@ export class JobManager {
     if (options.idempotencyKey && !followUpOf) {
       const existing = await withLock(this.config.home, () => this.store.list().find(job =>
         job.connector === connector && job.idempotencyKey === options.idempotencyKey && Date.now() - job.createdAt < 86400000));
-      if (existing) return { jobId: existing.id, state: existing.state, model: existing.model, effort: existing.effort, capabilities: this.capabilities(existing), warning: this.launchWarning(existing) };
+      if (existing) return { jobId: existing.id, reused: true, state: existing.state, model: existing.model, effort: existing.effort, capabilities: this.capabilities(existing), warning: this.launchWarning(existing) };
     }
     if (connector === this.connector.id) await this.available();
     else if (this.config.connectors[connector]?.enabled === false)
@@ -469,7 +469,7 @@ export class JobManager {
     return withLock(this.config.home, async () => {
       if (options.idempotencyKey && !followUpOf) {
         const existing = this.store.list().find(job => job.connector === connector && job.idempotencyKey === options.idempotencyKey && Date.now() - job.createdAt < 86400000);
-        if (existing) return { jobId: existing.id, state: existing.state, model: existing.model, effort: existing.effort, capabilities: this.capabilities(existing), warning: this.launchWarning(existing) };
+        if (existing) return { jobId: existing.id, reused: true, state: existing.state, model: existing.model, effort: existing.effort, capabilities: this.capabilities(existing), warning: this.launchWarning(existing) };
       }
       const original = followUpOf ? this.store.get(followUpOf) : undefined;
       const requested = { model: this.selectModel(options.model ?? original?.model, connector), effort: options.effort ?? original?.effort };
@@ -752,7 +752,7 @@ export class JobManager {
     return { delivered, ...(capabilities.steering === 'next-turn' ? { message: 'Message queued for the next turn.' } : {}) };
   }
 
-  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }, approvalId?: string | number): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
+  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }, approvalId?: string | number, qid?: string): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
     await this.initialize();
     // The sampler runs every 500 ms; a request written since then must not read as expired.
     try { this.active.get(jobId)?.sample?.(); }
@@ -780,7 +780,8 @@ export class JobManager {
     if (typeof decision === 'object') {
       const active = this.active.get(jobId);
       if (active?.cancelled) throw new Error('No pending question for this running job');
-      if (job.pendingApproval) throw new Error('This job is waiting for an approval; answer it with decision');
+      // A pending question is answerable on its own; a bare approval still needs a decision.
+      if (job.pendingApproval && !job.awaitingInput) throw new Error('This job is waiting for an approval; answer it with decision');
       if (job.state === 'queued') throw new Error('No pending question for this running job');
       if (!job.awaitingInput) return expired;
       const qid = job.awaitingInput?.qid;
@@ -830,7 +831,7 @@ export class JobManager {
     if (approvalId !== undefined && !job.pendingApproval) return expired;
     // A pending Codex elicitation is a question, not an approval; decline and cancel answer it.
     if ((decision === 'decline' || decision === 'cancel') && !job.pendingApproval && job.awaitingInput && job.state === 'running' && !active?.cancelled)
-      return this.respond(jobId, { answer: decision });
+      return this.respond(jobId, { answer: decision, qid });
     if (this.mailbox(job)) {
       // The worker reads the committed decision itself, so any server may deliver it.
       if (job.state !== 'running' || !job.pendingApproval || (!foreign && (!active || active.cancelled)))
@@ -920,7 +921,7 @@ export class JobManager {
         const cancelled = await withLock(this.config.home, () => {
           const job = this.store.get(jobId);
           if (job.state !== 'paused') return terminal(job);
-          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
+          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', awaitingInput: undefined, resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
           return true;
         });
         if (!cancelled) return undefined;
@@ -1333,6 +1334,7 @@ export class JobManager {
           ? `${prompt}\n\nDo not commit changes; the orchestrator will collect the patch.`
           : prompt,
       });
+      const sampleBridge = bridgeSampler(this.store, job);
       const receive = (parsed: JobEvent | null) => {
         if (!parsed) return;
         if (parsed.toolStep) {
@@ -1357,6 +1359,12 @@ export class JobManager {
         try { changed = this.mailbox(job) && sampleApproval(this.store.dir(job.id), job); }
         catch (error) { this.logger.warn(`Job ${job.id} approval sample failed`, error); }
         if (parsed.sessionId) { job.sessionId = parsed.sessionId; changed = true; }
+        // Clearing an approval at turn end may leave an obsolete question in metadata. Reconcile it in the same
+        // save, or the single-input removal reads as an event that wakes a watcher with a question that is gone.
+        if (parsed.pendingApproval === null) {
+          try { changed = sampleBridge() || changed; }
+          catch (error) { this.logger.warn(`Job ${job.id} bridge sample failed`, error); }
+        }
         if ('pendingApproval' in parsed) { job.pendingApproval = parsed.pendingApproval ?? undefined; lastGrowth = Date.now(); changed = true; }
         if (parsed.approvalReason) { job.approvalReason = parsed.approvalReason; job.reason = parsed.approvalReason; changed = true; }
         if (changed) this.store.save(job, this.owner);
@@ -1502,7 +1510,6 @@ export class JobManager {
           void this.refreshUsage(); // what the job spent; resets the interval timer
           void this.pump().catch(error => this.logger.warn('Job queue error', error));
         });
-      const sampleBridge = bridgeSampler(this.store, job);
       entry = { job, process, finished, cancelled: false, sample: () => {
         if (!workerDone && job.state === 'running') {
           try {
@@ -1558,6 +1565,7 @@ export class JobManager {
     if (outcome.killFailed) {
       job.state = 'failed';
       job.reason = 'kill-failed';
+      job.awaitingInput = undefined; // A failed record cannot be answered; agent_message must stay usable.
     } else if (sampleFailed) {
       // The mailbox could not be read at exit, so a question may have gone unseen: not a success.
       job.state = 'failed';
@@ -1603,6 +1611,7 @@ export class JobManager {
     if (job.state === 'paused' && this.active.get(job.id)?.cancelled) {
       job.state = 'killed';
       job.reason = 'cancelled';
+      job.awaitingInput = undefined; // The expired question died with the pause it belonged to.
       job.resetAt = undefined;
       job.pauseModel = undefined;
     }
@@ -1952,7 +1961,7 @@ export class JobManager {
       const ended = await withLock(this.config.home, () => {
         const job = this.store.get(jobId);
         if (!((job.state === 'queued' && !job.reserved) || job.state === 'paused')) return false;
-        this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
+        this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', awaitingInput: undefined, resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
         return true;
       });
       if (ended) return this.status(jobId);
@@ -1970,7 +1979,7 @@ export class JobManager {
       // active entry lingers through its usage refresh; end the record itself so it cannot retry.
       if (job.state === 'paused' || (job.state === 'queued' && !job.reserved)) {
         this.store.save(
-          { ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() },
+          { ...job, state: 'killed', reserved: false, reason: 'cancelled', awaitingInput: undefined, resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() },
           this.owner
         );
         return;

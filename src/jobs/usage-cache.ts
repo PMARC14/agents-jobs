@@ -6,7 +6,7 @@ import { atomicWrite } from './store.js';
 import { mkdirPrivate } from './private-fs.js';
 import { reclaimStale, releaseOwned, tryAcquire, tryAcquireMutex, type MutexHandle } from './lock.js';
 import { runCommand, systemBinary } from './proc.js';
-import { usageIntervals } from './config.js';
+import { startupUsageIntervals } from './config.js';
 
 export const USAGE_TTL_MS = 15 * 60 * 1000;
 export const USAGE_BATTERY_TTL_MS = 30 * 60 * 1000;
@@ -109,7 +109,7 @@ export async function getUsage<T>(
   const path = join(dir, `${connector}-usage.json`), lock = join(dir, `${connector}-usage.lock`);
   const failurePath = join(dir, `${connector}-usage.failure.json`);
   const now = opts.now ?? Date.now;
-  const configured = usageIntervals();
+  const configured = startupUsageIntervals();
   const ttl = opts.ttlMs ?? configured.intervalMs, backoff = opts.backoffMs ?? USAGE_BACKOFF_MS;
   const batteryTtl = Math.max(opts.batteryTtlMs ?? configured.batteryIntervalMs, ttl);
   const fresh = (value: UsageSnapshot<unknown> | undefined, limit: number) => value && now() >= value.takenAt && now() - value.takenAt < limit;

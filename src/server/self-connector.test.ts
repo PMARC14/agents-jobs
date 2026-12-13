@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hiddenToolsFor, selfConnectorOf } from './self-connector.js';
+import { execFileSync } from 'node:child_process';
+import { fixture } from '../jobs/test-helpers.js';
 
 const prefixOf = (id: string) => ({ claude: 'claude', codex: 'codex', agy: 'agy' } as Record<string, string>)[id];
 
@@ -20,4 +22,31 @@ test('a client does not see its own connector unless showSelfConnector is set', 
   assert.deepEqual([...hiddenToolsFor('antigravity-client', prefixOf, false)].sort(), ['agy_agent', 'agy_usage']);
   assert.deepEqual([...hiddenToolsFor('claude-code', prefixOf, true)], [], 'shown for testing');
   assert.deepEqual([...hiddenToolsFor('some-other-client', prefixOf, false)], [], 'other clients see every connector');
+});
+
+test('connector hiding uses the startup configuration, so a broken config.json cannot fail calls', () => {
+  // A child process with its own isolated home, so the ambient config is never touched.
+  const f = fixture();
+  try {
+    const script = `
+      import { writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      const { startupConfig } = await import(${JSON.stringify(new URL('../jobs/config.js', import.meta.url).href)});
+      const { hiddenToolsFor } = await import(${JSON.stringify(new URL('./self-connector.js', import.meta.url).href)});
+      const prefixOf = id => id;
+      const file = join(process.env.AGENTS_JOBS_HOME, 'config.json');
+      const startup = startupConfig();
+      const seen = [];
+      writeFileSync(file, '{"showSelfConnector": tr'); // partly written
+      seen.push([...hiddenToolsFor('claude-code', prefixOf)].sort());
+      writeFileSync(file, JSON.stringify({ showSelfConnector: true })); // a valid edit waits for a restart
+      seen.push([...hiddenToolsFor('claude-code', prefixOf)].sort());
+      console.log(JSON.stringify({ show: startup.showSelfConnector ?? false, seen }));
+    `;
+    const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, AGENTS_JOBS_HOME: f.home }, encoding: 'utf8',
+    }));
+    assert.equal(out.show, false);
+    assert.deepEqual(out.seen, [['claude_agent', 'claude_usage'], ['claude_agent', 'claude_usage']]);
+  } finally { f.cleanup(); }
 });

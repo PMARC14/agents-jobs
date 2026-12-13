@@ -11,6 +11,19 @@ const deliveries = new Map<string, Set<number>>();
 const followed = new Map<string, Set<number>>();
 const inputKey = (job: JobMeta) => JSON.stringify([job.awaitingInput?.qid, job.pendingApproval?.id, job.pendingApproval?.requestedAt]);
 
+/** The input a tool call actually answered; an expired or refused answer answered nothing, so the next watch still sees it. */
+export function answeredInput(
+  name: string,
+  args: { answer?: unknown },
+  response: { responded?: boolean; expired?: boolean; qid?: string },
+  previous?: JobMeta
+): AnsweredInput {
+  if (!name.endsWith('agent_answer')) return { qid: response.qid };
+  if (response.expired || response.responded === false) return {};
+  if (args.answer !== undefined) return { qid: response.qid ?? previous?.awaitingInput?.qid };
+  return { qid: response.qid, approvalId: previous?.pendingApproval?.id };
+}
+
 export function nextJobEvent(job: JobMeta, answered: AnsweredInput = {}): JobEvent | undefined {
   if (job.state === 'paused') return 'paused';
   if (job.state !== 'queued' && job.state !== 'running') return 'stopped';
