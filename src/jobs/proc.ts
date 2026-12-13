@@ -606,11 +606,29 @@ export function startProcess(options: {
       // A POSIX worker can leave a background child that no longer holds the pipes (redirected
       // output). Closing alone would then finish the job while the group still runs, so end the
       // group first, with the same bounded cleanup; a failure reports killFailed and keeps the slot.
-      if (process.platform === 'win32' || termination || !root?.startTime) { void complete(); return; }
-      void processTreeAlive(root).catch(() => false).then(alive => {
-        if (alive) beginTermination();
-        return complete();
-      });
+      if (process.platform === 'win32' || termination) { void complete(); return; }
+      void (async () => {
+        try {
+          // A fast exit can close before the asynchronous identity lookup finishes.
+          if (child.pid !== undefined) { await spawnEvent; await spawnReady; }
+          if (root && !termination) {
+            if (root.startTime) {
+              if (await processTreeAlive(root)) beginTermination();
+            } else {
+              // No identity to check a signal against: never signal the group, but keep the slot
+              // reserved while it exists. ESRCH means nothing is left.
+              let exists = false;
+              try { process.kill(-root.pid, 0); exists = true; }
+              catch (error) { exists = (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+              if (exists) {
+                claim({ kind: 'error', code: null, error: 'Process group left running; its identity could not be confirmed' });
+                outcome!.killFailed = true;
+              }
+            }
+          }
+        } catch { /* Fall through to completion. */ }
+        await complete();
+      })();
     });
     child.on('error', error => {
       spawned();

@@ -478,25 +478,33 @@ test('POSIX reservation liveness includes root groups, permission failures and v
 
 test('POSIX close ends a background child that no longer holds the pipes', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
   const f = fixture();
+  const gate = join(f.home, 'exit');
   let proc: ReturnType<typeof startProcess> | undefined;
   let grandchild: Owner | undefined;
+  let identity: string | undefined;
   try {
     proc = startProcess({
       exe: process.execPath,
-      args: ['-e', `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); console.log(p.pid);`],
+      // The root exits only after the test has recorded the background child's identity.
+      args: ['-e', `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); p.unref(); console.log(p.pid); const t = setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(gate)})) process.exit(0); }, 20);`],
       cwd: f.home, stdout: join(f.home, 'out'), stderr: join(f.home, 'err'),
       async onSpawn() {}, onSnapshot() {},
       onLine(line) { if (/^\d+$/.test(line)) grandchild = { pid: Number(line), startTime: '' }; },
     });
+    await until(() => !!grandchild, 'background child started');
+    identity = await processStartTime(grandchild!.pid);
+    assert.ok(identity);
+    grandchild!.startTime = identity!;
+    assert.equal(await isAlive(grandchild!), true);
+    writeFileSync(gate, '');
     const outcome = await proc.done;
     assert.equal(outcome.kind, 'exit');
     assert.equal(outcome.code, 0);
     assert.equal(outcome.killFailed, undefined);
-    grandchild!.startTime = (await processStartTime(grandchild!.pid)) ?? '';
-    assert.equal(grandchild!.startTime, '', 'the background child is gone once the job is reported done');
+    assert.equal(await isAlive(grandchild!), false, 'the background child is gone once the job is reported done');
   } finally {
     if (proc) await proc.stop();
-    if (grandchild) try { process.kill(grandchild.pid, 'SIGKILL'); } catch { /* Already gone. */ }
+    if (grandchild && identity && await isAlive(grandchild)) process.kill(grandchild.pid, 'SIGKILL');
     f.cleanup();
   }
 });
