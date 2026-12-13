@@ -632,11 +632,28 @@ test('retention forgets a pruned session only when no remaining record names it'
   store.create(meta(f.home, { id: 'other-cli', state: 'completed', connector: 'agy', sessionId: 's-agy', finishedAt: old }), 'p');
   store.create(meta(f.home, { id: 'user-session', state: 'completed', sessionId: 's-user', resumeSession: 's-user', finishedAt: old }), 'p');
   store.create(meta(f.home, { id: 'job-chain', state: 'completed', sessionId: 's-chain', resumeSession: 's-chain', ownSession: true, finishedAt: old }), 'p');
-  const manager = new JobManager(connector, f.config);
+  const manager = new JobManager(connector, { ...f.config, connectors: { ...f.config.connectors, codex: { deleteConversations: true } } });
   try {
     await manager.initialize();
     assert.deepEqual(forgotten.sort(), ['s-chain', 's-gone'], 'once per job-started session; never a resumed user session or one a kept job resumes');
     assert.ok(existsSync(manager.store.dir('follow-up')));
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('retention keeps native conversations unless deleteConversations is enabled', async () => {
+  const f = fixture();
+  const forgotten: string[] = [];
+  const connector = { ...fakeConnector(f.script), forgetSession: (id: string) => void forgotten.push(id) };
+  const store = new JobStore(f.home);
+  store.create(meta(f.home, { id: 'old', state: 'completed', sessionId: 's-old', ownSession: true, finishedAt: Date.now() - 8 * 86400000 }), 'p');
+  const manager = new JobManager(connector, f.config);
+  try {
+    await manager.initialize();
+    assert.equal(existsSync(manager.store.dir('old')), false, 'the job record is still pruned');
+    assert.deepEqual(forgotten, []);
   } finally {
     await manager.dispose();
     f.cleanup();

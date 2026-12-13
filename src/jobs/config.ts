@@ -27,6 +27,8 @@ export interface JobsConfig {
       defaultTransport?: 'exec' | 'app-server';
       reviewModel?: string;
       requestOnlyModels?: string[];
+      /** Delete the CLI's native conversation when retention prunes the last job record naming it. Default false (agy: connectors.agy.deleteConversations, or AGENTS_JOBS_AGY_DELETE_CONVERSATIONS=0|1). */
+      deleteConversations?: boolean;
     }
   >;
 }
@@ -85,6 +87,14 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   // (Connector.defaultTransport: app-server for Codex). exec stays selectable.
   if (env.AGENTS_JOBS_CODEX_TRANSPORT !== undefined || connectors.codex?.defaultTransport !== undefined)
     connectors.codex = { ...connectors.codex, defaultTransport: transport };
+  const rawDelete = env.AGENTS_JOBS_AGY_DELETE_CONVERSATIONS?.trim().toLowerCase() || connectors.agy?.deleteConversations;
+  if (rawDelete !== undefined && rawDelete !== null) {
+    const on = rawDelete === true || rawDelete === '1' || rawDelete === 'true';
+    const off = rawDelete === false || rawDelete === '0' || rawDelete === 'false';
+    if (!on && !off)
+      throw new Error('AGENTS_JOBS_AGY_DELETE_CONVERSATIONS must be 0, 1, true or false, and connectors.agy.deleteConversations must be a boolean');
+    connectors.agy = { ...connectors.agy, deleteConversations: on };
+  }
   const rawAllow =
     config.workerEnv && typeof config.workerEnv === 'object' && !Array.isArray(config.workerEnv)
       ? (config.workerEnv as { allow?: unknown }).allow

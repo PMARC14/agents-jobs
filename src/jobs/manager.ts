@@ -1075,6 +1075,8 @@ export class JobManager {
     for (const job of pruned) {
       const key = `${job.connector}:${job.sessionId}`;
       if (!job.sessionId || !ownSession(job) || kept.has(key) || forgotten.has(key)) continue;
+      // Native conversations may hold work the user continued by hand, so deleting them is opt-in.
+      if (this.config.connectors[job.connector]?.deleteConversations !== true) continue;
       forgotten.add(key);
       try { this.connectorFor(job.connector)?.forgetSession?.(job.sessionId); }
       catch (error) { this.logger.warn(`Forgetting session ${job.sessionId} failed`, error); }
