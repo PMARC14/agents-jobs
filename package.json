@@ -43,6 +43,7 @@
   "author": "PMARC14",
   "contributors": ["Taras Trishchuk"],
   "license": "MIT",
+  "mcpName": "io.github.PMARC14/agents-jobs",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/PMARC14/agents-jobs.git"
@@ -58,10 +59,12 @@
     "dist/",
     "!dist/**/*.test.*",
     "!dist/**/*.map",
+    "!dist/**/*.d.ts",
     "!dist/jobs/test-helpers.*",
     "!dist/jobs/review-fakes.*",
     "server.json",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "scripts/install-agy-bridge.sh",
     "scripts/install-agy-hooks.sh",
