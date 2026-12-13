@@ -128,6 +128,8 @@ function bounded<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
   promise.catch(() => {});
   return Promise.race([promise, new Promise<undefined>(done => { timer = setTimeout(() => done(undefined), ms); })]).finally(() => clearTimeout(timer));
 }
+type ActiveJob = { job: JobMeta; process: RunningProcess; finished: Promise<void>; sample?: () => void; cancelled: boolean };
+
 /** How often the pump checks whether other servers' job owners are still alive. */
 export const FOREIGN_SWEEP_MS = 15_000;
 
@@ -172,7 +174,7 @@ export class JobManager {
   private initialized?: Promise<void>;
   private timer?: NodeJS.Timeout;
   private pumping?: Promise<void>;
-  private active = new Map<string, { job: JobMeta; process: RunningProcess; finished: Promise<void>; sample?: () => void; cancelled: boolean }>();
+  private active = new Map<string, ActiveJob>();
   private hold: WakeHold;
   private disposed = false;
   private readonly kill: typeof killTree;
@@ -1186,7 +1188,9 @@ export class JobManager {
             this.store.write(job);
           }
           if (terminal(job)) continue;
-          if (!this.owns(job) || job.state === 'running' || job.reserved) continue;
+          // A settling attempt keeps its active entry until its usage refresh ends; a paused or
+          // queued record it just wrote must not start a second worker under the same id.
+          if (!this.owns(job) || job.state === 'running' || job.reserved || this.active.has(job.id)) continue;
           const replacementId = replacements.get(job.id);
           if (job.state === 'paused' && replacementId) {
             this.supersede(job, replacementId);
@@ -1294,6 +1298,7 @@ export class JobManager {
       }, HOOK_GRACE_MS));
     };
     let workerProcess: RunningProcess | undefined;
+    let entry: ActiveJob | undefined;
     try {
       this.sweepControl(job.id);
       const prompt = this.withSteers(job.id, this.store.read(job.id, 'prompt'), true);
@@ -1469,13 +1474,14 @@ export class JobManager {
           }
         })
         .finally(() => {
-          if (!killFailed) this.active.delete(job.id);
+          // Only this attempt's own entry: a replacement worker may already be registered.
+          if (!killFailed && this.active.get(job.id) === entry) this.active.delete(job.id);
           if (!this.active.size) this.hold.stop();
           void this.refreshUsage(); // what the job spent; resets the interval timer
           void this.pump().catch(error => this.logger.warn('Job queue error', error));
         });
       const sampleBridge = bridgeSampler(this.store, job);
-      this.active.set(job.id, { job, process, finished, cancelled: false, sample: () => {
+      entry = { job, process, finished, cancelled: false, sample: () => {
         if (!workerDone && job.state === 'running') {
           try {
             const bridgeChanged = sampleBridge();
@@ -1502,7 +1508,8 @@ export class JobManager {
           job.stalled = true; job.stalledSince = lastGrowth; this.store.save(job, this.owner);
           if (job.onStall === 'kill') { stalledKill = true; void process.stop(); }
         }
-      } });
+      } };
+      this.active.set(job.id, entry);
     } catch (error) {
       this.store.save(
         {
