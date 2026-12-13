@@ -173,7 +173,9 @@ export function registerMcpTasks(
     mkdirPrivate(directory);
     atomicWrite(path(record.taskId), JSON.stringify(record));
     unsaved.delete(record.taskId);
-    records.set(record.taskId, record);
+    // Disk is the source for terminal tasks; only active observations are cached.
+    if (record.status === 'working') records.set(record.taskId, record);
+    else records.delete(record.taskId);
   };
   /** Background writers cannot report to a caller: a failed write is logged and the record stays in memory for a later read to retry. */
   const persist = (record: EventTask) => {
@@ -217,7 +219,7 @@ export function registerMcpTasks(
       }
       return cached;
     }
-    records.set(id, record);
+    if (record.status === 'working') records.set(id, record);
     return record;
   };
   const base = (record: EventTask): Task => ({

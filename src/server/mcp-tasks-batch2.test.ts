@@ -78,6 +78,7 @@ test('a persistent task-write failure is logged and retried on a later read inst
     const status = await handle('tasks/get', { taskId });
     assert.notEqual(status.status, 'working');
     assert.equal(existsSync(file), true, 'the later read wrote it');
+    assert.equal(tasks.cachedTasks(), 0);
   } finally { process.off('unhandledRejection', onRejection); await h.cleanup(); }
 });
 
@@ -120,5 +121,20 @@ test('reconnect notifications follow the observing client dialect, not the creat
     const done = h.notifications.find(n => n.params.status === 'completed').params;
     assert.ok('ttlMs' in done && !('ttl' in done), 'modern timing fields');
     assert.ok(done.result, 'modern projection carries the result');
+  } finally { await h.cleanup(); }
+});
+
+test('terminal task records are not retained in memory', async () => {
+  const h = await harness();
+  try {
+    const { tasks, handle } = h.instance();
+    const launch = await tasks.call('codex_agent', { prompt: 'work' });
+    assert.equal(tasks.cachedTasks(), 1, 'the active observation is cached');
+    h.finish();
+    await until(() => h.notifications.length > 0, 'the watcher finishes');
+    await until(() => tasks.cachedTasks() === 0, 'the finished record is dropped');
+    assert.equal((await handle('tasks/get', { taskId: launch.task.taskId })).status, 'completed');
+    assert.equal((await handle('tasks/list', {})).tasks.length, 1);
+    assert.equal(tasks.cachedTasks(), 0, 'reading a terminal task does not cache it');
   } finally { await h.cleanup(); }
 });
