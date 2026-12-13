@@ -121,6 +121,8 @@ interface EventTask {
   answered: AnsweredInput;
   context: Record<string, unknown>;
   follow?: boolean;
+  /** Set only for calls that created a worker (launch, retry, resume); cancelling any other observation must not stop it. */
+  cancelWorker?: boolean;
   showReasoning?: boolean;
   result?: CallToolResult;
   error?: string;
@@ -222,6 +224,7 @@ export function registerMcpTasks(
       })
       .catch(error => trafficLog.error('notifications/tasks/status', error));
   };
+  const stopsWorker = (record: EventTask) => record.cancelWorker ?? !record.follow;
   const ensureWatch = (record: EventTask) => {
     const manager = managerFor(record.connector);
     let active = watches.get(record.taskId);
@@ -267,7 +270,7 @@ export function registerMcpTasks(
           content: [{ type: 'text', text: JSON.stringify({ ...context, ...result, warning: [context.warning, result.warning].filter(Boolean).join(' ') || undefined }) }],
           isError: false,
         };
-        record.status = entry.cancelling && !record.follow ? 'cancelled' : 'completed';
+        record.status = entry.cancelling && stopsWorker(record) ? 'cancelled' : 'completed';
         record.statusMessage = `${record.jobId}: ${result.event ?? 'already delivered'}`;
         record.updatedAt = Date.now();
         save(record);
@@ -372,7 +375,8 @@ export function registerMcpTasks(
       throw new McpError(ErrorCode.InvalidParams, 'Cannot cancel a terminal task');
     const active = ensureWatch(record)!;
     active.cancelling = true;
-    if (record.follow) {
+    if (!stopsWorker(record)) {
+      // An observation (follow, or an answer or steering ack) ends only its own watch; the worker is not ours to stop.
       active.controller.abort();
       await active.done;
       // Preserve an already-terminal task (for example, a watch that claimed an event before abort).
@@ -468,6 +472,11 @@ export function registerMcpTasks(
         answered: answeredInput(name, validated, context, before),
         context,
         follow: name === 'agent_follow',
+        cancelWorker:
+          callPrefix !== undefined ||
+          name === 'agent_retry' ||
+          (name === 'agent_message' && !acknowledgement) ||
+          (name === 'agent_answer' && context.resumedJobId !== undefined),
         showReasoning: validated.showReasoning,
       };
       save(record);

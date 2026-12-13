@@ -1,0 +1,58 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { fixture, fakeConnector, meta, until } from '../jobs/test-helpers.js';
+import { JobManager } from '../jobs/manager.js';
+import { MODERN_PROTOCOL, registerMcpTasks, taskCapabilities } from './mcp-tasks.js';
+
+const MODERN_META = { 'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL };
+
+async function harness() {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  await manager.initialize();
+  manager.store.create(meta(f.home, { id: 'observed', state: 'running', owner: (manager as any).owner }), 'fake');
+  const answers: Record<string, unknown>[] = [];
+  const schema = z.object({ jobId: z.string().optional(), answer: z.string().optional() }).passthrough();
+  const registry: any[] = ['codex_agent', 'agent_answer', 'agent_follow'].map(name => ({ name, zodSchema: schema }));
+  const startTool = (async (name: string) => JSON.stringify(
+    name === 'codex_agent' ? { jobId: 'observed' } : { responded: false, expired: true }
+  )) as any;
+  const notifications: any[] = [];
+  const instances: Array<{ close(): void }> = [];
+  const instance = () => {
+    const server = new Server({ name: 'tasks-batch2', version: '1' }, { capabilities: { tools: {}, tasks: taskCapabilities } });
+    (server as any).notification = async (notification: unknown) => { notifications.push(notification); };
+    const tasks = registerMcpTasks(server, ['codex'], { codex: manager }, { capabilities: {}, pollMs: 20 }, startTool, registry);
+    instances.push(tasks);
+    const handle = (method: string, params: Record<string, unknown>) =>
+      (server as any)._requestHandlers.get(method)({ method, params }, { signal: new AbortController().signal });
+    return { tasks, handle };
+  };
+  const finish = () => manager.store.write({ ...manager.store.get('observed'), state: 'completed', finishedAt: Date.now() });
+  return {
+    f, manager, instance, finish, answers, notifications,
+    cleanup: async () => { for (const item of instances) item.close(); await manager.dispose(); f.cleanup(); },
+  };
+}
+
+test('cancelling an observation task never stops the worker; cancelling a launch task does', async () => {
+  const h = await harness();
+  try {
+    const cancelled: string[] = [];
+    (h.manager as any).cancel = async (id: string) => { cancelled.push(id); h.finish(); };
+    const { tasks, handle } = h.instance();
+    const late = await tasks.call('agent_answer', { jobId: 'observed', answer: 'late' });
+    const taskId = late.task.taskId;
+    assert.equal((await handle('tasks/cancel', { taskId })).status, 'cancelled');
+    assert.deepEqual(cancelled, []);
+    assert.equal(h.manager.store.get('observed').state, 'running');
+
+    const launch = await tasks.call('codex_agent', { prompt: 'work' });
+    assert.equal((await handle('tasks/cancel', { taskId: launch.task.taskId })).status, 'cancelled');
+    assert.deepEqual(cancelled, ['observed']);
+  } finally { await h.cleanup(); }
+});
