@@ -220,8 +220,9 @@ test('a start-time lookup that outlives the cleanup deadline cannot register the
     return command;
   });
   let spawns = 0;
+  const provisional: { pid: number; startTime: string }[] = [];
   const proc = startProcess({ exe: process.execPath, args: [], cwd: f.home, stdout: join(f.home, 'out'), stderr: join(f.home, 'err'),
-    async onSpawn() { spawns++; }, onSnapshot() {}, onLine() {} });
+    onProvisional(identity) { provisional.push(identity); }, async onSpawn() { spawns++; }, onSnapshot() {}, onLine() {} });
   const timers: { ms: number; fire(): void }[] = [];
   try {
     await flush();
@@ -233,5 +234,7 @@ test('a start-time lookup that outlives the cleanup deadline cannot register the
     await flush();
     await flush();
     assert.equal(spawns, 0, 'the late identity must not be registered after the outcome');
+    assert.deepEqual(provisional, [{ pid: child.pid, startTime: '' }], 'the pid was recorded before the lookup');
+    assert.equal(await ownerAlive(provisional[0]), true, 'an unidentified worker holds its slot while the pid exists');
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); child.close(); await proc.done; f.cleanup(); if (noJob === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT; else process.env.AGENTS_JOBS_NO_JOBOBJECT = noJob; }
 });

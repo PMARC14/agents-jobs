@@ -1391,6 +1391,7 @@ export class JobManager {
         cwd: job.cwd,
         stdout: this.store.path(job.id, 'stdout'),
         stderr: this.store.path(job.id, 'stderr'),
+        onProvisional: identity => { job.process = identity; this.store.save(job, this.owner); },
         onSpawn: async identity => {
           job.state = 'running';
           job.process = identity;
@@ -1458,6 +1459,7 @@ export class JobManager {
               exe: shell, args: ['-c', job.verifyCommand], cwd: job.cwd,
               env: workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []),
               stdout: this.store.path(job.id, 'verify'), stderr: this.store.path(job.id, 'verify'),
+              onProvisional: identity => { job.process = identity; job.descendants = []; this.store.save(job, this.owner); },
               onSpawn: async identity => { job.process = identity; job.descendants = []; this.store.save(job, this.owner); },
               onSnapshot: identities => { job.descendants = identities; this.store.save(job, this.owner); },
               onClosed,

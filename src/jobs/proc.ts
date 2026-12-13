@@ -274,7 +274,8 @@ export async function processTreeAlive(root?: Owner, recorded: Owner[] = [], dep
   if ((await Promise.all(identities.map(identity => deps.ownerAlive(identity)))).some(Boolean)) return true;
   if (deps.platform === 'win32' || !root) return false;
   const current = await deps.startTime(root.pid);
-  if (current && current !== root.startTime) return false;
+  // An empty start time is unidentified: it cannot prove the group was reused, so probe it.
+  if (root.startTime && current && current !== root.startTime) return false;
   try {
     deps.kill(-root.pid, 0);
     return true;
@@ -480,6 +481,12 @@ export function startProcess(options: {
   env?: NodeJS.ProcessEnv;
   stdout: string;
   stderr: string;
+  /**
+   * Called with `{ pid, startTime: '' }` before the start-time lookup, which can outlive the cleanup
+   * deadline. A caller that persists it keeps the worker findable: an empty start time means
+   * unidentified, so liveness checks hold the slot while the pid or group exists and never signal it.
+   */
+  onProvisional?(identity: Owner): void;
   onSpawn(identity: Owner): Promise<void>;
   onSnapshot(identities: Owner[]): void;
   onLine(line: string, stream: 'stdout' | 'stderr'): void;
@@ -657,6 +664,7 @@ export function startProcess(options: {
     });
     child.once('spawn', () => {
       spawnReady = (async () => {
+        options.onProvisional?.({ pid: child.pid!, startTime: '' });
         let startTime = await processStartTime(child.pid!);
         if (!startTime && child.exitCode === null && child.signalCode === null)
           startTime = await processStartTime(child.pid!);

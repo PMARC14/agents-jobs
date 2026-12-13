@@ -521,3 +521,13 @@ test('POSIX killTree never reports success for a live group it cannot identify',
     try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* Already gone. */ }
   }
 });
+
+test('an unidentified POSIX root holds its slot while its group exists and never fails the identity check', async () => {
+  const deps = (groupAlive: boolean) => ({
+    platform: 'linux' as const, ownerAlive: async () => false, startTime: async () => 'some-start',
+    kill() { if (!groupAlive) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); },
+  });
+  assert.equal(await processTreeAlive({ pid: 77, startTime: '' }, [], deps(true)), true);
+  assert.equal(await processTreeAlive({ pid: 77, startTime: '' }, [], deps(false)), false);
+  assert.equal(await processTreeAlive({ pid: 77, startTime: 'other' }, [], deps(true)), false, 'an identified root that was replaced still frees the slot');
+});
