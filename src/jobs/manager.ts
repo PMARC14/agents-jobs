@@ -780,7 +780,8 @@ export class JobManager {
     if (typeof decision === 'object') {
       const active = this.active.get(jobId);
       if (active?.cancelled) throw new Error('No pending question for this running job');
-      if (job.pendingApproval) throw new Error('This job is waiting for an approval; answer it with decision');
+      // A pending question is answerable on its own; a bare approval still needs a decision.
+      if (job.pendingApproval && !job.awaitingInput) throw new Error('This job is waiting for an approval; answer it with decision');
       if (job.state === 'queued') throw new Error('No pending question for this running job');
       if (!job.awaitingInput) return expired;
       const qid = job.awaitingInput?.qid;

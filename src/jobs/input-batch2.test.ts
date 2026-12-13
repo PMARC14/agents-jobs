@@ -4,7 +4,7 @@ import { readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, fakeConnector, meta } from './test-helpers.js';
 import { JobManager } from './manager.js';
-import { currentOwner } from './proc.js';
+import { answeredInput, nextJobEvent } from './watch.js';
 
 test('stopping a question-expired paused job clears the stale question so agent_message can resume it', async () => {
   const f = fixture();
@@ -38,5 +38,30 @@ test('a decline or cancel naming an older question id never answers the newer qu
     assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('answer')), []);
     assert.equal(manager.store.get('newer-question').awaitingInput?.qid, 'new');
     assert.equal((await manager.respond('newer-question', 'decline', undefined, 'new')).qid, 'new');
+  } finally { await manager.dispose(); f.cleanup(); }
+});
+
+test('a pending question is answerable while an approval is also pending, and only the answered input is excluded', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    const awaitingInput = { qid: 'q1', question: 'q?', askedAt: Date.now() };
+    const pendingApproval = { id: 'a1', kind: 'command', summary: 'run it', requestedAt: Date.now() };
+    manager.store.create(meta(f.home, { id: 'both', state: 'running', owner: (manager as any).owner, awaitingInput, pendingApproval }), 'fake');
+    writeFileSync(join(manager.store.dir('both'), 'question.json'), JSON.stringify({ id: 'q1', question: 'q?', askedAt: awaitingInput.askedAt }));
+    const previous = manager.store.get('both');
+    const response = await manager.respond('both', { answer: 'yes', qid: 'q1' });
+    assert.deepEqual(response, { responded: true, qid: 'q1' });
+    const answered = answeredInput('agent_answer', { answer: 'yes' }, response, previous);
+    assert.deepEqual(answered, { qid: 'q1' });
+    const left = { ...previous, awaitingInput: undefined };
+    assert.equal(nextJobEvent(left, answered), 'approval');
+    // An expired or refused answer answered nothing.
+    assert.deepEqual(answeredInput('agent_answer', { answer: 'late' }, { responded: false, expired: true }, previous), {});
+    assert.equal(nextJobEvent(previous, answeredInput('agent_answer', { answer: 'late' }, { responded: false, expired: true }, previous)), 'question');
+    // A decision answers the approval only.
+    assert.deepEqual(answeredInput('agent_answer', {}, { responded: true }, previous), { qid: undefined, approvalId: 'a1' });
+    assert.equal(nextJobEvent(previous, { approvalId: 'a1' }), 'question');
   } finally { await manager.dispose(); f.cleanup(); }
 });

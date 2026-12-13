@@ -21,7 +21,7 @@ import type { JobMeta } from '../jobs/connector.js';
 import { atomicWrite } from '../jobs/store.js';
 import { mkdirPrivate } from '../jobs/private-fs.js';
 import { toolRegistry, executeTool } from './registry.js';
-import { progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
+import { answeredInput, progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
 import { clientAgentTaskMeta, clientWireId } from './client-schemas.js';
 import { trafficLog, type TrafficLog } from './traffic-log.js';
 
@@ -465,10 +465,7 @@ export function registerMcpTasks(
         status: acknowledgement ? 'completed' : 'working',
         statusMessage: acknowledgement ? `${jobId}: message ${context.delivered}` : progressMessage(manager, job),
         ...(acknowledgement ? { result: { content: [{ type: 'text' as const, text: JSON.stringify(context) }], isError: false } } : {}),
-        answered: {
-          qid: context.qid ?? before?.awaitingInput?.qid,
-          approvalId: before?.pendingApproval?.id,
-        },
+        answered: answeredInput(name, validated, context, before),
         context,
         follow: name === 'agent_follow',
         showReasoning: validated.showReasoning,

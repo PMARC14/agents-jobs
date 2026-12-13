@@ -2,6 +2,7 @@ import type { ToolArguments } from './types.js';
 import { ProgressReporter } from './progress.js';
 import { executeTool } from './registry.js';
 import type { JobManager } from '../jobs/manager.js';
+import { answeredInput } from '../jobs/watch.js';
 
 /** Calls without a task must stay pending so the client can deliver their next wake. */
 export function needsJobWatch(name: string) {
@@ -67,10 +68,7 @@ export async function executeJobWatch(
     }
     const watched = await (options.managerForJob?.(jobId) ?? manager).watch(jobId, undefined, {
       unlimited: true,
-      untilNextEvent: {
-        qid: advanced.qid ?? previous?.awaitingInput?.qid,
-        approvalId: previous?.pendingApproval?.id,
-      },
+      untilNextEvent: answeredInput(name, args as any, advanced, previous),
       onProgress,
       signal: options.signal,
     });
