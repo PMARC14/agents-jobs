@@ -96,3 +96,27 @@ test('an idempotency replay is marked as reuse', async () => {
     assert.equal((again as any).reused, true);
   } finally { await manager.dispose(); f.cleanup(); }
 });
+
+for (const [name, outcome, reason] of [
+  ['a cancel that lands while the worker stops for question expiry', { kind: 'cancel' as const, code: null }, 'cancelled'],
+  ['a kill failure while the worker stops for question expiry', { kind: 'exit' as const, code: null, killFailed: 'still running' }, 'kill-failed'],
+] as const) {
+  test(`${name} leaves no stale question behind`, async () => {
+    const f = fixture();
+    const manager = new JobManager(fakeConnector(f.script), f.config);
+    try {
+      await manager.initialize();
+      const job = meta(f.home, { id: 'settling', state: 'running', reason: 'question_expired', sessionId: 'session', owner: (manager as any).owner,
+        managerId: (manager as any).id, awaitingInput: { qid: 'q1', question: 'Which?', askedAt: Date.now() } });
+      manager.store.create(job, 'fake');
+      (manager as any).active.set('settling', { cancelled: outcome.kind === 'cancel', process: {}, finished: Promise.resolve(), job });
+      await (manager as any).settle(job, outcome, {});
+      (manager as any).active.delete('settling');
+      const settled = manager.store.get('settling');
+      assert.equal(settled.reason, reason);
+      assert.equal(settled.awaitingInput, undefined);
+      // Resuming may succeed or fail for its own reasons, but never because a stale question demands an answer.
+      await manager.message('settling', 'carry on').catch(error => assert.doesNotMatch(String((error as Error).message), /needs input/));
+    } finally { await manager.dispose(); f.cleanup(); }
+  });
+}

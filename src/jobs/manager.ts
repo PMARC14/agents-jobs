@@ -1559,6 +1559,7 @@ export class JobManager {
     if (outcome.killFailed) {
       job.state = 'failed';
       job.reason = 'kill-failed';
+      job.awaitingInput = undefined; // A failed record cannot be answered; agent_message must stay usable.
     } else if (sampleFailed) {
       // The mailbox could not be read at exit, so a question may have gone unseen: not a success.
       job.state = 'failed';
@@ -1604,6 +1605,7 @@ export class JobManager {
     if (job.state === 'paused' && this.active.get(job.id)?.cancelled) {
       job.state = 'killed';
       job.reason = 'cancelled';
+      job.awaitingInput = undefined; // The expired question died with the pause it belonged to.
       job.resetAt = undefined;
       job.pauseModel = undefined;
     }
