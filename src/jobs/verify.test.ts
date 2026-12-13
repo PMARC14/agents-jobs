@@ -12,7 +12,7 @@ for (const [label, command, passed, timedOut] of [
     const f = fixture();
     const manager = new JobManager(fakeConnector(f.script), f.config);
     try {
-      const job = await manager.start({ prompt: 'test', cwd: f.home, mode: 'write', verify: command, verifyTimeoutMin: timedOut ? 0.003 : 1 });
+      const job = await manager.start({ prompt: 'test', cwd: f.home, mode: 'trusted', verify: command, verifyTimeoutMin: timedOut ? 0.003 : 1 });
       const result = await manager.watch(job.jobId, 20);
       assert.equal(result.state, 'completed');
       assert.equal(result.verify?.passed, passed);
@@ -28,9 +28,17 @@ for (const [label, command, passed, timedOut] of [
   });
 }
 
-test('read mode rejects verification', async () => {
+test('only trusted and full jobs accept verification, and nothing is created otherwise', async () => {
   const f = fixture();
   const manager = new JobManager(fakeConnector(f.script), f.config);
-  try { await assert.rejects(manager.start({ prompt: 'test', cwd: f.home, verify: 'echo no' }), /non-read/); }
-  finally { await manager.dispose(); f.cleanup(); }
+  try {
+    for (const mode of [undefined, 'read', 'write'] as const) {
+      await assert.rejects(manager.start({ prompt: 'test', cwd: f.home, mode, verify: 'echo no' }), /unsandboxed.*trusted or full/);
+    }
+    assert.equal((await manager.list()).length, 0);
+    const ok = await manager.start({ prompt: 'test', cwd: f.home, mode: 'trusted', verify: 'echo yes' });
+    await manager.watch(ok.jobId, 20);
+    // A resume that would drop the job into a sandboxed mode must not carry verify with it.
+    await assert.rejects(manager.send(ok.jobId, 'again', { mode: 'write' }), /unsandboxed.*trusted or full/);
+  } finally { await manager.dispose(); f.cleanup(); }
 });

@@ -111,7 +111,7 @@ test('settled jobs seal verify, error and worktreeEscape into exit.json', async 
   const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
     const { root } = await repo(f.home);
-    const job = await manager.start({ prompt: JSON.stringify({ escape: join(root, 'oops.txt') }), cwd: root, worktree: true, mode: 'write', verify: 'exit 1' });
+    const job = await manager.start({ prompt: JSON.stringify({ escape: join(root, 'oops.txt') }), cwd: root, worktree: true, mode: 'trusted', verify: 'exit 1' });
     await manager.result(job.jobId, 10);
     const sealed = manager.store.readExit(job.jobId)!;
     assert.equal(sealed.verify?.passed, false);

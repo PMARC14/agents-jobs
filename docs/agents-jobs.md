@@ -107,7 +107,7 @@ Launching on an unavailable connector returns the same reason.
 | `handoff` | `{ summary, transcriptPath? }` from the orchestrator. See [Hand-offs](#hand-offs). |
 | `handoffFrom` | Stopped job to continue. See [Hand-offs](#hand-offs). |
 | `idempotencyKey` | Reuse a matching recent launch. |
-| `verify`, `verifyTimeoutMin` | Run a shell check after success in `write`, `trusted` or `full`. The default timeout is 10 minutes. The shell is `bash` when it is on `PATH`, else `sh` (POSIX), or Git Bash on Windows. |
+| `verify`, `verifyTimeoutMin` | Run a shell check after success. It runs on the host without the sandbox, so only `trusted` and `full` jobs accept it; `read` and `write` launches, resumes and retries that carry it are rejected before any job record is created. The default timeout is 10 minutes. The shell is `bash` when it is on `PATH`, else `sh` (POSIX), or Git Bash on Windows. |
 
 ## Execution modes
 

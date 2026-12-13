@@ -93,6 +93,10 @@ export interface StartOptions {
 const sleep = (ms: number) => new Promise(resolveResult => setTimeout(resolveResult, ms));
 let gitBash: Promise<string | undefined> | undefined;
 const posixShell = createPosixShellResolver();
+/** `verify` runs on the host with no sandbox, so only modes that already run unsandboxed may carry it. */
+const VERIFY_MODES: readonly string[] = ['trusted', 'full'];
+const VERIFY_MODE_ERROR = 'verify runs unsandboxed on the host, so it requires mode trusted or full';
+
 async function verifyShell(): Promise<string> {
   if (process.platform !== 'win32') return posixShell();
   const override = process.env.AGENTS_JOBS_BASH || process.env.CLAUDE_CODE_GIT_BASH_PATH;
@@ -455,8 +459,10 @@ export class JobManager {
     const timeoutMin = options.timeoutMin ?? 120;
     if (!Number.isFinite(timeoutMin) || timeoutMin <= 0)
       throw new Error('timeoutMin must be positive');
-    if (options.verify !== undefined && (!options.verify.trim() || (options.mode ?? 'read') === 'read'))
-      throw new Error('verify requires a non-empty command and a non-read mode');
+    if (options.verify !== undefined && !options.verify.trim())
+      throw new Error('verify requires a non-empty command');
+    if (options.verify !== undefined && !VERIFY_MODES.includes(options.mode ?? 'read'))
+      throw new Error(VERIFY_MODE_ERROR);
     if (options.verifyTimeoutMin !== undefined && (!Number.isFinite(options.verifyTimeoutMin) || options.verifyTimeoutMin <= 0))
       throw new Error('verifyTimeoutMin must be positive');
     if (!Number.isFinite(options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) || (options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) < 0) throw new Error('stallTimeoutMin must be non-negative');
@@ -536,8 +542,8 @@ export class JobManager {
             this.isDirectory(original.worktree.path)
               ? original.worktree
               : undefined;
-          if ((options.mode ?? original.mode) === 'read' && original.verifyCommand)
-            throw new Error('verify requires a non-read mode');
+          if (original.verifyCommand && !VERIFY_MODES.includes(options.mode ?? original.mode))
+            throw new Error(VERIFY_MODE_ERROR);
           if (reusable) this.assertWorktreeFree(reusable.path, original);
           // A resume that paused on a quota pause before starting is still pending: the new message joins its
           // prompt and replaces it, whether sent to the pending follow-up or to the job it continues.
@@ -2062,6 +2068,8 @@ export class JobManager {
         throw new Error(
           'The process is still alive after kill-failed or owner loss; wait until cleanup is confirmed before requeueing'
         );
+      if (original.verifyCommand && !VERIFY_MODES.includes(original.mode))
+        throw new Error(VERIFY_MODE_ERROR);
       if (original.worktree?.removed)
         throw new Error('The worktree was removed; start a new job with the saved prompt');
       if (original.worktree) this.assertWorktreeFree(original.worktree.path, original);

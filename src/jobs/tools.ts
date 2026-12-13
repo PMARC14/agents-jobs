@@ -193,7 +193,7 @@ export function registerJobTools(
         handoffFrom: z.string().min(1).optional().describe('Stopped, paused or failed job to continue. Another connector gets a compact hand-off summary; the same connector resumes its native session.'),
         stallTimeoutMin: z.number().min(0).default(15),
         onStall: z.enum(['report', 'kill']).default('report'),
-        verify: z.string().min(1).optional().describe('Shell command to run after successful completion.'),
+        verify: z.string().min(1).optional().describe('Shell command to run on the host after successful completion. It is unsandboxed, so it requires mode trusted or full; read and write jobs reject it.'),
         verifyTimeoutMin: z.number().positive().default(10),
         timeoutMin: z
           .number()
