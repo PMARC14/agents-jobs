@@ -114,34 +114,66 @@ try {
   const entry = { command: nodePath, args: [bridge], timeoutSeconds: 86500 };
   const orchestratorEntry = { command: nodePath, args: [orchestrator], timeoutSeconds: 86500 };
   let targetLabel = withOrchestrator ? "agent_bridge and agents" : "agent_bridge";
-  // Only an `agents` entry that runs this checkout's dist/index.js belongs to this installer.
+  // Only entries that run this checkout's dist files belong to this installer. An entry whose target
+  // file is gone is stale: install may replace it, uninstall leaves it alone. Paths are compared by real
+  // path where both exist, so junctions and 8.3 names do not make an owned entry look foreign.
   const sameFile = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-  const existingAgents = config.mcpServers?.agents;
-  const ownsAgents = !existingAgents || (Array.isArray(existingAgents.args) && typeof existingAgents.args[0] === "string" &&
-    sameFile(path.resolve(existingAgents.args[0]), orchestrator));
+  const real = file => { try { return fs.realpathSync(file); } catch { return file; } };
+  const inspect = (existing, expected, ownFile) => {
+    if (!existing) return { kind: "absent" };
+    const first = Array.isArray(existing.args) && typeof existing.args[0] === "string" ? existing.args[0] : undefined;
+    if (first === undefined) return { kind: "foreign" };
+    if (!path.isAbsolute(first)) return { kind: "foreign", target: first };
+    if (sameFile(real(first), real(expected))) return { kind: "owned", target: first };
+    // Stale only when it names this installer's own dist file in a checkout that is gone; any other
+    // launcher (npx, uvx, docker, another server) stays foreign.
+    const ours = first.replace(/\\/g, "/").toLowerCase().endsWith("/" + ownFile);
+    return { kind: ours && !fs.existsSync(first) ? "stale" : "foreign", target: first };
+  };
+  const bridgeState = inspect(config.mcpServers?.agent_bridge, bridge, "dist/bridge/agent-bridge.js");
+  const agentsState = inspect(config.mcpServers?.agents, orchestrator, "dist/index.js");
+  const ownsAgents = agentsState.kind === "absent" || agentsState.kind === "owned";
+  const describe = state => state.target ? ` (it runs ${state.target})` : "";
   if (mode === "uninstall") {
     const removed = [];
+    let kept = 0;
     if (config.mcpServers && Object.hasOwn(config.mcpServers, "agent_bridge")) {
-      delete config.mcpServers.agent_bridge;
-      removed.push("agent_bridge");
+      if (bridgeState.kind === "owned") {
+        delete config.mcpServers.agent_bridge;
+        removed.push("agent_bridge");
+      } else {
+        kept++;
+        console.log(`Kept an agent_bridge entry that does not run this checkout's dist/bridge/agent-bridge.js${describe(bridgeState)}`);
+      }
     }
     if (config.mcpServers && Object.hasOwn(config.mcpServers, "agents")) {
       if (ownsAgents) {
         delete config.mcpServers.agents;
         removed.push("agents");
-      } else console.log("Kept an agents entry that does not run this checkout's dist/index.js");
+      } else {
+        kept++;
+        console.log(`Kept an agents entry that does not run this checkout's dist/index.js${describe(agentsState)}`);
+      }
     }
     if (!removed.length) {
-      console.log("agent_bridge and agents are already absent");
+      console.log(kept ? "Nothing removed: the remaining entries belong to something else" : "agent_bridge and agents are already absent");
       return;
     }
     targetLabel = removed.join(" and ");
   } else {
     config.mcpServers ??= {};
-    if (withOrchestrator && !ownsAgents) {
-      console.error("An agents MCP entry that does not run this checkout already exists; remove it first, then rerun");
-      process.exit(1);
+    if (bridgeState.kind === "foreign") {
+      console.error(`An agent_bridge MCP entry that does not run this checkout already exists${describe(bridgeState)}; remove it first, then rerun`);
+      process.exitCode = 1;
+      return; // the finally block releases the lock
     }
+    if (withOrchestrator && agentsState.kind === "foreign") {
+      console.error(`An agents MCP entry that does not run this checkout already exists${describe(agentsState)}; remove it first, then rerun`);
+      process.exitCode = 1;
+      return; // the finally block releases the lock
+    }
+    if (bridgeState.kind === "stale") console.log(`Replacing a stale agent_bridge entry whose target no longer exists: ${bridgeState.target}`);
+    if (withOrchestrator && agentsState.kind === "stale") console.log(`Replacing a stale agents entry whose target no longer exists: ${agentsState.target}`);
     const bridgeUnchanged = JSON.stringify(config.mcpServers.agent_bridge) === JSON.stringify(entry);
     const orchestratorUnchanged =
       !withOrchestrator || JSON.stringify(config.mcpServers.agents) === JSON.stringify(orchestratorEntry);

@@ -93,6 +93,15 @@ export interface StartOptions {
 const sleep = (ms: number) => new Promise(resolveResult => setTimeout(resolveResult, ms));
 let gitBash: Promise<string | undefined> | undefined;
 const posixShell = createPosixShellResolver();
+/** An agy read job may approve nothing (plan mode, read-only rules), so on-request is meaningless there and treated as never. */
+const agyReadOnly = (job: Pick<JobMeta, 'connector' | 'mode'>) => job.connector === 'agy' && job.mode === 'read';
+const effectiveApprovals = (connector: string, mode: string, approvals: JobMeta['approvals'] = 'never'): NonNullable<JobMeta['approvals']> =>
+  agyReadOnly({ connector, mode } as JobMeta) ? 'never' : approvals;
+
+/** `verify` runs on the host with no sandbox, so only modes that already run unsandboxed may carry it. */
+const VERIFY_MODES: readonly string[] = ['trusted', 'full'];
+const VERIFY_MODE_ERROR = 'verify runs unsandboxed on the host, so it requires mode trusted or full';
+
 async function verifyShell(): Promise<string> {
   if (process.platform !== 'win32') return posixShell();
   const override = process.env.AGENTS_JOBS_BASH || process.env.CLAUDE_CODE_GIT_BASH_PATH;
@@ -455,8 +464,10 @@ export class JobManager {
     const timeoutMin = options.timeoutMin ?? 120;
     if (!Number.isFinite(timeoutMin) || timeoutMin <= 0)
       throw new Error('timeoutMin must be positive');
-    if (options.verify !== undefined && (!options.verify.trim() || (options.mode ?? 'read') === 'read'))
-      throw new Error('verify requires a non-empty command and a non-read mode');
+    if (options.verify !== undefined && !options.verify.trim())
+      throw new Error('verify requires a non-empty command');
+    if (options.verify !== undefined && !VERIFY_MODES.includes(options.mode ?? 'read'))
+      throw new Error(VERIFY_MODE_ERROR);
     if (options.verifyTimeoutMin !== undefined && (!Number.isFinite(options.verifyTimeoutMin) || options.verifyTimeoutMin <= 0))
       throw new Error('verifyTimeoutMin must be positive');
     if (!Number.isFinite(options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) || (options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) < 0) throw new Error('stallTimeoutMin must be non-negative');
@@ -477,13 +488,16 @@ export class JobManager {
       const { model, effort } = targetConnector?.normalizeOptions?.(requested) ?? requested;
       targetConnector?.validateLaunch?.({
         mode: options.mode ?? original?.mode ?? 'read',
-        approvals: options.approvals ?? original?.approvals ?? 'never',
+        approvals: effectiveApprovals(connector, options.mode ?? original?.mode ?? 'read', options.approvals ?? original?.approvals),
         approvalTimeoutMin: original?.approvalTimeoutMin ?? options.approvalTimeoutMin ?? 30,
       });
       if (followUpOf) {
         if (original!.reason === 'superseded' && expiredQuestion(this.store.dir(original!.id)))
           throw new Error('This expired question already has a resumed job');
         this.assertSendable(original!);
+        // Checked before any worktree exists, so a rejected resume leaves nothing behind.
+        if (original!.verifyCommand && !VERIFY_MODES.includes(options.mode ?? original!.mode))
+          throw new Error(VERIFY_MODE_ERROR);
       }
       if (!internal.bypassLaunchCap) this.assertLaunchCap();
       const id = randomUUID();
@@ -505,7 +519,7 @@ export class JobManager {
         handoffFrom,
         transport: options.transport ?? this.config.connectors[this.connector.id]?.defaultTransport ?? this.connector.defaultTransport ?? 'exec',
         approvalTimeoutMin: options.approvalTimeoutMin ?? 30,
-        approvals: options.approvals ?? 'never',
+        approvals: effectiveApprovals(connector, options.mode ?? 'read', options.approvals),
         steers: 0,
         timeoutMin,
         stallTimeoutMin: options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN,
@@ -536,8 +550,6 @@ export class JobManager {
             this.isDirectory(original.worktree.path)
               ? original.worktree
               : undefined;
-          if ((options.mode ?? original.mode) === 'read' && original.verifyCommand)
-            throw new Error('verify requires a non-read mode');
           if (reusable) this.assertWorktreeFree(reusable.path, original);
           // A resume that paused on a quota pause before starting is still pending: the new message joins its
           // prompt and replaces it, whether sent to the pending follow-up or to the job it continues.
@@ -567,7 +579,7 @@ export class JobManager {
             ownSession: ownSession(original),
             transport: original.transport ?? 'exec',
             approvalTimeoutMin: original.approvalTimeoutMin ?? 30,
-            approvals: options.approvals ?? original.approvals ?? 'never',
+            approvals: effectiveApprovals(original.connector, options.mode ?? original.mode, options.approvals ?? original.approvals),
             followUpOf,
           };
           meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
@@ -1024,8 +1036,8 @@ export class JobManager {
   }
 
   /** The job's approvals go through the approval mailbox rather than its process. */
-  private mailbox(job: Pick<JobMeta, 'connector' | 'approvals'>): boolean {
-    return job.approvals === 'on-request' && !!this.connectorFor(job.connector)?.approvalMailbox;
+  private mailbox(job: Pick<JobMeta, 'connector' | 'mode' | 'approvals'>): boolean {
+    return job.approvals === 'on-request' && !agyReadOnly(job as JobMeta) && !!this.connectorFor(job.connector)?.approvalMailbox;
   }
 
   private supersede(job: JobMeta, replacementId: string): void {
@@ -1069,6 +1081,8 @@ export class JobManager {
     for (const job of pruned) {
       const key = `${job.connector}:${job.sessionId}`;
       if (!job.sessionId || !ownSession(job) || kept.has(key) || forgotten.has(key)) continue;
+      // Native conversations may hold work the user continued by hand, so deleting them is opt-in.
+      if (this.config.connectors[job.connector]?.deleteConversations !== true) continue;
       forgotten.add(key);
       try { this.connectorFor(job.connector)?.forgetSession?.(job.sessionId); }
       catch (error) { this.logger.warn(`Forgetting session ${job.sessionId} failed`, error); }
@@ -1284,7 +1298,7 @@ export class JobManager {
     let questionStopping = false;
     let sizes = [0, 0];
     let lastGrowth = Date.now();
-    // On-request agy jobs hold broad session permissions and rely on the PreToolUse hook as the gate.
+    // On-request agy write and trusted jobs hold broad session permissions and rely on the PreToolUse hook as the gate.
     // The hook leaves a marker in the job folder; a tool step without one means the hook is not running.
     const hookMarker = join(this.store.dir(job.id), HOOK_MARKER);
     let hookInactive = false;
@@ -1338,7 +1352,7 @@ export class JobManager {
       const receive = (parsed: JobEvent | null) => {
         if (!parsed) return;
         if (parsed.toolStep) {
-          if (job.connector === 'agy' && job.approvals === 'on-request') watchHook(`${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`, parsed.toolStep.state);
+          if (job.connector === 'agy' && job.approvals === 'on-request' && !agyReadOnly(job)) watchHook(`${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`, parsed.toolStep.state);
           return;
         }
         if (parsed.reasoning) {
@@ -1453,7 +1467,10 @@ export class JobManager {
           if (job.reason !== 'question_expired') job.awaitingInput = undefined;
           if (event.final && !(await this.store.page(job.id, 'final', 0, 20000)).text.trim())
             atomicWrite(job.finalPath, event.final);
-          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !outcome.killFailed && !sampleFailed && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand &&
+          // Defense in depth: an older record (for example a requeued quota pause) could carry verify in a sandboxed mode.
+          const verifyForbidden = !!job.verifyCommand && !VERIFY_MODES.includes(job.mode);
+          if (verifyForbidden && !event.error && outcome.kind === 'exit' && outcome.code === 0) event.error = VERIFY_MODE_ERROR;
+          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !outcome.killFailed && !sampleFailed && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand && !verifyForbidden &&
             !(this.connector.requiresResult && event.final === undefined)) {
             let shell: string;
             try { shell = await this.resolveVerifyShell(); } catch (error) {
@@ -1840,7 +1857,7 @@ export class JobManager {
 
   private launchWarning(job: JobMeta) {
     const warnings = [
-      this.capabilities(job)?.approvals === 'experimental' && job.approvals === 'on-request'
+      this.capabilities(job)?.approvals === 'experimental' && job.approvals === 'on-request' && !agyReadOnly(job)
         ? 'Experimental agy approvals: a missing hook is detected only after one tool call has run; use Codex for approval-dependent work.'
         : undefined,
       job.mode === 'write' && this.connectorFor(job.connector)?.unsandboxedWrite
@@ -2062,6 +2079,8 @@ export class JobManager {
         throw new Error(
           'The process is still alive after kill-failed or owner loss; wait until cleanup is confirmed before requeueing'
         );
+      if (original.verifyCommand && !VERIFY_MODES.includes(original.mode))
+        throw new Error(VERIFY_MODE_ERROR);
       if (original.worktree?.removed)
         throw new Error('The worktree was removed; start a new job with the saved prompt');
       if (original.worktree) this.assertWorktreeFree(original.worktree.path, original);

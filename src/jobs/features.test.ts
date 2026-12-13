@@ -96,7 +96,7 @@ test('retry clears hook delivery markers for task jobs', async () => {
 test('failed verification is categorized and can be requeued', async () => {
   const f = fixture(); const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
-    const { jobId } = await manager.start({ prompt: 'done', cwd: f.home, mode: 'write', verify: 'exit 1' });
+    const { jobId } = await manager.start({ prompt: 'done', cwd: f.home, mode: 'trusted', verify: 'exit 1' });
     await until(() => manager.store.get(jobId).state === 'completed', 'verification', 60000);
     assert.equal((await manager.result(jobId)).failureReason, 'verify_failed');
     const replacement = await manager.requeue(jobId);
@@ -139,7 +139,7 @@ test('cancellation while preparing verification prevents the verify process', as
   const gate = new Promise<string>(resolve => { release = resolve; });
   const manager = new JobManager(fakeConnector(f.script), f.config, undefined, { verifyShell: async () => { preparing = true; return gate; } });
   try {
-    const { jobId } = await manager.start({ prompt: 'answer', cwd: f.home, mode: 'write', verify: 'echo should-not-run' });
+    const { jobId } = await manager.start({ prompt: 'answer', cwd: f.home, mode: 'trusted', verify: 'echo should-not-run' });
     await until(() => preparing, 'verify preparation', 60000);
     const cancelling = manager.cancel(jobId);
     await until(() => (manager as any).active.get(jobId)?.cancelled === true, 'cancel registered', 60000);

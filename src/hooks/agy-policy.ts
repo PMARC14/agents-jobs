@@ -52,6 +52,21 @@ export function isOtherMcpCall(name: string, args: Record<string, unknown>): boo
   return /^mcp_{1,2}/i.test(name) && !/^mcp_{1,2}agent_bridge_{1,2}(?:ask_orchestrator|report_progress|search_files)$/i.test(name);
 }
 
+const READ_TOOLS = /^(?:read_file|view_file|sed_file|list_dir|find_by_name|grep_search|finish|wait|wait_5_seconds|command_status)$/;
+const BRIDGE_TOOLS = ['ask_orchestrator', 'report_progress', 'search_files'];
+
+function isBridgeCall(name: string, args: Record<string, unknown>): boolean {
+  if (name === 'call_mcp_tool') return args.ServerName === 'agent_bridge' && BRIDGE_TOOLS.includes(String(args.ToolName));
+  return new RegExp(`^mcp_{1,2}agent_bridge_{1,2}(?:${BRIDGE_TOOLS.join('|')})$`, 'i').test(name);
+}
+
+/** A read job may use only the read tools, the three worker-bridge tools and listed read-only commands. Anything else is hard-denied, never approved. */
+export function isReadModeForbidden(name: string, args: Record<string, unknown>): boolean {
+  if (READ_TOOLS.test(name) || isBridgeCall(name, args)) return false;
+  const command = args.CommandLine ?? args.command;
+  return !(name === 'run_command' && typeof command === 'string' && READ_ONLY_COMMANDS.includes(`command(${command})`));
+}
+
 export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {
   const { name, args } = payload.toolCall;
   if (typeof name !== 'string' || !args || typeof args !== 'object' || Array.isArray(args))
@@ -72,11 +87,7 @@ export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {
   // Orchestrator MCP calls always require explicit approval in every mode, including full.
   if (isAgentsMcpCall(name, args)) return { allowed: false, kind, summary };
   if (job.mode === 'full') return { allowed: true, kind, summary };
-  if (
-    /^(?:read_file|view_file|sed_file|list_dir|find_by_name|grep_search|finish|wait|wait_5_seconds|command_status)$/.test(
-      name
-    )
-  )
+  if (READ_TOOLS.test(name))
     return { allowed: true, kind, summary };
   // The bridge is part of the job control plane, including in read mode.
   if (

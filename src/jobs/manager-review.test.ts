@@ -47,7 +47,7 @@ async function setup(t: any, verify = false, treeAlive?: typeof processTreeAlive
     });
     return child;
   });
-  const job = meta(f.home, { owner, managerId: (manager as any).id, reserved: true, timeoutMin: 120, mode: verify ? 'write' : 'read', verifyCommand: verify ? 'fake verify' : undefined, stallTimeoutMin: 1, onStall: 'kill' });
+  const job = meta(f.home, { owner, managerId: (manager as any).id, reserved: true, timeoutMin: 120, mode: verify ? 'trusted' : 'read', verifyCommand: verify ? 'fake verify' : undefined, stallTimeoutMin: 1, onStall: 'kill' });
   manager.store.create(job, 'fake');
   (manager as any).launch(job);
   await flush();

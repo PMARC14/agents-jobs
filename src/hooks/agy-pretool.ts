@@ -78,15 +78,16 @@ export async function main(input?: string) {
     const job = read.job;
     // Read jobs never reach other MCP servers, whatever their approval setting. A call that cannot
     // be classified (oversized or malformed) is denied rather than allowed.
-    const readDenied = async () => {
+    const readDenied = async (alsoShellEdit = false) => {
       if (job.mode !== 'read' || job.connector !== 'agy' || job.id !== id) return false;
       let call: { name?: unknown; args?: unknown } | undefined;
       try { call = (JSON.parse(raw) as { toolCall?: typeof call }).toolCall; } catch { /* unclassifiable */ }
-      const { isOtherMcpCall } = await import('./agy-policy.js');
-      return !call || typeof call.name !== 'string' ||
-        isOtherMcpCall(call.name, (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>);
+      const { isOtherMcpCall, isReadModeForbidden } = await import('./agy-policy.js');
+      if (!call || typeof call.name !== 'string') return true;
+      const args = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
+      return isOtherMcpCall(call.name, args) || (alsoShellEdit && isReadModeForbidden(call.name, args));
     };
-    const READ_DENY = { decision: 'deny', reason: 'agents-jobs: read jobs can call only the worker bridge, not other MCP servers' };
+    const READ_DENY = { decision: 'deny', reason: 'agents-jobs: read jobs cannot run commands or edit files, and can call only the worker bridge, not other MCP servers' };
     if (job.approvals !== 'on-request') {
       print((await readDenied()) ? READ_DENY : {});
       return;
@@ -99,7 +100,8 @@ export async function main(input?: string) {
       key = `${typeof payload.conversationId === 'string' ? payload.conversationId : ''}:${typeof payload.stepIdx === 'number' ? payload.stepIdx : -1}`;
     } catch { /* malformed input is denied below; the step key stays blank */ }
     appendFileSync(marker, `${key}\n`, { mode: 0o600 });
-    if (await readDenied()) {
+    // On-request approvals can never grant a read job a shell or an edit.
+    if (await readDenied(true)) {
       print(READ_DENY);
       return;
     }

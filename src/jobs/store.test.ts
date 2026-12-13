@@ -31,6 +31,26 @@ test('config defaults, file settings and environment overrides are isolated', ()
   }
 });
 
+test('agy conversation deletion is off by default and opt-in by config or environment', () => {
+  const f = fixture();
+  try {
+    const home = { AGENTS_JOBS_HOME: f.home };
+    assert.equal(readConfig(home).connectors.agy?.deleteConversations, undefined);
+    writeFileSync(join(f.home, 'config.json'), JSON.stringify({ connectors: { agy: { deleteConversations: true } } }));
+    assert.equal(readConfig(home).connectors.agy.deleteConversations, true);
+    assert.equal(readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: '0' }).connectors.agy.deleteConversations, false);
+    writeFileSync(join(f.home, 'config.json'), JSON.stringify({ connectors: { agy: { deleteConversations: false } } }));
+    assert.equal(readConfig(home).connectors.agy.deleteConversations, false);
+    writeFileSync(join(f.home, 'config.json'), JSON.stringify({ connectors: { agy: { deleteConversations: 'false' } } }));
+    assert.throws(() => readConfig(home), /must be a boolean/);
+    writeFileSync(join(f.home, 'config.json'), '{}');
+    assert.equal(readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: '1' }).connectors.agy.deleteConversations, true);
+    assert.throws(() => readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: 'maybe' }), /DELETE_CONVERSATIONS/);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('store publishes complete JSON atomically to a concurrent reader, without temp files', async () => {
   const f = fixture();
   const store = new JobStore(f.home);

@@ -44,6 +44,10 @@ const bash =
     ? join(process.env.ProgramFiles ?? 'C:/Program Files', 'Git/bin/bash.exe')
     : 'bash');
 
+// Write and trusted jobs run commands unprompted, so the approval flow is driven by an edit outside the job folder.
+const outsideEdit = (home: string) =>
+  JSON.stringify({ toolCall: { name: 'edit_file', args: { Path: join(home, '..', 'outside.txt') } } });
+
 function setup() {
   const f = fixture();
   const hooksConfigPath = join(f.home, 'hooks.json');
@@ -71,7 +75,7 @@ function setup() {
   connector.build = job => ({
     ...build(job),
     exe: process.execPath,
-    args: [f.script, entry, hookInput],
+    args: [f.script, entry, outsideEdit(f.home)],
   });
   writeFileSync(
     f.script,
@@ -197,7 +201,7 @@ test('hook installer removes legacy hook entry on install and uninstall', () => 
 test('on-request requires an enabled, current hook with enough timeout; never requires no registration', async () => {
   const f = setup();
   try {
-    const launch = { prompt: 'fake', cwd: f.home, approvals: 'on-request' as const };
+    const launch = { prompt: 'fake', cwd: f.home, mode: 'write' as const, approvals: 'on-request' as const };
     for (const config of [
       {},
       { 'agents-jobs-approvals': { enabled: false, PreToolUse: [] } },
@@ -247,6 +251,38 @@ test('hook returns an immediate no-op without either job environment variable an
         false
       );
     }
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('real hook hard-denies commands and edits for read jobs even with on-request approvals', () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  const job = meta(f.home, { connector: 'agy', mode: 'read', approvals: 'on-request', state: 'running' });
+  store.create(job, 'fake');
+  try {
+    const run = (toolCall: object) =>
+      spawn.sync(process.execPath, [entry, 'hook', 'agy-pretool'], {
+        env: { ...process.env, AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home },
+        input: JSON.stringify({ toolCall }),
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5000,
+      });
+    for (const toolCall of [
+      { name: 'run_command', args: { CommandLine: 'npm test' } },
+      { name: 'edit_file', args: { Path: join(f.home, 'file.txt') } },
+      { name: 'delete_file', args: { Path: join(f.home, 'file.txt') } },
+      { name: 'call_mcp_tool', args: { ServerName: 'agent_bridge', ToolName: 'something_else' } },
+    ]) {
+      const result = run(toolCall);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(result.stdout).decision, 'deny');
+    }
+    assert.equal(readdirSync(store.dir(job.id)).includes('approval.json'), false);
+    assert.deepEqual(JSON.parse(run({ name: 'view_file', args: { Path: 'x' } }).stdout), { decision: 'allow' });
+    assert.deepEqual(JSON.parse(run({ name: 'call_mcp_tool', args: { ServerName: 'agent_bridge', ToolName: 'report_progress' } }).stdout), { decision: 'allow' });
   } finally {
     f.cleanup();
   }
@@ -316,12 +352,13 @@ for (const decision of ['accept', 'acceptForSession', 'decline', 'cancel', 'time
         prompt: 'fake',
         cwd: f.home,
         approvals: 'on-request',
+        mode: 'write',
         approvalTimeoutMin: decision === 'timeout' ? 0.1 : 1,
       });
       const event = await taskResult(launched);
       assert.equal(event.event, 'approval', JSON.stringify(event));
-      assert.equal(event.pendingApproval.kind, 'commandExecution');
-      assert.equal(event.pendingApproval.summary, 'run_command: npm test');
+      assert.equal(event.pendingApproval.kind, 'fileChange');
+      assert.match(event.pendingApproval.summary, /^edit_file: .*outside\.txt/);
       assert.ok(event.pendingApproval.requestedAt > 0);
       let final;
       if (decision === 'timeout') {
@@ -424,6 +461,7 @@ test('concurrent real hooks serialize approvals and consume only their own decis
   const job = meta(f.home, {
     connector: 'agy',
     approvals: 'on-request',
+    mode: 'write',
     state: 'running',
     approvalTimeoutMin: 0.5,
   });
@@ -437,7 +475,7 @@ test('concurrent real hooks serialize approvals and consume only their own decis
     children.push(child);
     let output = '';
     child.stdout!.on('data', data => (output += data));
-    child.stdin!.end(hookInput);
+    child.stdin!.end(outsideEdit(f.home));
     return new Promise<any>((resolveResult, reject) => {
       child.on('error', reject);
       child.on('close', code => {
@@ -480,8 +518,14 @@ test('on-request session permissions allow commands and edits so hook deny remai
     for (const mode of ['read', 'write', 'trusted'] as const) {
       const built = connector.build({ ...job, mode });
       const settings = JSON.parse(built.args[built.args.indexOf('--settings') + 1]);
-      assert.ok(settings.permissions.allow.includes('command(*)'));
-      assert.ok(settings.permissions.allow.includes('write_file(*)'));
+      const allow: string[] = settings.permissions.allow;
+      // Read never gets command or edit permissions, whatever the approval setting.
+      for (const rule of ['command(*)', 'write_file(*)', 'edit_file(*)'])
+        assert.equal(allow.includes(rule), mode !== 'read', `${mode} ${rule}`);
+      if (mode === 'read') {
+        assert.equal(built.args[built.args.indexOf('--mode') + 1], 'plan');
+        assert.equal(allow.includes('mcp(*)'), false);
+      }
       assert.equal(built.args.includes('--dangerously-skip-permissions'), false);
       assert.equal(built.args.includes('--sandbox'), mode === 'write');
     }
@@ -530,7 +574,7 @@ async function runToolFake(steps: FakeStep[], endMs?: number) {
   const f = setup();
   try {
     toolFake(f.script, steps, endMs);
-    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, approvals: 'on-request' });
+    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, mode: 'write', approvals: 'on-request' });
     await until(() => ['failed', 'completed'].includes(f.manager.store.get(jobId).state), 'job ends', 20000);
     const marker = join(f.manager.store.dir(jobId), 'hook-seen');
     const lines = existsSync(marker) ? readFileSync(marker, 'utf8').split('\n').filter(Boolean) : [];
@@ -613,6 +657,21 @@ test('an unacknowledged final step that ends the job inside the grace period det
   assertFailsClosed(job);
 });
 
+test('a read job with on-request is recorded as never: no approvals and no hook watch', async () => {
+  const f = setup();
+  try {
+    toolFake(f.script, [{ idx: 2 }]);
+    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, mode: 'read', approvals: 'on-request' });
+    await until(() => f.manager.store.get(jobId).state === 'completed', 'completed', 15000);
+    const job = f.manager.store.get(jobId);
+    assert.equal(job.approvals, 'never');
+    assert.equal(job.reason, undefined);
+    assert.equal(job.pendingApproval, undefined);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('jobs with approvals never are not subject to the hook check', async () => {
   const f = setup();
   try {
@@ -693,17 +752,17 @@ test('hook retries an unreadable meta.json, then denies an identified job; an ab
 test('approval deadline starts after the lock is held, and a job that stops denies its pending approval', async () => {
   const f = fixture();
   const store = new JobStore(f.home);
-  const job = meta(f.home, { connector: 'agy', approvals: 'on-request', state: 'running', approvalTimeoutMin: 0.05 });
+  const job = meta(f.home, { connector: 'agy', approvals: 'on-request', mode: 'write', state: 'running', approvalTimeoutMin: 0.05 });
   store.create(job, 'fake');
   const env = { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home };
   const dir = store.dir(job.id);
   const children: ReturnType<typeof spawn>[] = [];
   try {
-    const first = runHook(env, hookInput);
+    const first = runHook(env, outsideEdit(f.home));
     children.push(first.child);
     await until(() => !!readApproval(dir), 'first approval');
     const firstId = readApproval(dir)!.id;
-    const second = runHook(env, hookInput);
+    const second = runHook(env, outsideEdit(f.home));
     children.push(second.child);
     await new Promise(resolveResult => setTimeout(resolveResult, 1500));
     answerApproval(dir, firstId, 'accept');

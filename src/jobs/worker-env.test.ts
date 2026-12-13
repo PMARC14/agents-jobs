@@ -291,7 +291,7 @@ test('verify command does not see a planted host secret', async () => {
     const job = await manager.start({
       prompt: 'test',
       cwd: f.home,
-      mode: 'write',
+      mode: 'trusted',
       verify: 'printf "secret=[%s] gh=[%s]\\n" "${PLANTED_VERIFY_SECRET:-}" "${GH_TOKEN:-}"',
       verifyTimeoutMin: 1,
     });
@@ -355,7 +355,7 @@ test('verify command sees no vendor credentials', async () => {
       const job = await manager.start({
         prompt: 'test',
         cwd: f.home,
-        mode: 'write',
+        mode: 'trusted',
         verify: 'printf "o=[%s] g=[%s] c=[%s]\\n" "${OPENAI_API_KEY:-}" "${GEMINI_API_KEY:-}" "${CODEX_HOME:-}"',
         verifyTimeoutMin: 1,
       });
