@@ -4,7 +4,7 @@ import cp from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { JobManager } from './manager.js';
-import { currentOwner, processTreeAlive, KILL_TIMEOUT_MS } from './proc.js';
+import { currentOwner, processTreeAlive, KILL_TIMEOUT_MS, closeGrace } from './proc.js';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { fakeChild, flush } from './review-fakes.js';
 import type { JobEvent } from './connector.js';
@@ -17,7 +17,7 @@ async function setup(t: any, verify = false, treeAlive?: typeof processTreeAlive
     emit = context.emit;
     return () => undefined;
   } });
-  const manager = new JobManager(connector, f.config, undefined, { verifyShell: async () => process.execPath, processTreeAlive: treeAlive });
+  const manager = new JobManager(connector, f.config, undefined, { verifyShell: async () => process.execPath, processTreeAlive: treeAlive, sleep: async () => {} });
   await manager.initialize();
   t.mock.method(manager as any, 'pump', async () => {});
   const owner = await currentOwner();
@@ -307,5 +307,137 @@ test('verification persistence failure retains the slot when cleanup failed', { 
     assert.equal(f.manager.store.get(f.job.id).reason, 'store_error');
     assert.equal(f.manager.store.get(f.job.id).reserved, true);
     assert.equal((f.manager as any).active.has(f.job.id), true);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
+});
+
+test('a clean exit whose process cleanup failed does not start verification or drop the worker identity', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t, true);
+  try {
+    const timers: { fire(): void; ms: number }[] = [];
+    t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => { timers.push({ fire, ms }); return { unref() {} } as any; });
+    f.children[0].exitCode = 0;
+    f.children[0].emit('exit', 0, null); // stdio stays open: a descendant holds it
+    await flush();
+    timers.find(timer => timer.ms === closeGrace.ms)!.fire();
+    await flush();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
+    await f.active.finished;
+    const stored = f.manager.store.get(f.job.id);
+    assert.equal(stored.reason, 'kill-failed');
+    assert.equal(stored.reserved, true);
+    assert.equal(stored.process?.pid, f.children[0].pid, 'the unconfirmed worker stays recorded');
+    assert.equal(stored.verify, undefined);
+  } finally { await f.cleanup(); }
+});
+
+test('a transient mailbox error in the final sample keeps an unconfirmed worker reserved', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t);
+  try {
+    const timers: { fire(): void; ms: number }[] = [];
+    t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => { timers.push({ fire, ms }); return { unref() {} } as any; });
+    const jobDir = f.manager.store.dir(f.job.id);
+    const stat = fs.statSync;
+    t.mock.method(fs, 'statSync', (path: any, ...args: any[]) => {
+      if (String(path) === jobDir) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return (stat as any)(path, ...args);
+    });
+    syncBuiltinESMExports();
+    f.children[0].exitCode = 0;
+    f.children[0].emit('exit', 0, null);
+    await flush();
+    timers.find(timer => timer.ms === closeGrace.ms)!.fire();
+    await flush();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
+    await f.active.finished;
+    const stored = f.manager.store.get(f.job.id);
+    assert.equal(stored.reason, 'kill-failed');
+    assert.equal(stored.reserved, true);
+    assert.equal((f.manager as any).active.has(f.job.id), true);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
+});
+
+test('a late close callback leaves a retry registered under the same id alone', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t);
+  try {
+    const timers: { fire(): void; ms: number }[] = [];
+    t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => { timers.push({ fire, ms }); return { unref() {} } as any; });
+    const stopping = f.active.process.stop();
+    await flush();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
+    await stopping;
+    await f.active.finished;
+    assert.equal(f.manager.store.get(f.job.id).reserved, true);
+    // A retry has registered itself before the old worker's close callback runs.
+    const retry = { job: f.job, process: f.active.process, finished: Promise.resolve(), cancelled: false };
+    (f.manager as any).active.set(f.job.id, retry);
+    f.alive.delete(f.children[0].pid);
+    f.children[0].close();
+    await flush();
+    await flush();
+    assert.equal(f.manager.store.get(f.job.id).reserved, true);
+    assert.equal((f.manager as any).active.get(f.job.id), retry);
+  } finally { await f.cleanup(); }
+});
+
+test('the final mailbox sample is retried after a transient error', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t);
+  try {
+    const jobDir = f.manager.store.dir(f.job.id);
+    const stat = fs.statSync;
+    let failures = 0;
+    let attempts = 0;
+    t.mock.method(fs, 'statSync', (path: any, ...args: any[]) => {
+      if (String(path) === jobDir && f.manager.store.get(f.job.id).state !== 'queued') {
+        attempts++;
+        if (failures < 2) { failures++; throw Object.assign(new Error('busy'), { code: 'EBUSY' }); }
+      }
+      return (stat as any)(path, ...args);
+    });
+    syncBuiltinESMExports();
+    const before = attempts;
+    f.children[0].close();
+    await f.active.finished;
+    assert.equal(failures, 2, 'two transient failures were absorbed');
+    assert.ok(attempts - before >= 3, 'a third try succeeded');
+    assert.equal(f.manager.store.get(f.job.id).state, 'completed');
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
+});
+
+test('a failed save while marking a job stalled still stops it', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t);
+  try {
+    let stops = 0;
+    f.active.process.stop = async () => { stops++; return { kind: 'cancel', code: null } as any; };
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now + 5 * 60000);
+    t.mock.method(f.manager.store, 'save', () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+    assert.throws(() => f.active.sample(), /busy/);
+    assert.equal(stops, 1);
+  } finally { t.mock.restoreAll(); f.children.forEach((child: any) => { f.alive.delete(child.pid); child.close(); }); await f.cleanup(); }
+});
+
+test('a final mailbox sample that keeps failing settles the job as failed, resumable, not completed', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t, true);
+  try {
+    f.emit({ sessionId: 'session-1' });
+    f.job.reason = 'question_expired';
+    f.job.awaitingInput = { qid: 'q1', question: 'Which?', askedAt: Date.now() };
+    const jobDir = f.manager.store.dir(f.job.id);
+    const stat = fs.statSync;
+    t.mock.method(fs, 'statSync', (path: any, ...args: any[]) => {
+      if (String(path) === jobDir) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return (stat as any)(path, ...args);
+    });
+    syncBuiltinESMExports();
+    f.children[0].close();
+    await f.active.finished;
+    const stored = f.manager.store.get(f.job.id);
+    assert.equal(stored.state, 'failed');
+    assert.equal(stored.reason, 'sample_error');
+    assert.equal(stored.failureReason, 'cli_error');
+    assert.equal(stored.sessionId, 'session-1');
+    assert.equal(stored.awaitingInput, undefined, 'a failed record no longer waits for an answer');
+    assert.equal(stored.verify, undefined, 'verification does not run on an unjudged job');
+    assert.equal(stored.reserved, false);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
 });

@@ -94,7 +94,7 @@ export function failureReason(job: JobMeta): FailureReason | undefined {
   if (job.state === 'queued' || job.state === 'running' || (job.state === 'paused' && job.reason === 'question_expired')) return undefined;
   if (job.verify && !job.verify.passed && job.state === 'completed') return 'verify_failed';
   if (job.state === 'completed') return undefined;
-  const reasons: Record<string, FailureReason> = { usage_limit: 'quota_exhausted', timeout: 'timeout', cancelled: 'cancelled', stalled: 'stalled', 'kill-failed': 'kill_failed', owner_gone: 'lost', no_result: 'cli_error', superseded: 'superseded', approval_hook_inactive: 'approval_hook_inactive' };
+  const reasons: Record<string, FailureReason> = { usage_limit: 'quota_exhausted', timeout: 'timeout', cancelled: 'cancelled', stalled: 'stalled', 'kill-failed': 'kill_failed', owner_gone: 'lost', no_result: 'cli_error', superseded: 'superseded', approval_hook_inactive: 'approval_hook_inactive', sample_error: 'cli_error' };
   const known = reasons[job.reason ?? ''] ?? (job.state === 'lost' ? 'lost' : undefined);
   if (known) return known;
   if (/\b(?:sign[-_ ]?in|log[-_ ]?in|auth|auth(?:enticat|oriz)\w*|unauthori[sz]ed|credentials|api[-_ ]?key)\b/i.test(job.error ?? '')) return 'auth';
@@ -184,7 +184,10 @@ export class JobStore {
 
   get(id: string): JobMeta {
     try {
-      return JSON.parse(readFileSync(join(this.dir(id), 'meta.json'), 'utf8'));
+      const meta: JobMeta = JSON.parse(readFileSync(join(this.dir(id), 'meta.json'), 'utf8'));
+      // A case-variant id reaches the same file on a case-insensitive filesystem but is not the job's id.
+      if (meta.id !== id) throw new JobError('unknown_job', `Unknown jobId: ${id}`);
+      return meta;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new JobError('unknown_job', `Unknown jobId: ${id}`);
       throw error;

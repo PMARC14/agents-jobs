@@ -113,6 +113,8 @@ async function verifyShell(): Promise<string> {
 }
 const quiet: JobLogger = { warn() {} };
 const DETECT_TTL_MS = 60_000;
+/** Tries for the final mailbox sample at worker exit; a transient file lock usually clears at once. */
+const FINAL_SAMPLE_TRIES = 3;
 /** A quota pause is checked against fresh usage at most this often per pause scope. */
 const PAUSE_PROBE_MS = 5 * 60_000;
 const PRUNE_INTERVAL_MS = 60 * 60_000;
@@ -128,6 +130,8 @@ function bounded<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
   promise.catch(() => {});
   return Promise.race([promise, new Promise<undefined>(done => { timer = setTimeout(() => done(undefined), ms); })]).finally(() => clearTimeout(timer));
 }
+type ActiveJob = { job: JobMeta; process: RunningProcess; finished: Promise<void>; sample?: () => void; cancelled: boolean };
+
 /** How often the pump checks whether other servers' job owners are still alive. */
 export const FOREIGN_SWEEP_MS = 15_000;
 
@@ -172,7 +176,7 @@ export class JobManager {
   private initialized?: Promise<void>;
   private timer?: NodeJS.Timeout;
   private pumping?: Promise<void>;
-  private active = new Map<string, { job: JobMeta; process: RunningProcess; finished: Promise<void>; sample?: () => void; cancelled: boolean }>();
+  private active = new Map<string, ActiveJob>();
   private hold: WakeHold;
   private disposed = false;
   private readonly kill: typeof killTree;
@@ -182,6 +186,7 @@ export class JobManager {
   private readonly usagePools: UsagePoolLookup;
   private cleanupTried = new Map<string, number>();
   private readonly watchShutdown = new AbortController();
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(
     readonly connector: Connector,
@@ -193,8 +198,10 @@ export class JobManager {
       processTreeAlive?: typeof processTreeAlive;
       connectorFor?: (id: string) => Connector | undefined;
       usagePools?: UsagePoolLookup;
+      sleep?: (ms: number) => Promise<void>;
     } = {}
   ) {
+    this.sleep = deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
     this.kill = deps.killTree ?? killTree;
     this.treeAlive = deps.processTreeAlive ?? processTreeAlive;
     this.resolveVerifyShell = deps.verifyShell ?? verifyShell;
@@ -913,7 +920,7 @@ export class JobManager {
         const cancelled = await withLock(this.config.home, () => {
           const job = this.store.get(jobId);
           if (job.state !== 'paused') return terminal(job);
-          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() });
+          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
           return true;
         });
         if (!cancelled) return undefined;
@@ -1036,9 +1043,13 @@ export class JobManager {
   private lastPrune = Date.now();
   private pump(): Promise<void> {
     if (this.disposed) return Promise.resolve();
-    for (const active of this.active.values()) {
-      active.sample?.();
-      this.applyControl(active.job.id);
+    // These run synchronously before the promise below exists, so a transient file error here would
+    // escape the interval's catch and crash the server. Isolate each job.
+    for (const active of [...this.active.values()]) {
+      try {
+        active.sample?.();
+        this.applyControl(active.job.id);
+      } catch (error) { this.logger.warn(`Job ${active.job.id} sampling failed`, error); }
     }
     return (this.pumping ??= this.pruneDue().then(() => this.promote()).finally(() => {
       this.pumping = undefined;
@@ -1186,7 +1197,9 @@ export class JobManager {
             this.store.write(job);
           }
           if (terminal(job)) continue;
-          if (!this.owns(job) || job.state === 'running' || job.reserved) continue;
+          // A settling attempt keeps its active entry until its usage refresh ends; a paused or
+          // queued record it just wrote must not start a second worker under the same id.
+          if (!this.owns(job) || job.state === 'running' || job.reserved || this.active.has(job.id)) continue;
           const replacementId = replacements.get(job.id);
           if (job.state === 'paused' && replacementId) {
             this.supersede(job, replacementId);
@@ -1294,6 +1307,8 @@ export class JobManager {
       }, HOOK_GRACE_MS));
     };
     let workerProcess: RunningProcess | undefined;
+    let sampleFailed = false;
+    let entry: ActiveJob | undefined;
     try {
       this.sweepControl(job.id);
       const prompt = this.withSteers(job.id, this.store.read(job.id, 'prompt'), true);
@@ -1356,7 +1371,9 @@ export class JobManager {
             let current: JobMeta;
             try { current = this.store.get(job.id); }
             catch { return; }
-            if (!current.reserved || !this.owns(current)) return;
+            // Only this attempt's own terminal record: a retry may already hold the reservation and
+            // the active entry while its worker identity is not yet recorded.
+            if (!current.reserved || !this.owns(current) || !terminal(current) || this.active.get(job.id) !== entry) return;
             if (await this.treeAlive(current.process, current.descendants)) return;
             current.reserved = false;
             job.reserved = false;
@@ -1374,6 +1391,7 @@ export class JobManager {
         cwd: job.cwd,
         stdout: this.store.path(job.id, 'stdout'),
         stderr: this.store.path(job.id, 'stderr'),
+        onProvisional: identity => { job.process = identity; this.store.save(job, this.owner); },
         onSpawn: async identity => {
           job.state = 'running';
           job.process = identity;
@@ -1403,9 +1421,10 @@ export class JobManager {
       workerProcess = process;
       const finished = process.done
         .then(async outcome => {
-          // Catch expiry even when the CLI exits between sampler ticks.
-          bridgeSampler(this.store, job, true)();
           workerDone = true;
+          // Record an unconfirmed cleanup first: nothing below may lose it, or the slot would be freed.
+          killFailed = outcome.killFailed ?? false;
+          clearTimeout(timer);
           // A completed step unacknowledged at exit also proves the hook missing.
           for (const [key, timer] of pendingSteps) {
             clearTimeout(timer);
@@ -1413,13 +1432,20 @@ export class JobManager {
             if (outcome.kind === 'exit' && acknowledged(key) === false) hookInactive = true;
           }
           pendingSteps.clear();
+          // Catch expiry even when the CLI exits between sampler ticks. Nothing samples after this, so
+          // retry a transient mailbox error briefly; if it persists the job cannot be judged complete.
+          for (let attempt = 1; ; attempt++) {
+            try { bridgeSampler(this.store, job, true)(); break; }
+            catch (error) {
+              if (attempt >= FINAL_SAMPLE_TRIES) { this.logger.warn(`Job ${job.id} final bridge sample failed`, error); sampleFailed = true; break; }
+              await this.sleep(25 * attempt);
+            }
+          }
           job.pendingApproval = undefined;
           if (job.reason !== 'question_expired') job.awaitingInput = undefined;
-          killFailed = outcome.killFailed ?? false;
-          clearTimeout(timer);
           if (event.final && !(await this.store.page(job.id, 'final', 0, 20000)).text.trim())
             atomicWrite(job.finalPath, event.final);
-          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand &&
+          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !outcome.killFailed && !sampleFailed && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand &&
             !(this.connector.requiresResult && event.final === undefined)) {
             let shell: string;
             try { shell = await this.resolveVerifyShell(); } catch (error) {
@@ -1433,6 +1459,7 @@ export class JobManager {
               exe: shell, args: ['-c', job.verifyCommand], cwd: job.cwd,
               env: workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []),
               stdout: this.store.path(job.id, 'verify'), stderr: this.store.path(job.id, 'verify'),
+              onProvisional: identity => { job.process = identity; job.descendants = []; this.store.save(job, this.owner); },
               onSpawn: async identity => { job.process = identity; job.descendants = []; this.store.save(job, this.owner); },
               onSnapshot: identities => { job.descendants = identities; this.store.save(job, this.owner); },
               onClosed,
@@ -1450,7 +1477,7 @@ export class JobManager {
             if (checked.kind === 'cancel') { await this.settle(job, checked, event); return; }
             if (checked.killFailed) { await this.settle(job, checked, event); return; }
           }
-          await this.settle(job, outcome, event, stalledKill, hookInactive);
+          await this.settle(job, outcome, event, stalledKill, hookInactive, sampleFailed);
         })
         .catch(error => {
           this.logger.warn(`Failed saving job ${job.id}`, error);
@@ -1469,13 +1496,14 @@ export class JobManager {
           }
         })
         .finally(() => {
-          if (!killFailed) this.active.delete(job.id);
+          // Only this attempt's own entry: a replacement worker may already be registered.
+          if (!killFailed && this.active.get(job.id) === entry) this.active.delete(job.id);
           if (!this.active.size) this.hold.stop();
           void this.refreshUsage(); // what the job spent; resets the interval timer
           void this.pump().catch(error => this.logger.warn('Job queue error', error));
         });
       const sampleBridge = bridgeSampler(this.store, job);
-      this.active.set(job.id, { job, process, finished, cancelled: false, sample: () => {
+      entry = { job, process, finished, cancelled: false, sample: () => {
         if (!workerDone && job.state === 'running') {
           try {
             const bridgeChanged = sampleBridge();
@@ -1499,10 +1527,13 @@ export class JobManager {
         }
         sizes = current;
         if (!job.stalled && now - lastGrowth >= (job.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) * 60000) {
-          job.stalled = true; job.stalledSince = lastGrowth; this.store.save(job, this.owner);
-          if (job.onStall === 'kill') { stalledKill = true; void process.stop(); }
+          job.stalled = true; job.stalledSince = lastGrowth;
+          // The stop must not depend on the save: later samples skip this branch once stalled is set.
+          try { this.store.save(job, this.owner); }
+          finally { if (job.onStall === 'kill') { stalledKill = true; void process.stop(); } }
         }
-      } });
+      } };
+      this.active.set(job.id, entry);
     } catch (error) {
       this.store.save(
         {
@@ -1518,7 +1549,7 @@ export class JobManager {
     }
   }
 
-  private async settle(job: JobMeta, outcome: ProcessOutcome, event: JobEvent, stalledKill = false, hookInactive = false): Promise<void> {
+  private async settle(job: JobMeta, outcome: ProcessOutcome, event: JobEvent, stalledKill = false, hookInactive = false, sampleFailed = false): Promise<void> {
     this.sweepControl(job.id);
     job.reserved = outcome.killFailed ?? false;
     job.exitCode = outcome.code;
@@ -1527,6 +1558,13 @@ export class JobManager {
     if (outcome.killFailed) {
       job.state = 'failed';
       job.reason = 'kill-failed';
+    } else if (sampleFailed) {
+      // The mailbox could not be read at exit, so a question may have gone unseen: not a success.
+      job.state = 'failed';
+      job.reason = 'sample_error';
+      // An already-observed expired question must not linger: agent_message would demand an answer that a failed record rejects.
+      job.awaitingInput = undefined;
+      job.error = 'The job mailbox could not be read when the worker exited; resume the session to continue';
     } else if (job.reason === 'question_expired') {
       job.state = 'paused';
       job.resetAt = undefined;
@@ -1560,6 +1598,14 @@ export class JobManager {
       job.reason = job.approvalReason;
       await this.recordQuota(job);
     }
+    // A cancel that landed while the pause was being recorded saw a running record; honour it
+    // instead of publishing a pause that would retry.
+    if (job.state === 'paused' && this.active.get(job.id)?.cancelled) {
+      job.state = 'killed';
+      job.reason = 'cancelled';
+      job.resetAt = undefined;
+      job.pauseModel = undefined;
+    }
     if (job.state !== 'paused') await this.checkEscape(job);
     if (!outcome.killFailed && (job.state === 'completed' || job.state === 'failed' || job.state === 'killed'))
       this.store.writeExit(job.id, {
@@ -1585,8 +1631,10 @@ export class JobManager {
         const current = this.store.get(job.id);
         const usage = finishUsage(current);
         if (usage && usage !== current.usage) {
+          // Save the re-read record itself: assigning onto the stale in-memory job would restore keys
+          // the serialized record omits, such as a cleared resetAt.
           Object.assign(job, current, { usage });
-          this.store.save(job, this.owner);
+          this.store.save({ ...current, usage }, this.owner);
         }
       });
     } catch (error) { this.logger.warn(`Job ${job.id} usage release failed`, error); }
@@ -1904,7 +1952,7 @@ export class JobManager {
       const ended = await withLock(this.config.home, () => {
         const job = this.store.get(jobId);
         if (!((job.state === 'queued' && !job.reserved) || job.state === 'paused')) return false;
-        this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() });
+        this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
         return true;
       });
       if (ended) return this.status(jobId);
@@ -1918,6 +1966,15 @@ export class JobManager {
     await withLock(this.config.home, () => {
       const job = this.store.get(jobId);
       if (!this.owns(job)) throw new Error('Only the owning server can cancel this job');
+      // A paused (or unreserved queued) record has no live worker, even while a settling attempt's
+      // active entry lingers through its usage refresh; end the record itself so it cannot retry.
+      if (job.state === 'paused' || (job.state === 'queued' && !job.reserved)) {
+        this.store.save(
+          { ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() },
+          this.owner
+        );
+        return;
+      }
       if ((job.reason === 'kill-failed' || job.state === 'lost') && job.reserved) retry = job;
       else { active = this.active.get(jobId); if (active) active.cancelled = true; }
       if (!active && !retry && !terminal(job)) {
