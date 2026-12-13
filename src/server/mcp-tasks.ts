@@ -500,10 +500,12 @@ export function registerMcpTasks(
         context,
         follow: name === 'agent_follow',
         cancelWorker:
-          callPrefix !== undefined ||
-          name === 'agent_retry' ||
-          (name === 'agent_message' && !acknowledgement) ||
-          (name === 'agent_answer' && context.resumedJobId !== undefined),
+          // An idempotency replay returns the original worker; the replaying task has no right to stop it.
+          context.reused !== true &&
+          (callPrefix !== undefined ||
+            name === 'agent_retry' ||
+            (name === 'agent_message' && !acknowledgement) ||
+            (name === 'agent_answer' && context.resumedJobId !== undefined)),
         showReasoning: validated.showReasoning,
       };
       save(record);

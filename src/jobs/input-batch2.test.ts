@@ -84,3 +84,15 @@ test('answering one of two pending inputs leaves the other deliverable to the ne
     assert.equal(second.event, 'approval');
   } finally { await manager.dispose(); f.cleanup(); }
 });
+
+test('an idempotency replay is marked as reuse', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    const first = await manager.start({ prompt: 'hello', cwd: f.home, idempotencyKey: 'same' });
+    const again = await manager.start({ prompt: 'other', cwd: f.home, idempotencyKey: 'same' });
+    assert.equal(again.jobId, first.jobId);
+    assert.equal((first as any).reused, undefined);
+    assert.equal((again as any).reused, true);
+  } finally { await manager.dispose(); f.cleanup(); }
+});

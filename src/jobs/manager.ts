@@ -431,7 +431,7 @@ export class JobManager {
     if (options.idempotencyKey && !followUpOf) {
       const existing = await withLock(this.config.home, () => this.store.list().find(job =>
         job.connector === connector && job.idempotencyKey === options.idempotencyKey && Date.now() - job.createdAt < 86400000));
-      if (existing) return { jobId: existing.id, state: existing.state, model: existing.model, effort: existing.effort, capabilities: this.capabilities(existing), warning: this.launchWarning(existing) };
+      if (existing) return { jobId: existing.id, reused: true, state: existing.state, model: existing.model, effort: existing.effort, capabilities: this.capabilities(existing), warning: this.launchWarning(existing) };
     }
     if (connector === this.connector.id) await this.available();
     else if (this.config.connectors[connector]?.enabled === false)
@@ -469,7 +469,7 @@ export class JobManager {
     return withLock(this.config.home, async () => {
       if (options.idempotencyKey && !followUpOf) {
         const existing = this.store.list().find(job => job.connector === connector && job.idempotencyKey === options.idempotencyKey && Date.now() - job.createdAt < 86400000);
-        if (existing) return { jobId: existing.id, state: existing.state, model: existing.model, effort: existing.effort, capabilities: this.capabilities(existing), warning: this.launchWarning(existing) };
+        if (existing) return { jobId: existing.id, reused: true, state: existing.state, model: existing.model, effort: existing.effort, capabilities: this.capabilities(existing), warning: this.launchWarning(existing) };
       }
       const original = followUpOf ? this.store.get(followUpOf) : undefined;
       const requested = { model: this.selectModel(options.model ?? original?.model, connector), effort: options.effort ?? original?.effort };

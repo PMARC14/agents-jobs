@@ -18,8 +18,8 @@ async function harness() {
   const answers: Record<string, unknown>[] = [];
   const schema = z.object({ jobId: z.string().optional(), answer: z.string().optional() }).passthrough();
   const registry: any[] = ['codex_agent', 'agent_answer', 'agent_follow'].map(name => ({ name, zodSchema: schema }));
-  const startTool = (async (name: string) => JSON.stringify(
-    name === 'codex_agent' ? { jobId: 'observed' } : { responded: false, expired: true }
+  const startTool = (async (name: string, args: any) => JSON.stringify(
+    name === 'codex_agent' ? { jobId: 'observed', ...(args.reused ? { reused: true } : {}) } : { responded: false, expired: true }
   )) as any;
   const notifications: any[] = [];
   const instances: Array<{ close(): void }> = [];
@@ -54,6 +54,12 @@ test('cancelling an observation task never stops the worker; cancelling a launch
     const launch = await tasks.call('codex_agent', { prompt: 'work' });
     assert.equal((await handle('tasks/cancel', { taskId: launch.task.taskId })).status, 'cancelled');
     assert.deepEqual(cancelled, ['observed']);
+
+    // An idempotency replay returns the original worker; its task may only stop its own watch.
+    cancelled.length = 0;
+    const replay = await tasks.call('codex_agent', { prompt: 'work', reused: true });
+    assert.equal((await handle('tasks/cancel', { taskId: replay.task.taskId })).status, 'cancelled');
+    assert.deepEqual(cancelled, []);
   } finally { await h.cleanup(); }
 });
 
