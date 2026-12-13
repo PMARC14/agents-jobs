@@ -1,6 +1,6 @@
 name: CI
 
-# Private repo, limited minutes; Windows minutes bill double:
+# Limited CI minutes; Windows minutes bill double:
 # - every non-draft PR update runs lint/build/pack on Linux (docs-only changes skip CI);
 # - the `run-ci-full` label, or Actions > CI > Run workflow with "full", adds the Windows test suite.
 on:

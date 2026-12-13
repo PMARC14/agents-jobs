@@ -18,6 +18,11 @@ Shared tools manage any job by `jobId`: `agent_status`, `agent_result`, `agent_f
 - Bash (Git Bash on Windows) to run the optional agy bridge and hook installers
 - Optional, for the sleep hold during jobs: `caffeinate` (macOS, built in) or `systemd-inhibit` (Linux with systemd). Windows needs nothing. Elsewhere the server logs a warning and runs without a hold; see [Hand-offs](docs/agents-jobs.md#hand-offs)
 
+## Platform support
+
+- **Windows:** supported. The full test suite runs on Windows.
+- **Linux and macOS:** experimental. CI builds and packs on Linux, but the test suite does not pass there yet, so expect rough edges.
+
 ## Install
 
 ```sh
