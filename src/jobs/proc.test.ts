@@ -475,3 +475,28 @@ test('POSIX reservation liveness includes root groups, permission failures and v
   assert.equal(await processTreeAlive(root, [], { ...deps, platform: 'win32' }), false);
   assert.equal(probes.length, before, 'Windows does not probe negative PIDs');
 });
+
+test('POSIX close ends a background child that no longer holds the pipes', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
+  const f = fixture();
+  let proc: ReturnType<typeof startProcess> | undefined;
+  let grandchild: Owner | undefined;
+  try {
+    proc = startProcess({
+      exe: process.execPath,
+      args: ['-e', `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); console.log(p.pid);`],
+      cwd: f.home, stdout: join(f.home, 'out'), stderr: join(f.home, 'err'),
+      async onSpawn() {}, onSnapshot() {},
+      onLine(line) { if (/^\d+$/.test(line)) grandchild = { pid: Number(line), startTime: '' }; },
+    });
+    const outcome = await proc.done;
+    assert.equal(outcome.kind, 'exit');
+    assert.equal(outcome.code, 0);
+    assert.equal(outcome.killFailed, undefined);
+    grandchild!.startTime = (await processStartTime(grandchild!.pid)) ?? '';
+    assert.equal(grandchild!.startTime, '', 'the background child is gone once the job is reported done');
+  } finally {
+    if (proc) await proc.stop();
+    if (grandchild) try { process.kill(grandchild.pid, 'SIGKILL'); } catch { /* Already gone. */ }
+    f.cleanup();
+  }
+});

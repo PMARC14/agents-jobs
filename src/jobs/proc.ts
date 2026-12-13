@@ -602,8 +602,15 @@ export function startProcess(options: {
     }, true);
     child.once('close', () => {
       // A bounded finalizer may precede real process closure. Recheck its reservation.
-      if (finalized) options.onClosed?.();
-      else void complete();
+      if (finalized) { options.onClosed?.(); return; }
+      // A POSIX worker can leave a background child that no longer holds the pipes (redirected
+      // output). Closing alone would then finish the job while the group still runs, so end the
+      // group first, with the same bounded cleanup; a failure reports killFailed and keeps the slot.
+      if (process.platform === 'win32' || termination || !root?.startTime) { void complete(); return; }
+      void processTreeAlive(root).catch(() => false).then(alive => {
+        if (alive) beginTermination();
+        return complete();
+      });
     });
     child.on('error', error => {
       spawned();
