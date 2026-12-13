@@ -184,8 +184,8 @@ export class AgyCommandBuilder {
     const args = [CLI.FLAGS.MODEL, model];
     if (mode === 'full') {
       args.push(CLI.FLAGS.SKIP_PERMISSIONS);
-    } else if (options.approvals === 'on-request') {
-      // The hook is the deny gate. Print mode cannot prompt for permissions.
+    } else if (options.approvals === 'on-request' && mode !== 'read') {
+      // The hook is the deny gate. Read mode never gets here: it keeps its read-only set below. Print mode cannot prompt for permissions.
       args.push(CLI.FLAGS.MODE, 'accept-edits');
       if (mode === 'write') args.push(CLI.FLAGS.SANDBOX);
       args.push('--settings', JSON.stringify({

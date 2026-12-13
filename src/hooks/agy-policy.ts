@@ -52,6 +52,24 @@ export function isOtherMcpCall(name: string, args: Record<string, unknown>): boo
   return /^mcp_{1,2}/i.test(name) && !/^mcp_{1,2}agent_bridge_{1,2}(?:ask_orchestrator|report_progress|search_files)$/i.test(name);
 }
 
+/** Read jobs may never run commands or edit files, even when an approval would be granted. */
+export function isReadModeForbidden(name: string, args: Record<string, unknown>): boolean {
+  const { kind } = classifyKind(name, args);
+  if (kind === 'permissions') return false;
+  const command = args.CommandLine ?? args.command;
+  return !(kind === 'commandExecution' && typeof command === 'string' && READ_ONLY_COMMANDS.includes(`command(${command})`));
+}
+
+function classifyKind(name: string, _args: Record<string, unknown>) {
+  const kind =
+    name === 'run_command' || name === 'send_command_input'
+      ? 'commandExecution'
+      : /^(?:write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content|notebook_edit)$/.test(name)
+        ? 'fileChange'
+        : 'permissions';
+  return { kind } as const;
+}
+
 export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {
   const { name, args } = payload.toolCall;
   if (typeof name !== 'string' || !args || typeof args !== 'object' || Array.isArray(args))
