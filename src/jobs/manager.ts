@@ -1424,7 +1424,7 @@ export class JobManager {
           clearTimeout(timer);
           if (event.final && !(await this.store.page(job.id, 'final', 0, 20000)).text.trim())
             atomicWrite(job.finalPath, event.final);
-          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand &&
+          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !outcome.killFailed && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand &&
             !(this.connector.requiresResult && event.final === undefined)) {
             let shell: string;
             try { shell = await this.resolveVerifyShell(); } catch (error) {

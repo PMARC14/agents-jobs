@@ -4,7 +4,7 @@ import cp from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { JobManager } from './manager.js';
-import { currentOwner, processTreeAlive, KILL_TIMEOUT_MS } from './proc.js';
+import { currentOwner, processTreeAlive, KILL_TIMEOUT_MS, closeGrace } from './proc.js';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { fakeChild, flush } from './review-fakes.js';
 import type { JobEvent } from './connector.js';
@@ -308,4 +308,24 @@ test('verification persistence failure retains the slot when cleanup failed', { 
     assert.equal(f.manager.store.get(f.job.id).reserved, true);
     assert.equal((f.manager as any).active.has(f.job.id), true);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
+});
+
+test('a clean exit whose process cleanup failed does not start verification or drop the worker identity', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t, true);
+  try {
+    const timers: { fire(): void; ms: number }[] = [];
+    t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => { timers.push({ fire, ms }); return { unref() {} } as any; });
+    f.children[0].exitCode = 0;
+    f.children[0].emit('exit', 0, null); // stdio stays open: a descendant holds it
+    await flush();
+    timers.find(timer => timer.ms === closeGrace.ms)!.fire();
+    await flush();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
+    await f.active.finished;
+    const stored = f.manager.store.get(f.job.id);
+    assert.equal(stored.reason, 'kill-failed');
+    assert.equal(stored.reserved, true);
+    assert.equal(stored.process?.pid, f.children[0].pid, 'the unconfirmed worker stays recorded');
+    assert.equal(stored.verify, undefined);
+  } finally { await f.cleanup(); }
 });
