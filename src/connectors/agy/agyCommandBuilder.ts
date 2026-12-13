@@ -75,6 +75,7 @@ const FILE_READ_PERMISSIONS = ['read_file(*)', 'list_dir(*)'];
  * Shell rules are dropped on Windows and in general because agy permission checks
  * fail on unsandboxed command arguments; read mode relies on read_file plus the file map
  * in the first turn (agy 1.5.15 has no list_dir tool; the rule stays for older CLIs). */
+// Keep this empty: docs promise agy read has no shell, and both plan mode and the read hook allowlist use it.
 export const READ_ONLY_COMMANDS: string[] = [];
 
 /** Steers read-mode runs away from shell commands, which can abort the run. */

@@ -119,16 +119,19 @@ try {
   // path where both exist, so junctions and 8.3 names do not make an owned entry look foreign.
   const sameFile = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
   const real = file => { try { return fs.realpathSync(file); } catch { return file; } };
-  const inspect = (existing, expected) => {
+  const inspect = (existing, expected, ownFile) => {
     if (!existing) return { kind: "absent" };
     const first = Array.isArray(existing.args) && typeof existing.args[0] === "string" ? existing.args[0] : undefined;
     if (first === undefined) return { kind: "foreign" };
-    const target = path.resolve(first);
-    if (sameFile(real(target), real(expected))) return { kind: "owned", target };
-    return { kind: fs.existsSync(target) ? "foreign" : "stale", target };
+    if (!path.isAbsolute(first)) return { kind: "foreign", target: first };
+    if (sameFile(real(first), real(expected))) return { kind: "owned", target: first };
+    // Stale only when it names this installer's own dist file in a checkout that is gone; any other
+    // launcher (npx, uvx, docker, another server) stays foreign.
+    const ours = first.replace(/\\/g, "/").toLowerCase().endsWith("/" + ownFile);
+    return { kind: ours && !fs.existsSync(first) ? "stale" : "foreign", target: first };
   };
-  const bridgeState = inspect(config.mcpServers?.agent_bridge, bridge);
-  const agentsState = inspect(config.mcpServers?.agents, orchestrator);
+  const bridgeState = inspect(config.mcpServers?.agent_bridge, bridge, "dist/bridge/agent-bridge.js");
+  const agentsState = inspect(config.mcpServers?.agents, orchestrator, "dist/index.js");
   const ownsAgents = agentsState.kind === "absent" || agentsState.kind === "owned";
   const describe = state => state.target ? ` (it runs ${state.target})` : "";
   if (mode === "uninstall") {

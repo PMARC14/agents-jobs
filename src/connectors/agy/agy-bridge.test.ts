@@ -230,6 +230,31 @@ test('global bridge installer replaces an agent_bridge entry whose target file n
   }
 });
 
+test('global bridge installer never treats an npx or other-file launcher as stale', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy installer launchers '));
+  const config = join(dir, 'mcp_config.json');
+  const run = (...args: string[]) =>
+    spawn.sync(bash, [installer, ...args], {
+      env: { ...process.env, AGY_MCP_CONFIG_PATH: config },
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  try {
+    for (const entry of [
+      { command: 'npx', args: ['-y', 'some-bridge'] },
+      { command: 'node', args: [join(dir, 'gone', 'other-server.js')] },
+    ]) {
+      const seeded = JSON.stringify({ mcpServers: { agent_bridge: entry } });
+      writeFileSync(config, seeded);
+      const result = run();
+      assert.notEqual(result.status, 0, 'a foreign launcher is refused, not replaced');
+      assert.equal(readFileSync(config, 'utf8'), seeded);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('shared runner passes worker identity through agy spawn env to an inheriting fake MCP child', async () => {
   const f = fixture();
   const connector = new AgyConnector({
