@@ -155,6 +155,8 @@ export function registerMcpTasks(
   };
   const directory = join(Object.values(table)[0].store.home, 'tasks');
   const records = new Map<string, EventTask>();
+  // Terminal results whose write failed; a later read retries them.
+  const unsaved = new Set<string>();
   const watches = new Map<
     string,
     { controller: AbortController; done: Promise<void>; ready: Promise<void>; sample?: () => void; cancelling: boolean; completing: boolean }
@@ -167,7 +169,18 @@ export function registerMcpTasks(
   const save = (record: EventTask) => {
     mkdirPrivate(directory);
     atomicWrite(path(record.taskId), JSON.stringify(record));
+    unsaved.delete(record.taskId);
     records.set(record.taskId, record);
+  };
+  /** Background writers cannot report to a caller: a failed write is logged and the record stays in memory for a later read to retry. */
+  const persist = (record: EventTask) => {
+    try {
+      save(record);
+    } catch (error) {
+      trafficLog.error('tasks/save', error);
+      unsaved.add(record.taskId);
+      records.set(record.taskId, record);
+    }
   };
   const read = (id: string): EventTask => {
     try {
@@ -186,6 +199,10 @@ export function registerMcpTasks(
   };
   const load = (id: string) => {
     const cached = records.get(id);
+    if (cached && unsaved.has(id)) {
+      persist(cached);
+      return cached;
+    }
     const record = read(id);
     if (cached && watches.has(id)) {
       if (cached.status === 'working' && record.status !== 'working') {
@@ -273,7 +290,7 @@ export function registerMcpTasks(
         record.status = entry.cancelling && stopsWorker(record) ? 'cancelled' : 'completed';
         record.statusMessage = `${record.jobId}: ${result.event ?? 'already delivered'}`;
         record.updatedAt = Date.now();
-        save(record);
+        persist(record);
         notify(record);
       })
       .catch(error => {
@@ -282,14 +299,14 @@ export function registerMcpTasks(
         record.error = error instanceof Error ? error.message : String(error);
         record.statusMessage = `${record.jobId}: ${record.error}`;
         record.updatedAt = Date.now();
-        save(record);
+        persist(record);
         notify(record);
       })
       .finally(() => {
         ready();
         clearInterval(poll);
         watches.delete(record.taskId);
-        records.delete(record.taskId);
+        if (!unsaved.has(record.taskId)) records.delete(record.taskId);
       });
     return entry;
   };
@@ -485,6 +502,8 @@ export function registerMcpTasks(
       await refresh(record);
       return { task: base(record), _meta: agentMeta(record, job), ...(context.advisory ? { advisory: context.advisory } : {}), ...(context.capabilities ? { capabilities: context.capabilities } : {}), ...(context.warning ? { warning: context.warning } : {}) };
     },
+    /** Number of task records held in memory (active observations and unwritten results); a test seam. */
+    cachedTasks: () => records.size,
     close() {
       closed = true;
       for (const active of watches.values()) active.controller.abort();

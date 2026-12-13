@@ -56,3 +56,27 @@ test('cancelling an observation task never stops the worker; cancelling a launch
     assert.deepEqual(cancelled, ['observed']);
   } finally { await h.cleanup(); }
 });
+
+test('a persistent task-write failure is logged and retried on a later read instead of crashing', async () => {
+  const h = await harness();
+  const unhandled: unknown[] = [];
+  const onRejection = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', onRejection);
+  try {
+    const { tasks, handle } = h.instance();
+    const launch = await tasks.call('codex_agent', { prompt: 'work' });
+    const taskId = launch.task.taskId;
+    const file = join(h.f.home, 'tasks', `${taskId}.json`);
+    unlinkSync(file);
+    mkdirSync(file); // every write and read of the record now fails
+    h.finish();
+    await until(() => h.notifications.length > 0, 'the watcher finishes');
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+    assert.equal(tasks.cachedTasks(), 1, 'the unwritten result stays in memory');
+    rmSync(file, { recursive: true });
+    const status = await handle('tasks/get', { taskId });
+    assert.notEqual(status.status, 'working');
+    assert.equal(existsSync(file), true, 'the later read wrote it');
+  } finally { process.off('unhandledRejection', onRejection); await h.cleanup(); }
+});
