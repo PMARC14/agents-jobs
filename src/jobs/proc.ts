@@ -386,7 +386,19 @@ export async function killTree(root?: Owner, recorded: Owner[] = [], child?: Chi
       throw new Error('kill-failed: processes in the tree are still alive');
     return;
   }
-  if (!root?.startTime) { child?.kill(); return; }
+  if (!root?.startTime) {
+    child?.kill();
+    if (!root) return;
+    // Without an identity no group signal is safe, but success may not be reported while the group
+    // still exists: the slot stays reserved and a later retry can try again once identified.
+    const exists = () => {
+      try { process.kill(-root.pid, 0); return true; }
+      catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+    };
+    for (let waited = 0; exists() && waited < 2000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+    if (exists()) throw new Error('kill-failed: process group exists and its identity could not be confirmed');
+    return;
+  }
   await killProcessGroup(root);
 }
 
@@ -648,6 +660,9 @@ export function startProcess(options: {
         let startTime = await processStartTime(child.pid!);
         if (!startTime && child.exitCode === null && child.signalCode === null)
           startTime = await processStartTime(child.pid!);
+        // A slow lookup can outlast the cleanup deadline; a job already reported done must not be
+        // revived by a late spawn registration.
+        if (finalized || outcome?.killFailed) return;
         root = { pid: child.pid!, startTime: startTime ?? '' };
         await options.onSpawn(root);
         if (process.platform === 'win32' && !closed) {

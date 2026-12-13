@@ -201,3 +201,37 @@ test('cleanup budget finalizes resources even while spawn registration is blocke
     assert.equal(f.child.stdout.destroyed, true);
   } finally { releaseSpawn(); await flush(); f.close(); await proc.done; f.cleanup(); }
 });
+
+test('a start-time lookup that outlives the cleanup deadline cannot register the finished worker', { skip: process.platform !== 'win32' }, async t => {
+  const f = fixture();
+  const child = fakeChild();
+  const noJob = process.env.AGENTS_JOBS_NO_JOBOBJECT;
+  process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
+  const realKill = process.kill.bind(process);
+  t.mock.method(process, 'kill', (pid: number, signal: any) => pid === child.pid ? true : realKill(pid, signal));
+  let releaseLookup!: () => void;
+  t.mock.method(cp, 'spawn', (exe: string, args: string[]) => {
+    if (exe === process.execPath) { queueMicrotask(() => child.emit('spawn')); return child; }
+    const command = fakeChild(424243);
+    if (args.join(' ').includes('Get-Process -Id')) {
+      // The identity lookup stays pending until the test releases it.
+      releaseLookup = () => { command.stdout.emit('data', Buffer.from('1234')); command.close(0); };
+    } else queueMicrotask(() => { command.stdout.emit('data', Buffer.from('[]')); command.close(); });
+    return command;
+  });
+  let spawns = 0;
+  const proc = startProcess({ exe: process.execPath, args: [], cwd: f.home, stdout: join(f.home, 'out'), stderr: join(f.home, 'err'),
+    async onSpawn() { spawns++; }, onSnapshot() {}, onLine() {} });
+  const timers: { ms: number; fire(): void }[] = [];
+  try {
+    await flush();
+    t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => { timers.push({ ms, fire }); return { unref() {} } as any; });
+    const stopping = proc.stop();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
+    assert.equal((await stopping).killFailed, true);
+    releaseLookup();
+    await flush();
+    await flush();
+    assert.equal(spawns, 0, 'the late identity must not be registered after the outcome');
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); child.close(); await proc.done; f.cleanup(); if (noJob === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT; else process.env.AGENTS_JOBS_NO_JOBOBJECT = noJob; }
+});

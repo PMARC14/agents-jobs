@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -506,5 +506,18 @@ test('POSIX close ends a background child that no longer holds the pipes', { ski
     if (proc) await proc.stop();
     if (grandchild && identity && await isAlive(grandchild)) process.kill(grandchild.pid, 'SIGKILL');
     f.cleanup();
+  }
+});
+
+test('POSIX killTree never reports success for a live group it cannot identify', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
+  const child = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  child.unref();
+  try {
+    await new Promise<void>((resolve, reject) => { child.once('spawn', () => resolve()); child.once('error', reject); });
+    // A retry has only the recorded pid: no handle to signal and no start time to check a group signal against.
+    await assert.rejects(() => killTree({ pid: child.pid!, startTime: '' }), /kill-failed/);
+    process.kill(-child.pid!, 0); // the group was left alone and still exists
+  } finally {
+    try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* Already gone. */ }
   }
 });
