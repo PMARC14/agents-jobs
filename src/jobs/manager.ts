@@ -1522,8 +1522,10 @@ export class JobManager {
         }
         sizes = current;
         if (!job.stalled && now - lastGrowth >= (job.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) * 60000) {
-          job.stalled = true; job.stalledSince = lastGrowth; this.store.save(job, this.owner);
-          if (job.onStall === 'kill') { stalledKill = true; void process.stop(); }
+          job.stalled = true; job.stalledSince = lastGrowth;
+          // The stop must not depend on the save: later samples skip this branch once stalled is set.
+          try { this.store.save(job, this.owner); }
+          finally { if (job.onStall === 'kill') { stalledKill = true; void process.stop(); } }
         }
       } };
       this.active.set(job.id, entry);

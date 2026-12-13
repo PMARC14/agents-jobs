@@ -402,3 +402,16 @@ test('the final mailbox sample is retried after a transient error', { skip: proc
     assert.equal(f.manager.store.get(f.job.id).state, 'completed');
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
 });
+
+test('a failed save while marking a job stalled still stops it', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t);
+  try {
+    let stops = 0;
+    f.active.process.stop = async () => { stops++; return { kind: 'cancel', code: null } as any; };
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now + 5 * 60000);
+    t.mock.method(f.manager.store, 'save', () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+    assert.throws(() => f.active.sample(), /busy/);
+    assert.equal(stops, 1);
+  } finally { t.mock.restoreAll(); f.children.forEach((child: any) => { f.alive.delete(child.pid); child.close(); }); await f.cleanup(); }
+});
