@@ -30,8 +30,8 @@ async function harness() {
     (server as any).notification = async (notification: unknown) => { notifications.push(notification); };
     const tasks = registerMcpTasks(server, ['codex'], { codex: manager }, { capabilities: {}, pollMs: 20 }, startTool, registry, writeFile);
     instances.push(tasks);
-    const handle = (method: string, params: Record<string, unknown>) =>
-      (server as any)._requestHandlers.get(method)({ method, params }, { signal: new AbortController().signal });
+    const handle = (method: string, params: Record<string, unknown>, signal: AbortSignal = new AbortController().signal) =>
+      (server as any)._requestHandlers.get(method)({ method, params }, { signal });
     return { tasks, handle };
   };
   /** A writer that throws while the predicate says so. */
@@ -166,11 +166,20 @@ test('concurrent reconnect reads share one record and both receive the completed
     const gate = new Promise<void>(resolve => { release = resolve; });
     const initialize = h.manager.initialize.bind(h.manager);
     h.manager.initialize = async () => { await gate; return initialize(); };
-    const one = handle('tasks/result', { taskId });
-    const two = handle('tasks/result', { taskId });
+    // A result request registers its abort listener exactly when it starts waiting on the shared watch.
+    let waiting = 0;
+    let bothWaiting!: () => void;
+    const attached = new Promise<void>(resolve => { bothWaiting = resolve; });
+    const waitingSignal = () => {
+      const controller = new AbortController();
+      const add = controller.signal.addEventListener.bind(controller.signal);
+      controller.signal.addEventListener = ((...args: Parameters<typeof add>) => { if (++waiting === 2) bothWaiting(); return add(...args); }) as typeof add;
+      return controller.signal;
+    };
+    const one = handle('tasks/result', { taskId }, waitingSignal());
+    const two = handle('tasks/result', { taskId }, waitingSignal());
     release();
-    // Let both requests attach to the shared watch before the event arrives.
-    for (let turn = 0; turn < 20; turn++) await new Promise<void>(resolve => setImmediate(resolve));
+    await attached;
     h.finish();
     const [a, b] = await Promise.all([one, two]);
     assert.equal(a.isError, false);
@@ -193,6 +202,38 @@ test('reconnect notifications follow the observing client dialect, not the creat
     const done = h.notifications.find(n => n.params.status === 'completed').params;
     assert.ok('ttlMs' in done && !('ttl' in done), 'modern timing fields');
     assert.ok(done.result, 'modern projection carries the result');
+  } finally { await h.cleanup(); }
+});
+
+test('a completion that is already waiting when a modern client reconnects is notified in its dialect', async () => {
+  const h = await harness();
+  try {
+    const first = h.instance();
+    const launch = await first.tasks.call('codex_agent', { prompt: 'work' }); // legacy client
+    first.tasks.close();
+    h.finish(); // completed before the reconnect
+    h.notifications.length = 0;
+    const { handle } = h.instance();
+    await handle('tasks/get', { taskId: launch.task.taskId, _meta: MODERN_META });
+    const done = h.notifications.find(n => n.params.status === 'completed')?.params;
+    assert.ok(done, 'the completion was notified during the request');
+    assert.ok('ttlMs' in done && !('ttl' in done) && done.result, 'modern projection');
+  } finally { await h.cleanup(); }
+});
+
+test('a legacy client reconnecting to a modern task gets legacy notifications', async () => {
+  const h = await harness();
+  try {
+    const first = h.instance();
+    const launch = await first.tasks.call('codex_agent', { prompt: 'work' }, MODERN_META);
+    first.tasks.close();
+    const { handle } = h.instance();
+    assert.equal((await handle('tasks/get', { taskId: launch.task.taskId })).status, 'working');
+    h.notifications.length = 0;
+    h.finish();
+    await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
+    const done = h.notifications.find(n => n.params.status === 'completed').params;
+    assert.ok('ttl' in done && !('ttlMs' in done) && !('result' in done), 'legacy status only');
   } finally { await h.cleanup(); }
 });
 

@@ -389,6 +389,7 @@ export function registerMcpTasks(
     }
   );
   server.setRequestHandler(GetTaskRequestSchema, async request => {
+    observer(request.params); // Before anything can notify
     const record = await get(request.params.taskId);
     return observer(request.params) ? projection(record) : base(record);
   });
@@ -454,6 +455,7 @@ export function registerMcpTasks(
     return observer(request.params) ? projection(record) : base(record);
   });
   server.setRequestHandler(ListTasksRequestSchema, async request => {
+    observer(request.params);
     await Promise.all(Object.values(table).map(manager => manager.initialize?.()));
     if (request.params?.cursor)
       throw new McpError(ErrorCode.InvalidParams, 'Task list has no further pages');
@@ -474,6 +476,7 @@ export function registerMcpTasks(
 
   return {
     async call(name: string, args: any, requestMeta?: Record<string, unknown>) {
+      const requestModern = observer({ _meta: requestMeta });
       const callPrefix = Object.keys(table).find(id => name === `${id}_agent`);
       if (!registry.some(tool => tool.name === name))
         throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`, { reason: 'unknown_tool' });
@@ -517,7 +520,7 @@ export function registerMcpTasks(
         connector: job.connector,
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        modern: observer({ _meta: requestMeta }),
+        modern: requestModern,
         status: acknowledgement ? 'completed' : 'working',
         statusMessage: acknowledgement ? `${jobId}: message ${context.delivered}` : progressMessage(manager, job),
         ...(acknowledgement ? { result: { content: [{ type: 'text' as const, text: JSON.stringify(context) }], isError: false } } : {}),
