@@ -12,18 +12,18 @@ export function mkdirPrivate(path: string): void {
 
 const tightened = new Set<string>();
 
-/** Top-level entries the store writes in its home. Anything else means the folder is not a dedicated home. */
+/** Top-level entries the server and its installers write in the home. Only these are tightened. */
 const STORE_ENTRIES = new Set([
-  'jobs', 'cache', 'logs', 'tasks', 'collecting', 'hooks', 'lock',
+  'jobs', 'cache', 'logs', 'tasks', 'collecting', 'hooks', 'lock', 'bin', 'installer',
   'config.json', 'models.json', 'pauses.json', 'modern-standby.json', 'collect-windows.json', 'empty-hooks',
 ]);
 
 /**
  * Once per home and process, clears group and other permission bits on a home created before
  * the owner-only rule (or by a looser umask). Symlinks are skipped (chmod would follow them) and
- * so are entries owned by someone else. A home holding top-level entries the store does not
- * write is left untouched (it is not a dedicated folder). Returns the changed paths; logs them to
- * stderr. A no-op on Windows.
+ * so are entries owned by someone else. Only the home folder itself and the top-level entries the
+ * server writes are visited, so an unrelated tree under a shared AGENTS_JOBS_HOME is never changed.
+ * Returns the changed paths; logs them to stderr. A no-op on Windows.
  */
 export function tightenHome(home: string, log: (message: string) => void = console.error): string[] {
   if (process.platform === 'win32' || tightened.has(home)) return [];
@@ -45,15 +45,20 @@ export function tightenHome(home: string, log: (message: string) => void = conso
     try { names = readdirSync(path); } catch { return; }
     for (const name of names) visit(join(path, name));
   };
+  let names: string[];
   try {
     if (!statSync(home).isDirectory()) return [];
-    const foreign = readdirSync(home).filter(name => !STORE_ENTRIES.has(name));
-    if (foreign.length) {
-      log(`agents-jobs: not restricting ${home}: it holds entries the store does not own (e.g. ${foreign.slice(0, 3).join(', ')}); use a dedicated AGENTS_JOBS_HOME`);
-      return [];
-    }
+    names = readdirSync(home);
   } catch { return []; }
-  visit(home);
+  // The home folder itself, without recursing: its other entries may belong to someone else.
+  try {
+    const info = lstatSync(home);
+    if (!info.isSymbolicLink() && (uid === undefined || info.uid === uid) && info.mode & 0o077) {
+      chmodSync(home, info.mode & ~0o077 & 0o7777);
+      changed.push(home);
+    }
+  } catch { /* Not ours to change. */ }
+  for (const name of names) if (STORE_ENTRIES.has(name)) visit(join(home, name));
   if (changed.length) log(`agents-jobs: restricted ${changed.length} path(s) under ${home} to owner-only access (e.g. ${changed.slice(0, 3).join(', ')})`);
   return changed;
 }
