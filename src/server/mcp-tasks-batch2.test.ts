@@ -80,3 +80,27 @@ test('a persistent task-write failure is logged and retried on a later read inst
     assert.equal(existsSync(file), true, 'the later read wrote it');
   } finally { process.off('unhandledRejection', onRejection); await h.cleanup(); }
 });
+
+test('concurrent reconnect reads share one record and both receive the completed result', async () => {
+  const h = await harness();
+  try {
+    const first = h.instance();
+    const launch = await first.tasks.call('codex_agent', { prompt: 'work' });
+    const taskId = launch.task.taskId;
+    first.tasks.close();
+    const { handle } = h.instance();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const initialize = h.manager.initialize.bind(h.manager);
+    h.manager.initialize = async () => { await gate; return initialize(); };
+    const one = handle('tasks/result', { taskId });
+    const two = handle('tasks/result', { taskId });
+    release();
+    // Let both requests attach to the shared watch before the event arrives.
+    for (let turn = 0; turn < 20; turn++) await new Promise<void>(resolve => setImmediate(resolve));
+    h.finish();
+    const [a, b] = await Promise.all([one, two]);
+    assert.equal(a.isError, false);
+    assert.deepEqual(b, a);
+  } finally { await h.cleanup(); }
+});

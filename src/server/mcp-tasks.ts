@@ -204,10 +204,12 @@ export function registerMcpTasks(
       return cached;
     }
     const record = read(id);
-    if (cached && watches.has(id)) {
+    // Concurrent readers must share one record, or a watch completes only one of them.
+    if (cached) {
       if (cached.status === 'working' && record.status !== 'working') {
         Object.assign(cached, record);
         watches.get(id)?.controller.abort();
+        if (!watches.has(id)) records.delete(id);
         notify(cached);
       }
       return cached;
