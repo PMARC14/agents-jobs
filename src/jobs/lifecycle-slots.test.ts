@@ -42,3 +42,21 @@ test('a quota pause published during the settlement usage refresh is not retried
     await until(() => (manager as any).active.size === 0, 'active entry released');
   } finally { release(); await manager.dispose(); f.cleanup(); }
 });
+
+test('a transient file error while sampling one job does not throw from the pump or starve other jobs', async () => {
+  const f = fixture();
+  const warnings: string[] = [];
+  const manager = new JobManager(fakeConnector(f.script), f.config, { ...console, warn: (message: string) => warnings.push(message) } as any);
+  try {
+    await manager.initialize();
+    let sampled = 0;
+    const active = (manager as any).active as Map<string, unknown>;
+    active.set('broken', { job: { id: 'broken' }, sample() { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); } });
+    active.set('healthy', { job: { id: 'healthy' }, sample() { sampled++; } });
+    let pumping: Promise<void> | undefined;
+    assert.doesNotThrow(() => { pumping = (manager as any).pump(); });
+    await pumping;
+    assert.equal(sampled, 1);
+    assert.ok(warnings.some(message => message.includes('broken')));
+  } finally { (manager as any).active.clear(); await manager.dispose(); f.cleanup(); }
+});

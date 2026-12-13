@@ -1038,9 +1038,13 @@ export class JobManager {
   private lastPrune = Date.now();
   private pump(): Promise<void> {
     if (this.disposed) return Promise.resolve();
-    for (const active of this.active.values()) {
-      active.sample?.();
-      this.applyControl(active.job.id);
+    // These run synchronously before the promise below exists, so a transient file error here would
+    // escape the interval's catch and crash the server. Isolate each job.
+    for (const active of [...this.active.values()]) {
+      try {
+        active.sample?.();
+        this.applyControl(active.job.id);
+      } catch (error) { this.logger.warn(`Job ${active.job.id} sampling failed`, error); }
     }
     return (this.pumping ??= this.pruneDue().then(() => this.promote()).finally(() => {
       this.pumping = undefined;
