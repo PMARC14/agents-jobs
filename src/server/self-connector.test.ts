@@ -13,7 +13,7 @@ test('a client is matched to its own connector by the name it sends', () => {
   assert.equal(selfConnectorOf('codex-tui'), 'codex');
   assert.equal(selfConnectorOf('antigravity-client'), 'agy');
   assert.equal(selfConnectorOf('agy'), 'agy');
-  assert.equal(selfConnectorOf('hotline'), undefined);
+  assert.equal(selfConnectorOf('other-client'), undefined);
   assert.equal(selfConnectorOf(undefined), undefined);
 });
 

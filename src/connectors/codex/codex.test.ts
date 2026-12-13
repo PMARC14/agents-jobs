@@ -148,10 +148,10 @@ for (const [mode, expected] of [
 test('Codex parses real thread, agent message and limit events from this machine', () => {
   assert.deepEqual(
     connector.parse(
-      '{"type":"thread.started","thread_id":"01a18a1c-a984-77a2-8d05-c5f300bcac2a"}',
+      '{"type":"thread.started","thread_id":"01900000-0000-7000-8000-000000000001"}',
       'stdout'
     ),
-    { sessionId: '01a18a1c-a984-77a2-8d05-c5f300bcac2a' }
+    { sessionId: '01900000-0000-7000-8000-000000000001' }
   );
   assert.deepEqual(
     connector.parse(
