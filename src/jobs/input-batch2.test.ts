@@ -4,6 +4,7 @@ import { readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, fakeConnector, meta } from './test-helpers.js';
 import { JobManager } from './manager.js';
+import { registerJobTools, type JobTool } from './tools.js';
 import { answeredInput, nextJobEvent } from './watch.js';
 import { startupUsageIntervals } from './config.js';
 
@@ -12,16 +13,14 @@ test('stopping a question-expired paused job clears the stale question so agent_
   const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
     await manager.initialize();
-    manager.store.create(meta(f.home, { id: 'expired-stop', state: 'paused', reason: 'question_expired', sessionId: 'session', owner: (manager as any).owner,
+    manager.store.create(meta(f.home, { id: 'expired-stop', state: 'paused', reason: 'question_expired', sessionId: 'session', owner: (manager as any).owner, managerId: (manager as any).id,
       awaitingInput: { qid: 'q1', question: 'Which?', askedAt: Date.now() } }), 'fake');
     await manager.cancel('expired-stop');
     const stopped = manager.store.get('expired-stop');
     assert.equal(stopped.state, 'killed');
     assert.equal(stopped.awaitingInput, undefined);
-    await assert.doesNotReject(async () => {
-      try { await manager.message('expired-stop', 'carry on'); }
-      catch (error) { assert.doesNotMatch(String((error as Error).message), /needs input/); }
-    });
+    const resumed = await manager.message('expired-stop', 'carry on');
+    assert.equal(resumed.delivered, 'resumed');
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
@@ -30,15 +29,19 @@ test('a decline or cancel naming an older question id never answers the newer qu
   const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
     await manager.initialize();
-    manager.store.create(meta(f.home, { id: 'newer-question', state: 'running', owner: (manager as any).owner,
+    manager.store.create(meta(f.home, { id: 'newer-question', state: 'running', owner: (manager as any).owner, managerId: (manager as any).id,
       awaitingInput: { qid: 'new', question: 'q?', askedAt: Date.now() } }), 'fake');
     const dir = manager.store.dir('newer-question');
     writeFileSync(join(dir, 'question.json'), JSON.stringify({ id: 'new', question: 'q?', askedAt: Date.now() }));
+    // Through the agent_answer tool, as a client reaches it.
+    const tools: JobTool[] = [];
+    registerJobTools(tools, 'codex', manager);
+    const answer = tools.find(tool => tool.name === 'agent_answer')!;
     for (const decision of ['decline', 'cancel'] as const)
-      await assert.rejects(manager.respond('newer-question', decision, undefined, 'old'), /does not match the pending question/);
+      await assert.rejects(answer.execute({ jobId: 'newer-question', decision, qid: 'old' }), /does not match the pending question/);
     assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('answer')), []);
     assert.equal(manager.store.get('newer-question').awaitingInput?.qid, 'new');
-    assert.equal((await manager.respond('newer-question', 'decline', undefined, 'new')).qid, 'new');
+    assert.equal(JSON.parse(await answer.execute({ jobId: 'newer-question', decision: 'decline', qid: 'new' }) as string).qid, 'new');
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
@@ -49,15 +52,17 @@ test('a pending question is answerable while an approval is also pending, and on
     await manager.initialize();
     const awaitingInput = { qid: 'q1', question: 'q?', askedAt: Date.now() };
     const pendingApproval = { id: 'a1', kind: 'command', summary: 'run it', requestedAt: Date.now() };
-    manager.store.create(meta(f.home, { id: 'both', state: 'running', owner: (manager as any).owner, awaitingInput, pendingApproval }), 'fake');
+    manager.store.create(meta(f.home, { id: 'both', state: 'running', owner: (manager as any).owner, managerId: (manager as any).id, awaitingInput, pendingApproval }), 'fake');
     writeFileSync(join(manager.store.dir('both'), 'question.json'), JSON.stringify({ id: 'q1', question: 'q?', askedAt: awaitingInput.askedAt }));
     const previous = manager.store.get('both');
+    assert.equal((await manager.watch('both', 5, { untilNextEvent: {} })).event, 'question'); // claims the event
     const response = await manager.respond('both', { answer: 'yes', qid: 'q1' });
     assert.deepEqual(response, { responded: true, qid: 'q1' });
     const answered = answeredInput('agent_answer', { answer: 'yes' }, response, previous);
     assert.deepEqual(answered, { qid: 'q1' });
-    const left = { ...previous, awaitingInput: undefined };
-    assert.equal(nextJobEvent(left, answered), 'approval');
+    // The owner's sampler clears the answered question; the approval is then delivered to the next watch.
+    manager.store.save({ ...manager.store.get('both'), awaitingInput: undefined }, (manager as any).owner);
+    assert.equal((await manager.watch('both', 5, { untilNextEvent: answered })).event, 'approval');
     // An expired or refused answer answered nothing.
     assert.deepEqual(answeredInput('agent_answer', { answer: 'late' }, { responded: false, expired: true }, previous), {});
     assert.equal(nextJobEvent(previous, answeredInput('agent_answer', { answer: 'late' }, { responded: false, expired: true }, previous)), 'question');
@@ -117,7 +122,9 @@ for (const [name, outcome, reason] of [
       assert.equal(settled.reason, reason);
       assert.equal(settled.awaitingInput, undefined);
       // Resuming may succeed or fail for its own reasons, but never because a stale question demands an answer.
-      await manager.message('settling', 'carry on').catch(error => assert.doesNotMatch(String((error as Error).message), /needs input/));
+      const outcomeOfMessage = await manager.message('settling', 'carry on').then(result => result.delivered, error => String((error as Error).message));
+      assert.doesNotMatch(outcomeOfMessage, /needs input/);
+      if (reason === 'cancelled') assert.equal(outcomeOfMessage, 'resumed');
     } finally { await manager.dispose(); f.cleanup(); }
   });
 }

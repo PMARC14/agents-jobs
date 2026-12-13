@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hiddenToolsFor, selfConnectorOf } from './self-connector.js';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { startupConfig } from '../jobs/config.js';
+import { execFileSync } from 'node:child_process';
+import { fixture } from '../jobs/test-helpers.js';
 
 const prefixOf = (id: string) => ({ claude: 'claude', codex: 'codex', agy: 'agy' } as Record<string, string>)[id];
 
@@ -26,18 +25,28 @@ test('a client does not see its own connector unless showSelfConnector is set', 
 });
 
 test('connector hiding uses the startup configuration, so a broken config.json cannot fail calls', () => {
-  const home = process.env.AGENTS_JOBS_HOME!;
-  const file = join(home, 'config.json');
-  const snapshot = startupConfig(); // taken at startup, before the edit
-  mkdirSync(home, { recursive: true });
-  const before = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
+  // A child process with its own isolated home, so the ambient config is never touched.
+  const f = fixture();
   try {
-    writeFileSync(file, '{"showSelfConnector": tr'); // partly written
-    assert.deepEqual([...hiddenToolsFor('claude-code', prefixOf)].sort(), snapshot.showSelfConnector ? [] : ['claude_agent', 'claude_usage']);
-    writeFileSync(file, JSON.stringify({ showSelfConnector: !snapshot.showSelfConnector })); // a valid edit waits for a restart
-    assert.equal(hiddenToolsFor('claude-code', prefixOf).size, snapshot.showSelfConnector ? 0 : 2);
-  } finally {
-    if (before === undefined) rmSync(file, { force: true });
-    else writeFileSync(file, before);
-  }
+    const script = `
+      import { writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      const { startupConfig } = await import(${JSON.stringify(new URL('../jobs/config.js', import.meta.url).href)});
+      const { hiddenToolsFor } = await import(${JSON.stringify(new URL('./self-connector.js', import.meta.url).href)});
+      const prefixOf = id => id;
+      const file = join(process.env.AGENTS_JOBS_HOME, 'config.json');
+      const startup = startupConfig();
+      const seen = [];
+      writeFileSync(file, '{"showSelfConnector": tr'); // partly written
+      seen.push([...hiddenToolsFor('claude-code', prefixOf)].sort());
+      writeFileSync(file, JSON.stringify({ showSelfConnector: true })); // a valid edit waits for a restart
+      seen.push([...hiddenToolsFor('claude-code', prefixOf)].sort());
+      console.log(JSON.stringify({ show: startup.showSelfConnector ?? false, seen }));
+    `;
+    const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      env: { ...process.env, AGENTS_JOBS_HOME: f.home }, encoding: 'utf8',
+    }));
+    assert.equal(out.show, false);
+    assert.deepEqual(out.seen, [['claude_agent', 'claude_usage'], ['claude_agent', 'claude_usage']]);
+  } finally { f.cleanup(); }
 });
