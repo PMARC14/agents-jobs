@@ -1365,7 +1365,9 @@ export class JobManager {
             let current: JobMeta;
             try { current = this.store.get(job.id); }
             catch { return; }
-            if (!current.reserved || !this.owns(current)) return;
+            // Only this attempt's own terminal record: a retry may already hold the reservation and
+            // the active entry while its worker identity is not yet recorded.
+            if (!current.reserved || !this.owns(current) || !terminal(current) || this.active.get(job.id) !== entry) return;
             if (await this.treeAlive(current.process, current.descendants)) return;
             current.reserved = false;
             job.reserved = false;

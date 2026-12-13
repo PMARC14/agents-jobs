@@ -355,3 +355,26 @@ test('a transient mailbox error in the final sample keeps an unconfirmed worker 
     assert.equal((f.manager as any).active.has(f.job.id), true);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
 });
+
+test('a late close callback leaves a retry registered under the same id alone', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t);
+  try {
+    const timers: { fire(): void; ms: number }[] = [];
+    t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => { timers.push({ fire, ms }); return { unref() {} } as any; });
+    const stopping = f.active.process.stop();
+    await flush();
+    timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
+    await stopping;
+    await f.active.finished;
+    assert.equal(f.manager.store.get(f.job.id).reserved, true);
+    // A retry has registered itself before the old worker's close callback runs.
+    const retry = { job: f.job, process: f.active.process, finished: Promise.resolve(), cancelled: false };
+    (f.manager as any).active.set(f.job.id, retry);
+    f.alive.delete(f.children[0].pid);
+    f.children[0].close();
+    await flush();
+    await flush();
+    assert.equal(f.manager.store.get(f.job.id).reserved, true);
+    assert.equal((f.manager as any).active.get(f.job.id), retry);
+  } finally { await f.cleanup(); }
+});
