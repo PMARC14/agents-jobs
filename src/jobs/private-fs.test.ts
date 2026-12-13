@@ -62,6 +62,41 @@ test('startup tightens a home created looser, once, without following symlinks',
   }
 });
 
+test('a symlinked allowlisted entry and a symlinked home leave outside targets alone', posix, () => {
+  const parent = mkdtempSync(join(tmpdir(), 'agents-jobs-link-'));
+  try {
+    const outside = join(parent, 'outside');
+    mkdirSync(outside, { mode: 0o755 });
+    chmodSync(outside, 0o755);
+    writeFileSync(join(outside, 'data'), 'x', { mode: 0o644 });
+    chmodSync(join(outside, 'data'), 0o644);
+    const real = join(parent, 'real-home');
+    mkdirSync(real);
+    chmodSync(real, 0o755);
+    symlinkSync(outside, join(real, 'cache'));
+    writeFileSync(join(real, 'lock.reap'), '1', { mode: 0o644 });
+    chmodSync(join(real, 'lock.reap'), 0o644);
+    writeFileSync(join(real, 'config.json.0123.tmp'), '{}', { mode: 0o644 });
+    chmodSync(join(real, 'config.json.0123.tmp'), 0o644);
+    writeFileSync(join(real, '.agents-jobs-0123abcd.sock'), '', { mode: 0o644 });
+    chmodSync(join(real, '.agents-jobs-0123abcd.sock'), 0o644);
+    writeFileSync(join(real, 'unrelated.txt'), '', { mode: 0o644 });
+    chmodSync(join(real, 'unrelated.txt'), 0o644);
+    const link = join(parent, 'home-link');
+    symlinkSync(real, link);
+    tightenHome(link, () => {});
+    assert.equal(mode(outside), 0o755);
+    assert.equal(mode(join(outside, 'data')), 0o644);
+    assert.equal(mode(real), 0o700, 'a symlinked home is tightened through its real path');
+    assert.equal(mode(join(real, 'lock.reap')), 0o600);
+    assert.equal(mode(join(real, 'config.json.0123.tmp')), 0o600);
+    assert.equal(mode(join(real, '.agents-jobs-0123abcd.sock')), 0o600);
+    assert.equal(mode(join(real, 'unrelated.txt')), 0o644);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 test('only the store own entries are tightened in a shared folder', posix, () => {
   const parent = mkdtempSync(join(tmpdir(), 'agents-jobs-private-'));
   try {
