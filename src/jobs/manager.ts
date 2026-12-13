@@ -1562,6 +1562,8 @@ export class JobManager {
       // The mailbox could not be read at exit, so a question may have gone unseen: not a success.
       job.state = 'failed';
       job.reason = 'sample_error';
+      // An already-observed expired question must not linger: agent_message would demand an answer that a failed record rejects.
+      job.awaitingInput = undefined;
       job.error = 'The job mailbox could not be read when the worker exited; resume the session to continue';
     } else if (job.reason === 'question_expired') {
       job.state = 'paused';

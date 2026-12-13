@@ -420,6 +420,8 @@ test('a final mailbox sample that keeps failing settles the job as failed, resum
   const f = await setup(t, true);
   try {
     f.emit({ sessionId: 'session-1' });
+    f.job.reason = 'question_expired';
+    f.job.awaitingInput = { qid: 'q1', question: 'Which?', askedAt: Date.now() };
     const jobDir = f.manager.store.dir(f.job.id);
     const stat = fs.statSync;
     t.mock.method(fs, 'statSync', (path: any, ...args: any[]) => {
@@ -434,6 +436,7 @@ test('a final mailbox sample that keeps failing settles the job as failed, resum
     assert.equal(stored.reason, 'sample_error');
     assert.equal(stored.failureReason, 'cli_error');
     assert.equal(stored.sessionId, 'session-1');
+    assert.equal(stored.awaitingInput, undefined, 'a failed record no longer waits for an answer');
     assert.equal(stored.verify, undefined, 'verification does not run on an unjudged job');
     assert.equal(stored.reserved, false);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); await f.cleanup(); }
