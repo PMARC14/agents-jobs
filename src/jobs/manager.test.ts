@@ -740,7 +740,7 @@ test('another server delivers a mailbox approval decision to the worker', async 
     await owner.initialize();
     await other.initialize();
     const gate = join(f.home, 'gate');
-    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home, approvals: 'on-request' });
+    const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home, mode: 'write', approvals: 'on-request' });
     await until(() => owner.store.get(jobId).state === 'running');
     const dir = owner.store.dir(jobId);
     writeFileSync(join(dir, 'approval.json'), JSON.stringify({ id: 'a1', kind: 'commandExecution', summary: 'Bash: ls', requestedAt: Date.now(), timeoutMs: 60000 }));

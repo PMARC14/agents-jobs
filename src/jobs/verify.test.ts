@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { JobManager } from './manager.js';
-import { fixture, fakeConnector } from './test-helpers.js';
+import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 
 for (const [label, command, passed, timedOut] of [
   ['passing', 'echo verified', true, false],
@@ -40,5 +42,31 @@ test('only trusted and full jobs accept verification, and nothing is created oth
     await manager.watch(ok.jobId, 20);
     // A resume that would drop the job into a sandboxed mode must not carry verify with it.
     await assert.rejects(manager.send(ok.jobId, 'again', { mode: 'write' }), /unsandboxed.*trusted or full/);
+  } finally { await manager.dispose(); f.cleanup(); }
+});
+
+test('requeue rejects a seeded sandboxed record that still carries verify', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    manager.store.create(meta(f.home, { id: 'old', state: 'failed', mode: 'write', verifyCommand: 'echo no' }), 'p');
+    await assert.rejects(manager.requeue('old'), /unsandboxed.*trusted or full/);
+    assert.equal((await manager.list()).length, 1);
+  } finally { await manager.dispose(); f.cleanup(); }
+});
+
+test('a queued sandboxed record carrying verify fails instead of running it', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    manager.store.create(meta(f.home, { id: 'legacy', state: 'queued', mode: 'write', verifyCommand: 'echo ran > ran.txt', owner: (manager as any).owner, managerId: (manager as any).id }), 'p');
+    await until(() => ['failed', 'completed'].includes(manager.store.get('legacy').state), 'legacy job', 30000);
+    const job = manager.store.get('legacy');
+    assert.equal(job.state, 'failed');
+    assert.match(job.error ?? '', /unsandboxed.*trusted or full/);
+    assert.equal(job.verify, undefined);
+    assert.equal(existsSync(join(f.home, 'ran.txt')), false);
   } finally { await manager.dispose(); f.cleanup(); }
 });

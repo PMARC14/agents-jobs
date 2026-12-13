@@ -170,7 +170,7 @@ test('capabilities follow transport in launch, status, result and unavailable he
       const manager = new JobManager(connector, f.config);
       t.mock.method(manager as any, 'pump', async () => {});
       try {
-        const launched = await manager.start({ prompt: 'p', cwd: f.home, transport, approvals: 'on-request' });
+        const launched = await manager.start({ prompt: 'p', cwd: f.home, transport, mode: 'write', approvals: 'on-request' });
         assert.deepEqual(launched.capabilities, capabilities);
         assert.deepEqual((await manager.status(launched.jobId) as any).capabilities, capabilities);
         assert.deepEqual((await manager.result(launched.jobId)).capabilities, capabilities);

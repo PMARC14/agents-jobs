@@ -201,7 +201,7 @@ test('hook installer removes legacy hook entry on install and uninstall', () => 
 test('on-request requires an enabled, current hook with enough timeout; never requires no registration', async () => {
   const f = setup();
   try {
-    const launch = { prompt: 'fake', cwd: f.home, approvals: 'on-request' as const };
+    const launch = { prompt: 'fake', cwd: f.home, mode: 'write' as const, approvals: 'on-request' as const };
     for (const config of [
       {},
       { 'agents-jobs-approvals': { enabled: false, PreToolUse: [] } },
@@ -273,6 +273,8 @@ test('real hook hard-denies commands and edits for read jobs even with on-reques
     for (const toolCall of [
       { name: 'run_command', args: { CommandLine: 'npm test' } },
       { name: 'edit_file', args: { Path: join(f.home, 'file.txt') } },
+      { name: 'delete_file', args: { Path: join(f.home, 'file.txt') } },
+      { name: 'call_mcp_tool', args: { ServerName: 'agent_bridge', ToolName: 'something_else' } },
     ]) {
       const result = run(toolCall);
       assert.equal(result.status, 0, result.stderr);
@@ -280,6 +282,7 @@ test('real hook hard-denies commands and edits for read jobs even with on-reques
     }
     assert.equal(readdirSync(store.dir(job.id)).includes('approval.json'), false);
     assert.deepEqual(JSON.parse(run({ name: 'view_file', args: { Path: 'x' } }).stdout), { decision: 'allow' });
+    assert.deepEqual(JSON.parse(run({ name: 'call_mcp_tool', args: { ServerName: 'agent_bridge', ToolName: 'report_progress' } }).stdout), { decision: 'allow' });
   } finally {
     f.cleanup();
   }
@@ -571,7 +574,7 @@ async function runToolFake(steps: FakeStep[], endMs?: number) {
   const f = setup();
   try {
     toolFake(f.script, steps, endMs);
-    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, approvals: 'on-request' });
+    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, mode: 'write', approvals: 'on-request' });
     await until(() => ['failed', 'completed'].includes(f.manager.store.get(jobId).state), 'job ends', 20000);
     const marker = join(f.manager.store.dir(jobId), 'hook-seen');
     const lines = existsSync(marker) ? readFileSync(marker, 'utf8').split('\n').filter(Boolean) : [];
@@ -652,6 +655,21 @@ test('a hook call for another step index does not acknowledge a step', async () 
 test('an unacknowledged final step that ends the job inside the grace period detects a missing hook', async () => {
   const { job } = await runToolFake([{ idx: 2, hookDelayMs: 0 }, { idx: 4 }], 600);
   assertFailsClosed(job);
+});
+
+test('a read job with on-request is recorded as never: no approvals and no hook watch', async () => {
+  const f = setup();
+  try {
+    toolFake(f.script, [{ idx: 2 }]);
+    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, mode: 'read', approvals: 'on-request' });
+    await until(() => f.manager.store.get(jobId).state === 'completed', 'completed', 15000);
+    const job = f.manager.store.get(jobId);
+    assert.equal(job.approvals, 'never');
+    assert.equal(job.reason, undefined);
+    assert.equal(job.pendingApproval, undefined);
+  } finally {
+    await f.cleanup();
+  }
 });
 
 test('jobs with approvals never are not subject to the hook check', async () => {
