@@ -87,6 +87,26 @@ test('approval waiting and response restart the stall clock', { skip: process.pl
   } finally { await f.cleanup(); }
 });
 
+test('turn-end cleanup of a question and an approval together never advances the event sequence with the obsolete question', { skip: process.platform !== 'win32' }, async t => {
+  const f = await setup(t);
+  try {
+    const dir = f.manager.store.dir(f.job.id);
+    fs.writeFileSync(`${dir}/question.json`, JSON.stringify({ id: 'q1', question: 'q?', askedAt: Date.now() }));
+    f.emit({ pendingApproval: { id: 'a1', kind: 'command', summary: 'run it', requestedAt: Date.now() } });
+    f.active.sample();
+    const both = f.manager.store.get(f.job.id);
+    assert.equal(both.awaitingInput?.qid, 'q1');
+    assert.equal(both.pendingApproval?.id, 'a1');
+    // The turn ends: the connector removes the question mailbox, then clears the approval.
+    fs.unlinkSync(`${dir}/question.json`);
+    f.emit({ pendingApproval: null });
+    const after = f.manager.store.get(f.job.id);
+    assert.equal(after.awaitingInput, undefined, 'the stale question is cleared in the same save');
+    assert.equal(after.pendingApproval, undefined);
+    assert.equal(after.seq, both.seq, 'no event for a watcher to wake on');
+  } finally { await f.cleanup(); }
+});
+
 test('noise-only worker output flags a stall and only meaningful output clears it', { skip: process.platform !== 'win32' }, async t => {
   const f = await setup(t);
   Object.assign(f.manager.connector, { isNoise: (line: string) => JSON.parse(line).method === 'skills/changed' });

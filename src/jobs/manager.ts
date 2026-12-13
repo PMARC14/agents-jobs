@@ -1334,6 +1334,7 @@ export class JobManager {
           ? `${prompt}\n\nDo not commit changes; the orchestrator will collect the patch.`
           : prompt,
       });
+      const sampleBridge = bridgeSampler(this.store, job);
       const receive = (parsed: JobEvent | null) => {
         if (!parsed) return;
         if (parsed.toolStep) {
@@ -1358,6 +1359,12 @@ export class JobManager {
         try { changed = this.mailbox(job) && sampleApproval(this.store.dir(job.id), job); }
         catch (error) { this.logger.warn(`Job ${job.id} approval sample failed`, error); }
         if (parsed.sessionId) { job.sessionId = parsed.sessionId; changed = true; }
+        // Clearing an approval at turn end may leave an obsolete question in metadata. Reconcile it in the same
+        // save, or the single-input removal reads as an event that wakes a watcher with a question that is gone.
+        if (parsed.pendingApproval === null) {
+          try { changed = sampleBridge() || changed; }
+          catch (error) { this.logger.warn(`Job ${job.id} bridge sample failed`, error); }
+        }
         if ('pendingApproval' in parsed) { job.pendingApproval = parsed.pendingApproval ?? undefined; lastGrowth = Date.now(); changed = true; }
         if (parsed.approvalReason) { job.approvalReason = parsed.approvalReason; job.reason = parsed.approvalReason; changed = true; }
         if (changed) this.store.save(job, this.owner);
@@ -1503,7 +1510,6 @@ export class JobManager {
           void this.refreshUsage(); // what the job spent; resets the interval timer
           void this.pump().catch(error => this.logger.warn('Job queue error', error));
         });
-      const sampleBridge = bridgeSampler(this.store, job);
       entry = { job, process, finished, cancelled: false, sample: () => {
         if (!workerDone && job.state === 'running') {
           try {
