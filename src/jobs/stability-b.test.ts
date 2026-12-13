@@ -232,7 +232,7 @@ test('usage probes: job edges probe, 14 idle minutes do not, a reader at 16 minu
   } finally { f.cleanup(); }
 });
 
-test('usage intervals follow config and environment overrides in the cache', async () => {
+test('the cache uses the startup usage interval, not a later environment or config change', async () => {
   const f = fixture(); let time = 10_000_000, probes = 0;
   const probe = async () => { probes++; return { ok: true, raw: 1, parsed: 1 }; };
   const saved = process.env.AGENTS_JOBS_HOME, savedInterval = process.env.AGENTS_JOBS_USAGE_INTERVAL_MIN;
@@ -242,7 +242,7 @@ test('usage intervals follow config and environment overrides in the cache', asy
     const opts = { now: () => time, onBattery: false };
     await getUsage('e', probe, opts);
     time += MIN; await getUsage('e', probe, opts); assert.equal(probes, 1);
-    time += 2 * MIN; await getUsage('e', probe, opts); assert.equal(probes, 2);
+    time += 2 * MIN; await getUsage('e', probe, opts); assert.equal(probes, 1, 'the startup interval is longer than the edited 2 minutes');
   } finally {
     if (saved === undefined) delete process.env.AGENTS_JOBS_HOME; else process.env.AGENTS_JOBS_HOME = saved;
     if (savedInterval === undefined) delete process.env.AGENTS_JOBS_USAGE_INTERVAL_MIN; else process.env.AGENTS_JOBS_USAGE_INTERVAL_MIN = savedInterval;

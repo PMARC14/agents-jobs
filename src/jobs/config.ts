@@ -34,7 +34,17 @@ export interface JobsConfig {
 let startup: JobsConfig | undefined;
 /** The configuration this process started with. Managers keep it, so server-level handlers must too: a later edit or a half-written config.json takes effect on restart. */
 export function startupConfig(): JobsConfig {
-  return (startup ??= readConfig());
+  if (!startup) {
+    startup = readConfig();
+    startupUsageIntervals();
+  }
+  return startup;
+}
+
+let startupIntervals: ReturnType<typeof usageIntervals> | undefined;
+/** Usage cache intervals as of startup; the usage cache and version caches use these instead of rereading config.json on every probe. */
+export function startupUsageIntervals() {
+  return (startupIntervals ??= usageIntervals());
 }
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {

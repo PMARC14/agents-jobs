@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fixture, fakeConnector, meta } from './test-helpers.js';
 import { JobManager } from './manager.js';
 import { answeredInput, nextJobEvent } from './watch.js';
+import { startupUsageIntervals } from './config.js';
 
 test('stopping a question-expired paused job clears the stale question so agent_message can resume it', async () => {
   const f = fixture();
@@ -120,3 +121,16 @@ for (const [name, outcome, reason] of [
     } finally { await manager.dispose(); f.cleanup(); }
   });
 }
+
+test('usage intervals are fixed at startup, not reread on every probe', () => {
+  const key = 'AGENTS_JOBS_USAGE_INTERVAL_MIN';
+  const previous = process.env[key];
+  const snapshot = startupUsageIntervals();
+  try {
+    process.env[key] = String(snapshot.intervalMs / 60_000 + 7);
+    assert.deepEqual(startupUsageIntervals(), snapshot);
+  } finally {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
+});

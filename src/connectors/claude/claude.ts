@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
-import { usageIntervals } from '../../jobs/config.js';
+import { startupUsageIntervals } from '../../jobs/config.js';
 import { atomicWrite } from '../../jobs/store.js';
 import { mkdirPrivate } from '../../jobs/private-fs.js';
 import { usageWindow, type UsageWindow } from '../../jobs/usage.js';
@@ -142,7 +142,7 @@ export class ClaudeConnector implements Connector {
   async detect(options?: { explicit?: boolean }): ReturnType<Connector['detect']> {
     const now = this.now();
     let version = this.cachedVersion;
-    if (!version || now - this.versionTimestamp >= usageIntervals().intervalMs) {
+    if (!version || now - this.versionTimestamp >= startupUsageIntervals().intervalMs) {
       try {
         version = (await this.executeCmd(CLAUDE_EXE, ['--version'], undefined, 5000, claudeUsageEnv())).trim() || undefined;
         if (version) {
