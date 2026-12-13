@@ -233,8 +233,8 @@ test('claude: usage reports both windows from the shared cache', () =>
     const connector = make(home, { runUsage: async () => fixture('claude-usage.txt') });
     const usage = await connector.usage({ explicit: true });
     assert.equal(usage.available, true);
-    assert.equal(usage.fiveHour?.usedPercent, 28);
-    assert.equal(usage.weekly?.usedPercent, 66);
+    assert.equal(usage.fiveHour?.usedPercent, 25);
+    assert.equal(usage.weekly?.usedPercent, 60);
     await connector.refreshUsage();
   }));
 

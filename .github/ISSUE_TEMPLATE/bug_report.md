@@ -17,7 +17,7 @@ assignees: ''
   - [ ] Claude Desktop
   - [ ] Claude Code
   - [ ] Other (please specify):
-- **CLI versions (Codex and/or agy)**: <!-- Run: codex --version -->
+- **CLI versions (Codex, agy and/or Claude)**: <!-- Run: codex --version -->
 - **agents-jobs version**:
 
 ## To Reproduce
@@ -34,6 +34,7 @@ Steps to reproduce the behavior:
 <!-- What actually happened -->
 
 ## Error Messages / Logs
+<!-- Remove tokens, API keys, emails, usernames, home paths and session ids before pasting. -->
 ```
 <!-- Paste any error messages or relevant logs here -->
 ```
@@ -41,6 +42,7 @@ Steps to reproduce the behavior:
 ## MCP Tool Used
 - [ ] `codex_agent` / `codex_usage`
 - [ ] `agy_agent` / `agy_usage`
+- [ ] `claude_agent` / `claude_usage`
 - [ ] Shared `agent_*` management tools
 - [ ] `health` / `selftest` / `debug_log`
 
@@ -64,6 +66,7 @@ Steps to reproduce the behavior:
 
 ## Checklist
 - [ ] I have checked existing issues for duplicates
-- [ ] I have verified the Codex and/or agy CLI is properly installed and authenticated
+- [ ] I have verified the Codex, agy and/or Claude CLI is properly installed and authenticated
 - [ ] I have tried with the latest version of the tool
 - [ ] I have included all relevant error messages
+- [ ] I have removed tokens, emails, usernames, paths and session ids from logs and prompts

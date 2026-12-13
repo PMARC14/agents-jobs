@@ -1,6 +1,6 @@
 # Background agents
 
-`agents` runs Codex, agy and Claude jobs through one MCP server. All connectors share the queue, job store, worktree manager and every `agent_*` tool schema. Each `<p>_agent` launch schema is built per connector (see [Tools](#tools)). See [design rationale](agents-jobs.reasoning.md) for the numbered decisions.
+`agents` runs Codex, agy and Claude jobs through one MCP server. All connectors share the queue, job store, worktree manager and every `agent_*` tool schema. Each `<p>_agent` launch schema is built per connector (see [Tools](#tools)). See [design rationale](https://github.com/PMARC14/agents-jobs/blob/main/docs/agents-jobs.reasoning.md) for the numbered decisions.
 
 ## Contents
 
@@ -32,7 +32,7 @@
 | Codex CLI | `0.171.0` | GPT-6.2 Astra and GPT-6.2 Sol |
 | Node.js | `26.13.1` | |
 
-Your MCP client selects the connector by calling its launch tool. The server applies no routing policy. Routing policy lives in the orchestrator's own rules, for example the companion orchestrator-setup repo. You can register `agents` with any MCP client.
+Your MCP client selects the connector by calling its launch tool. The server applies no routing policy. Routing policy lives in the orchestrator's own rules. You can register `agents` with any MCP client.
 
 ## Tools
 
@@ -122,7 +122,7 @@ Every agy launch outside `full` passes `--mode` explicitly (R10). The agy termin
 
 ### What a worker can do
 
-The same mode grants different powers per connector. This table is the contract; [ROADMAP.md](../ROADMAP.md) lists the open gaps.
+The same mode grants different powers per connector. This table is the contract; [ROADMAP.md](https://github.com/PMARC14/agents-jobs/blob/main/ROADMAP.md) lists the open gaps.
 
 | Mode | Codex | agy | Claude |
 | --- | --- | --- | --- |
@@ -209,7 +209,7 @@ Polling pattern: launch with `wait: false`, keep the `jobId`, then call `agent_f
 
 ## Store and configuration
 
-`config.json`, `jobs/`, `tasks/`, cached quota and machine locks share the default home at `~/.agents-jobs`. Set `AGENTS_JOBS_HOME` to change it or `AGENTS_JOBS_MAX` to override the default eight slots. The server recovers stale locks and dead owners at startup. Lost jobs retain partial output. Each job belongs to the server that started it; another live server (another chat, or a reconnected client) can still manage it. `agent_stop` ends a queued or paused job directly; for a running job it writes a request, `control/<id>.json`, in the job folder, the owner stops the job on its next 500 ms tick and answers with `control/<id>.ack.json`, and the call waits for the stop. Answers to questions and approval decisions for agy and Claude go straight to the worker's mailbox; a Codex native decision goes through the same request and ack files. Steering still needs the owner. The queue checks every 500 ms; while every job is finished, a server's connectors share one metadata scan, refreshed at most every 2 seconds, or at once after this server writes a job.
+`config.json`, `jobs/`, `tasks/`, cached quota and machine locks share the default home at `~/.agents-jobs`. Set `AGENTS_JOBS_HOME` to change it or `AGENTS_JOBS_MAX` to override the default eight slots. Use a dedicated directory for `AGENTS_JOBS_HOME`: on Linux and macOS the server makes the home folder and its own entries in it owner-only, and leaves other entries alone. The server recovers stale locks and dead owners at startup. Lost jobs retain partial output. Each job belongs to the server that started it; another live server (another chat, or a reconnected client) can still manage it. `agent_stop` ends a queued or paused job directly; for a running job it writes a request, `control/<id>.json`, in the job folder, the owner stops the job on its next 500 ms tick and answers with `control/<id>.ack.json`, and the call waits for the stop. Answers to questions and approval decisions for agy and Claude go straight to the worker's mailbox; a Codex native decision goes through the same request and ack files. Steering still needs the owner. The queue checks every 500 ms; while every job is finished, a server's connectors share one metadata scan, refreshed at most every 2 seconds, or at once after this server writes a job.
 
 A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `state`, `reason`, and when set `verify`, `error` and `worktreeEscape`) atomically after its final text and before its record update. The sentinel is immutable. Retries and resumes create new jobs. A dead owner with a sentinel settles from it instead of becoming `lost`, restoring those fields and setting `finishedAt` from it (R9). Paused jobs write no sentinel. Terminal jobs older than `retention.terminalDays` (7 by default, overridden by `AGENTS_JOBS_RETENTION_DAYS`) and their task records expire at startup and hourly while running. Native conversations are kept by default, because you may have continued one by hand. Records pruned while deletion is off lose their session link, so enabling it later deletes only the sessions whose records still exist. To delete them, set `connectors.agy.deleteConversations` to `true` in `config.json` or `AGENTS_JOBS_AGY_DELETE_CONVERSATIONS=1` (the environment wins). Then, when a job started its native session and no remaining record names it, the connector deletes that conversation with the expired record (agy: `conversations/<session>.db` and `brain/<session>/` under `~/.gemini/antigravity-cli`), even if you continued it by hand. Sessions passed in with `resumeSession` that no job started are never deleted. The server keeps reserved jobs. Every termination path closes log descriptors, disposes input handlers and stops snapshot timers within the cleanup budget. Unconfirmed tree termination retains its reservation. Late process closure triggers another liveness check.
 

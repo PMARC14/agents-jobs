@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 concurrency:
   group: release
@@ -57,7 +58,11 @@ jobs:
           else
             test "$REQUESTED_VERSION" = "$VERSION"
           fi
+          if [ "$GITHUB_REF_TYPE" != tag ] && git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            test "$(git rev-parse "v$VERSION^{commit}")" = "$GITHUB_SHA" || { echo "Tag v$VERSION exists and does not point at $GITHUB_SHA"; exit 1; }
+          fi
           echo "RELEASE_TAG=v$VERSION" >> "$GITHUB_ENV"
+          case "$VERSION" in *-*) echo "NPM_TAG=next" >> "$GITHUB_ENV" ;; *) echo "NPM_TAG=latest" >> "$GITHUB_ENV" ;; esac
 
       - name: Install dependencies
         run: npm ci
@@ -75,21 +80,27 @@ jobs:
           fi
           echo "✅ Build output verified"
       
-      - name: Create tarball and check size
+      - name: Pack and validate tarball
         run: |
-          npm pack --dry-run
-          SIZE=$(npm pack --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s)[0].size))')
-          echo "📦 Package size: $SIZE bytes"
-          if [ $SIZE -gt 10485760 ]; then
-            echo "⚠️ Warning: Package size exceeds 10MB"
-          fi
-      
+          npm pack --json > pack.json
+          node -e '
+            const out = JSON.parse(require("fs").readFileSync("pack.json", "utf8"));
+            const pack = Array.isArray(out) ? out[0] : Object.values(out)[0];
+            const limit = 10485760;
+            console.log(`Package ${pack.filename}: ${pack.size} bytes, ${pack.entryCount} files`);
+            if (pack.size > limit) { console.error(`Package size exceeds ${limit} bytes`); process.exit(1); }
+            const bad = pack.files.map(f => f.path).filter(p => /\.test\.|test-helpers|review-fakes|\.map$|\.d\.ts$/.test(p));
+            if (bad.length) { console.error("Test or map files in package:\n" + bad.join("\n")); process.exit(1); }
+            if (!pack.files.some(f => f.path === "dist/index.js")) { console.error("dist/index.js missing"); process.exit(1); }
+            require("fs").writeFileSync(process.env.GITHUB_ENV, `PACKAGE_TARBALL=${pack.filename}\n`, { flag: "a" });
+          '
+
       - name: Publish to npm
         run: |
-          npm publish --access public
+          npm publish "$PACKAGE_TARBALL" --access public --provenance --tag "$NPM_TAG"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -102,13 +113,7 @@ jobs:
             ## 🚀 agents-jobs release
             
             ### Installation
-            ```bash
-            # Claude Code
-            claude mcp add agents -- npx -y agents-jobs
-            
-            # Claude Desktop
-            npm install -g agents-jobs
-            ```
+            Clone, build and register the server as described in the [README](https://github.com/PMARC14/agents-jobs#install).
             
             ### What's Changed
             See below for the full changelog.

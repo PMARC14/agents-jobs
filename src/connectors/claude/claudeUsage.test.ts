@@ -54,15 +54,15 @@ test('claude usage: the JSON wrapper is unwrapped and cached in the scheduler sh
     };
     const snapshot = await getClaudeUsage({ run, now: NOW, usageCache: options(home) });
     assert.equal(snapshot?.ok, true);
-    assert.equal(snapshot?.parsed?.fiveHour?.usedPercent, 28);
-    assert.equal(snapshot?.parsed?.weekly?.usedPercent, 66);
+    assert.equal(snapshot?.parsed?.fiveHour?.usedPercent, 25);
+    assert.equal(snapshot?.parsed?.weekly?.usedPercent, 60);
     const cached = cacheOf(home);
     assert.equal(cached.takenAt, NOW);
-    assert.equal(cached.parsed.fiveHour.usedPercent, 28);
+    assert.equal(cached.parsed.fiveHour.usedPercent, 25);
     assert.equal(cached.parsed.fiveHour.resetsAt, Date.parse('2026-11-25T08:09:00Z') / 1000);
     // The scheduler reads the same file.
-    assert.equal(observe(home, sources, 'claude', '5h', NOW).usedPercent, 28);
-    assert.equal(observe(home, sources, 'claude', 'weekly', NOW).usedPercent, 66);
+    assert.equal(observe(home, sources, 'claude', '5h', NOW).usedPercent, 25);
+    assert.equal(observe(home, sources, 'claude', 'weekly', NOW).usedPercent, 60);
     // A second call inside the interval reuses the snapshot.
     await getClaudeUsage({ run, now: NOW + 60_000, usageCache: options(home) });
     assert.equal(runs, 1);
@@ -71,7 +71,7 @@ test('claude usage: the JSON wrapper is unwrapped and cached in the scheduler sh
 test('claude usage: plain text output also parses', () =>
   withHome(async home => {
     const snapshot = await getClaudeUsage({ run: async () => fixture('claude-usage.txt'), now: NOW, usageCache: options(home) });
-    assert.equal(snapshot?.parsed?.weekly?.usedPercent, 66);
+    assert.equal(snapshot?.parsed?.weekly?.usedPercent, 60);
   }));
 
 test('claude usage: a missing weekly line still caches the session line', () =>
@@ -83,7 +83,7 @@ test('claude usage: a missing weekly line still caches the session line', () =>
     });
     assert.equal(snapshot?.ok, true);
     const cached = cacheOf(home);
-    assert.equal(cached.parsed.fiveHour.usedPercent, 28);
+    assert.equal(cached.parsed.fiveHour.usedPercent, 25);
     assert.equal(cached.parsed.weekly, undefined);
     assert.equal(observe(home, sources, 'claude', 'weekly', NOW).state, 'unavailable');
   }));
@@ -129,17 +129,17 @@ const live = (fiveHour: number, weekly?: number): RateLimitInfo => ({
 
 test('claude usage: recordRateLimit creates the cache the scheduler and getUsage both read', () =>
   withHome(async home => {
-    recordRateLimit(home, live(0.08, 0.63), NOW);
+    recordRateLimit(home, live(0.1, 0.6), NOW);
     const cached = cacheOf(home);
     assert.equal(cached.takenAt, NOW);
     assert.equal(cached.ok, true);
-    assert.equal(cached.parsed.fiveHour.usedPercent, 8);
+    assert.equal(cached.parsed.fiveHour.usedPercent, 10);
     assert.equal(cached.parsed.fiveHour.resetsAt, 1795594200);
-    assert.equal(cached.parsed.weekly.usedPercent, 63);
+    assert.equal(cached.parsed.weekly.usedPercent, 60);
     let runs = 0;
     const snapshot = await getClaudeUsage({ run: async () => (runs++, ''), now: NOW + 1000, usageCache: options(home) });
     assert.equal(runs, 0, 'a fresh event snapshot is reused');
-    assert.equal(snapshot?.parsed?.weekly?.usedPercent, 63);
+    assert.equal(snapshot?.parsed?.weekly?.usedPercent, 60);
   }));
 
 test('claude usage: recordRateLimit merges, keeping windows an event omits', () =>
@@ -149,7 +149,7 @@ test('claude usage: recordRateLimit merges, keeping windows an event omits', () 
     const cached = cacheOf(home);
     assert.equal(cached.takenAt, NOW + 5000);
     assert.equal(cached.parsed.fiveHour.usedPercent, 50);
-    assert.equal(cached.parsed.weekly.usedPercent, 66);
+    assert.equal(cached.parsed.weekly.usedPercent, 60);
     assert.match(cached.raw, /Current session/);
   }));
 

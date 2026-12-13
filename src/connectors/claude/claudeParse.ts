@@ -196,7 +196,7 @@ function zonedTime(year: number, month: number, day: number, hour: number, minut
   return wall - offsetAt(first);
 }
 
-/** Parses `Nov 25, 3:09am (America/Toronto)` or a bare `3pm (zone)` into epoch seconds. */
+/** Parses `Nov 25, 3:09am (Europe/Berlin)` or a bare `3pm (zone)` into epoch seconds. */
 function resetSeconds(text: string, now: Date): number | undefined {
   const match = RESET_WHEN.exec(text.trim());
   if (!match) return undefined;
