@@ -41,7 +41,7 @@ test('startup tightens a home created looser, once, without following symlinks',
     mkdirSync(join(home, 'cache'));
     writeFileSync(join(home, 'jobs', 'old-job', 'prompt.txt'), 'secret');
     writeFileSync(join(home, 'config.json'), '{}');
-    symlinkSync(outside, join(home, 'link'));
+    symlinkSync(outside, join(home, 'jobs', 'link'));
     for (const path of [home, join(home, 'jobs'), join(home, 'jobs', 'old-job'), join(home, 'cache')]) chmodSync(path, 0o755);
     for (const path of [join(home, 'jobs', 'old-job', 'prompt.txt'), join(home, 'config.json')]) chmodSync(path, 0o664);
     const logged: string[] = [];
@@ -57,6 +57,25 @@ test('startup tightens a home created looser, once, without following symlinks',
     chmodSync(join(home, 'config.json'), 0o644);
     assert.deepEqual(tightenHome(home, () => assert.fail('logged twice')), []);
     assert.equal(mode(join(home, 'config.json')), 0o644);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('a folder holding entries the store does not own is left alone', posix, () => {
+  const parent = mkdtempSync(join(tmpdir(), 'agents-jobs-private-'));
+  try {
+    const home = join(parent, 'unrelated');
+    mkdirSync(join(home, 'jobs'), { recursive: true });
+    mkdirSync(join(home, 'photos'));
+    writeFileSync(join(home, 'photos', 'a.jpg'), 'x');
+    writeFileSync(join(home, 'jobs', 'b.txt'), 'x');
+    for (const path of [home, join(home, 'jobs'), join(home, 'photos'), join(home, 'photos', 'a.jpg'), join(home, 'jobs', 'b.txt')]) chmodSync(path, 0o755);
+    const logged: string[] = [];
+    assert.deepEqual(tightenHome(home, message => logged.push(message)), []);
+    assert.match(logged[0], /not restricting .*dedicated AGENTS_JOBS_HOME/);
+    for (const path of [home, join(home, 'photos'), join(home, 'photos', 'a.jpg'), join(home, 'jobs', 'b.txt')])
+      assert.equal(mode(path), 0o755, path);
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }
