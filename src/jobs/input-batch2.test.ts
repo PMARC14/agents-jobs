@@ -65,3 +65,22 @@ test('a pending question is answerable while an approval is also pending, and on
     assert.equal(nextJobEvent(previous, { approvalId: 'a1' }), 'question');
   } finally { await manager.dispose(); f.cleanup(); }
 });
+
+test('answering one of two pending inputs leaves the other deliverable to the next watch', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    const owner = (manager as any).owner;
+    const awaitingInput = { qid: 'q1', question: 'q?', askedAt: Date.now() };
+    const pendingApproval = { id: 'a1', kind: 'command', summary: 'run it', requestedAt: Date.now() };
+    manager.store.create(meta(f.home, { id: 'two-inputs', state: 'running', owner, managerId: (manager as any).id, awaitingInput, pendingApproval }), 'fake');
+    writeFileSync(join(manager.store.dir('two-inputs'), 'question.json'), JSON.stringify({ id: 'q1', question: 'q?', askedAt: awaitingInput.askedAt }));
+    const first = await manager.watch('two-inputs', 5, { untilNextEvent: {} });
+    assert.equal(first.event, 'question');
+    // The owner's sampler clears the answered question; the approval is still pending.
+    manager.store.save({ ...manager.store.get('two-inputs'), awaitingInput: undefined }, owner);
+    const second = await manager.watch('two-inputs', 5, { untilNextEvent: { qid: 'q1' } });
+    assert.equal(second.event, 'approval');
+  } finally { await manager.dispose(); f.cleanup(); }
+});
