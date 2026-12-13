@@ -920,7 +920,7 @@ export class JobManager {
         const cancelled = await withLock(this.config.home, () => {
           const job = this.store.get(jobId);
           if (job.state !== 'paused') return terminal(job);
-          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
+          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', awaitingInput: undefined, resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
           return true;
         });
         if (!cancelled) return undefined;
@@ -1952,7 +1952,7 @@ export class JobManager {
       const ended = await withLock(this.config.home, () => {
         const job = this.store.get(jobId);
         if (!((job.state === 'queued' && !job.reserved) || job.state === 'paused')) return false;
-        this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
+        this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', awaitingInput: undefined, resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
         return true;
       });
       if (ended) return this.status(jobId);
@@ -1970,7 +1970,7 @@ export class JobManager {
       // active entry lingers through its usage refresh; end the record itself so it cannot retry.
       if (job.state === 'paused' || (job.state === 'queued' && !job.reserved)) {
         this.store.save(
-          { ...job, state: 'killed', reserved: false, reason: 'cancelled', resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() },
+          { ...job, state: 'killed', reserved: false, reason: 'cancelled', awaitingInput: undefined, resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() },
           this.owner
         );
         return;
