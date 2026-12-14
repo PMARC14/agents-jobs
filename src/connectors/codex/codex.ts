@@ -6,7 +6,7 @@ import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
 import { describeUnresolvedBinary, CODEX_PATH_ENV, type BinaryResolution } from './binaryResolver.js';
 import { CODEX_ENV_PASSTHROUGH, MODELS } from './constants.js';
 import { getCodexVersion, checkMinimumCodexVersion, resolveCodexBinary } from './versionDetection.js';
-import { executeCommand } from '../../server/commandExecutor.js';
+import { executeCommand, executeCommandDetailed } from '../../server/commandExecutor.js';
 import {
   isCodexUnauthenticated,
   codexUsageEnv,
@@ -23,17 +23,47 @@ import { runCommandSync } from '../../jobs/proc.js';
 
 /** stdout of `codex mcp list --json`; null when there is no program to ask (a missing binary); undefined on failure. */
 export type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => string | null | undefined;
+export type AsyncMcpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) => string | null | undefined | Promise<string | null | undefined>;
 const runMcpList: McpListRunner = (exe, cwd, env) => {
   // Whatever CODEX_CLI_PATH resolves to is asked, whatever its file name; tests inject a fake runner.
   // A missing binary cannot run a worker either; the launch reports that error itself.
   if (isAbsolute(exe) && !existsSync(exe)) return null;
   return runCommandSync(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000 });
 };
+const runMcpListAsync: AsyncMcpListRunner = async (exe, cwd, env, signal) => {
+  if (isAbsolute(exe) && !existsSync(exe)) return null;
+  const result = await executeCommandDetailed(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000, signal });
+  return result.ok ? result.stdout : undefined;
+};
 /** build() is synchronous on the server's thread, so a listing is reused for a few minutes. */
 export const MCP_LIST_TTL_MS = 5 * 60_000;
 type ListedServer = { name: string; enabled?: boolean; transport?: { type?: string; command?: string; args?: unknown } };
 const listed = new Map<string, { at: number; servers: ListedServer[] }>();
-export const clearMcpListCache = () => listed.clear();
+const inflight = new Map<string, Promise<ListedServer[] | null>>();
+export const clearMcpListCache = () => { listed.clear(); inflight.clear(); };
+
+function mcpListKey(exe: string, cwd: string, env: NodeJS.ProcessEnv): string {
+  // An edited user or project config invalidates the listing at once.
+  const stamp = [join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'), join(cwd, '.codex', 'config.toml')]
+    .map(file => { try { return String(statSync(file).mtimeMs); } catch { return '-'; } });
+  return [exe, cwd, env.CODEX_HOME ?? '', ...stamp].join('\u0000');
+}
+
+function parseMcpList(output: string | null | undefined): ListedServer[] | null {
+  if (output === null) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(output ?? ''); } catch { parsed = undefined; }
+  if (!Array.isArray(parsed))
+    throw new Error('Could not list Codex MCP servers (`codex mcp list --json` failed); a Codex worker is not started without knowing which servers to disable');
+  return parsed.filter(server => server && typeof server.name === 'string' && server.enabled !== false && server.name !== 'agent_bridge');
+}
+
+function filterMcpServers(servers: ListedServer[], all: boolean): string[] {
+  return servers
+    .filter(server => all || server.name === 'agents' || (server.transport?.type === 'stdio' &&
+      /agents-jobs/i.test([server.transport.command, ...(Array.isArray(server.transport.args) ? server.transport.args : [])].join(' '))))
+    .map(server => server.name);
+}
 
 /**
  * Enabled MCP servers Codex would load for this job that run the `agents` server: named `agents`,
@@ -45,27 +75,51 @@ export const clearMcpListCache = () => listed.clear();
  * worker's own bridge is disabled, because no Codex mode limits what MCP tools do.
  */
 export function orchestratorServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, run: McpListRunner = runMcpList, now = Date.now(), all = false): string[] {
-  // An edited user or project config invalidates the listing at once.
-  const stamp = [join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'), join(cwd, '.codex', 'config.toml')]
-    .map(file => { try { return String(statSync(file).mtimeMs); } catch { return '-'; } });
-  const key = [exe, cwd, env.CODEX_HOME ?? '', ...stamp].join('\u0000');
+  const key = mcpListKey(exe, cwd, env);
   const hit = listed.get(key);
   let servers: ListedServer[];
   if (hit && now - hit.at >= 0 && now - hit.at < MCP_LIST_TTL_MS) servers = hit.servers;
   else {
-    const output = run(exe, cwd, env);
-    if (output === null) return [];
-    let parsed: unknown;
-    try { parsed = JSON.parse(output ?? ''); } catch { parsed = undefined; }
-    if (!Array.isArray(parsed))
-      throw new Error('Could not list Codex MCP servers (`codex mcp list --json` failed); a Codex worker is not started without knowing which servers to disable');
-    servers = parsed.filter(server => server && typeof server.name === 'string' && server.enabled !== false && server.name !== 'agent_bridge');
+    const parsed = parseMcpList(run(exe, cwd, env));
+    if (parsed === null) return [];
+    servers = parsed;
     listed.set(key, { at: now, servers });
   }
-  return servers
-    .filter(server => all || server.name === 'agents' || (server.transport?.type === 'stdio' &&
-      /agents-jobs/i.test([server.transport.command, ...(Array.isArray(server.transport.args) ? server.transport.args : [])].join(' '))))
-    .map(server => server.name);
+  return filterMcpServers(servers, all);
+}
+
+/** Populates the MCP listing cache asynchronously so `build()` never blocks the lock or event loop. */
+async function warmOrchestratorServers(
+  exe: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  run: AsyncMcpListRunner = runMcpListAsync,
+  now = Date.now(),
+  cacheNull = false,
+  signal?: AbortSignal
+): Promise<void> {
+  const key = mcpListKey(exe, cwd, env);
+  const hit = listed.get(key);
+  if (hit && now - hit.at >= 0 && now - hit.at < MCP_LIST_TTL_MS) return;
+  let pending = inflight.get(key);
+  if (!pending) {
+    pending = (async () => {
+      const parsed = parseMcpList(await run(exe, cwd, env, signal));
+      if (parsed !== null || cacheNull) listed.set(key, { at: now, servers: parsed ?? [] });
+      return parsed;
+    })().finally(() => {
+      if (inflight.get(key) === pending) inflight.delete(key);
+    });
+    inflight.set(key, pending);
+  }
+  if (!signal) return void (await pending);
+  // Stop waiting at abort; the process that this call started is killed through the signal.
+  await new Promise<void>((resolveWait, rejectWait) => {
+    const aborted = () => rejectWait(new Error('Codex MCP listing aborted'));
+    if (signal.aborted) return aborted();
+    signal.addEventListener('abort', aborted, { once: true });
+    pending!.then(() => resolveWait(), rejectWait).finally(() => signal.removeEventListener('abort', aborted));
+  });
 }
 
 /**
@@ -130,7 +184,9 @@ export class CodexConnector implements Connector {
     private resolve = resolveCodexBinary,
     private now = () => Date.now(),
     private usageOptions: CodexUsageOptions = {},
-    private mcpList: McpListRunner = runMcpList
+    private mcpList?: AsyncMcpListRunner,
+    /** Tests that replace listServers() set this so prepare() does not run a real listing. */
+    private options: { skipMcpPreparation?: boolean } = {}
   ) {}
 
   private snapshotReason(snapshot: { raw?: unknown } | undefined): string {
@@ -281,9 +337,33 @@ export class CodexConnector implements Connector {
     return job.worktree ? [job.worktree.gitDir] : [];
   }
 
+  private jobWorkerEnv(job: Pick<JobSpec, 'id' | 'finalPath'>): NodeJS.ProcessEnv {
+    // AGENTS_JOBS_HOME lets workerEnv read the configured extra names.
+    // AGENT_JOB_ID marks agy and Claude workers; Codex drops it for MCP servers (see orchestratorServers).
+    return workerEnv(
+      process.env,
+      { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))), AGENT_JOB_ID: job.id },
+      undefined,
+      CODEX_ENV_PASSTHROUGH
+    );
+  }
+
   /** Production asks the Codex CLI; tests inject `mcpList` or override this. */
   listServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, all = false): string[] {
-    return orchestratorServers(exe, cwd, env, this.mcpList, undefined, all);
+    const runner: McpListRunner = (e, c, v) => {
+      const out = this.mcpList ? this.mcpList(e, c, v) : runMcpList(e, c, v);
+      if (out && typeof (out as PromiseLike<unknown>).then === 'function')
+        throw new Error('Async Codex MCP listing was not prepared before build');
+      return out as string | null | undefined;
+    };
+    return orchestratorServers(exe, cwd, env, runner, this.now(), all);
+  }
+
+  async prepare(job: Omit<JobSpec, 'prompt'>, signal?: AbortSignal): Promise<void> {
+    if (this.options.skipMcpPreparation) return;
+    const env = this.jobWorkerEnv(job);
+    const exe = this.resolve().command;
+    await warmOrchestratorServers(exe, job.cwd, env, this.mcpList ?? runMcpListAsync, this.now(), !!this.mcpList, signal);
   }
 
   bridgeConfig(job: JobSpec) {
@@ -295,14 +375,7 @@ export class CodexConnector implements Connector {
   }
 
   build(job: JobSpec) {
-    // AGENTS_JOBS_HOME lets workerEnv read the configured extra names.
-    // AGENT_JOB_ID marks agy and Claude workers; Codex drops it for MCP servers (see orchestratorServers).
-    const env = workerEnv(
-      process.env,
-      { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))), AGENT_JOB_ID: job.id },
-      undefined,
-      CODEX_ENV_PASSTHROUGH
-    );
+    const env = this.jobWorkerEnv(job);
     const exe = this.resolve().command;
     // Read jobs get no user MCP servers: no Codex mode limits what their tools do.
     const guard = disableServerArgs(this.listServers(exe, job.cwd, env, job.mode === 'read'));

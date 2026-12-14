@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWrite } from './store.js';
-import { tryAcquireMutex } from './lock.js';
+import { tryAcquireMutex, tryAcquireMutexSync } from './lock.js';
 import type { JobMeta } from './connector.js';
 import type { ApprovalDecision } from './stdin.js';
 import { publishAnswer } from './bridge.js';
@@ -57,37 +57,83 @@ export function readApproval(dir: string): ApprovalMailbox | undefined {
   }
 }
 
-export function sampleApproval(dir: string, job: JobMeta): boolean {
-  let approval: ApprovalMailbox | undefined;
+function readApprovalSafe(dir: string): { ok: true; value: ApprovalMailbox | undefined } | { ok: false } {
   try {
-    approval = readApproval(dir);
+    return { ok: true, value: readApproval(dir) };
   } catch (error) {
     // A transient read or half-written file means no change this tick; the next sample retries.
     if (
       error instanceof SyntaxError ||
       TRANSIENT_FS_CODES.includes((error as NodeJS.ErrnoException).code ?? '')
     )
-      return false;
+      return { ok: false };
     throw error;
   }
+}
+
+/**
+ * Approvals this process already withdrew, per job folder. Releasing the sampler's own probe of
+ * `approval.lock` closes asynchronously, so an immediate second sample can see the lock as held by
+ * the dead publisher; this keeps a withdrawn approval from being revived if its removal failed.
+ */
+const withdrawn = new Map<string, Set<string>>();
+const withdrawnKey = (approval: ApprovalMailbox) => `${approval.id}@${approval.requestedAt}`;
+
+export function sampleApproval(dir: string, job: JobMeta): boolean {
+  const first = readApprovalSafe(dir);
+  if (!first.ok) return false;
+  const approval = first.value;
   const previous = JSON.stringify([job.pendingApproval, job.approvalReason]);
+  const cleared = withdrawn.get(dir);
+  if (cleared && !approval) withdrawn.delete(dir);
+  if (approval && cleared?.has(withdrawnKey(approval))) {
+    try { rmSync(join(dir, 'approval.json'), { force: true }); }
+    catch { /* A later sample retries removal while pendingApproval stays cleared. */ }
+    job.pendingApproval = undefined;
+    return previous !== JSON.stringify([job.pendingApproval, job.approvalReason]);
+  }
+  const apply = (current: ApprovalMailbox | undefined, held: boolean) => {
+    const answered = current && readAnswerFile(approvalAnswerPath(dir, current.id)) !== undefined;
+    if (answered) {
+      job.pendingApproval = undefined;
+    } else if (
+      current?.timedOut ||
+      (held && current && Date.now() >= current.requestedAt + current.timeoutMs)
+    ) {
+      job.pendingApproval = undefined;
+      job.approvalReason = 'approval_timeout';
+      job.reason = 'approval_timeout';
+    } else if (current && held) {
+      const { id, kind, summary, requestedAt } = current;
+      job.pendingApproval = { id, kind, summary, requestedAt };
+      job.stalled = false;
+      job.stalledSince = undefined;
+    } else {
+      if (current) {
+        // Publisher released the mutex without answering or timing out: withdraw the dead prompt.
+        const key = withdrawnKey(current);
+        withdrawn.set(dir, (withdrawn.get(dir) ?? new Set<string>()).add(key));
+        try { rmSync(join(dir, 'approval.json'), { force: true }); }
+        catch { /* A later sample retries removal while pendingApproval stays cleared. */ }
+      }
+      job.pendingApproval = undefined;
+    }
+  };
   const answered = approval && readAnswerFile(approvalAnswerPath(dir, approval.id)) !== undefined;
-  if (answered) {
-    job.pendingApproval = undefined;
-  } else if (
-    approval &&
-    (approval.timedOut || Date.now() >= approval.requestedAt + approval.timeoutMs)
-  ) {
-    job.pendingApproval = undefined;
-    job.approvalReason = 'approval_timeout';
-    job.reason = 'approval_timeout';
-  } else if (approval) {
-    const { id, kind, summary, requestedAt } = approval;
-    job.pendingApproval = { id, kind, summary, requestedAt };
-    job.stalled = false;
-    job.stalledSince = undefined;
+  if (!approval || answered || approval.timedOut) {
+    apply(approval, false);
   } else {
-    job.pendingApproval = undefined;
+    const mutex = tryAcquireMutexSync(join(dir, 'approval.lock'), dir);
+    if (!mutex) apply(approval, true);
+    else {
+      try {
+        const current = readApprovalSafe(dir);
+        if (!current.ok) return false;
+        apply(current.value, false);
+      } finally {
+        void mutex.release();
+      }
+    }
   }
   return previous !== JSON.stringify([job.pendingApproval, job.approvalReason]);
 }
@@ -144,8 +190,16 @@ export async function requestApproval(
       if (decision !== undefined) return result(decision);
       if (signal?.aborted) {
         // The caller gave up: withdraw the request so the job stops reporting it as pending.
-        try { if (readApproval(dir)?.id === approval.id) rmSync(join(dir, 'approval.json'), { force: true }); }
-        catch { /* The sampler clears it once the lock is released and the file is read again. */ }
+        for (let attempt = 0; attempt < 5; attempt++) {
+          try {
+            if (readApproval(dir)?.id === approval.id) rmSync(join(dir, 'approval.json'), { force: true });
+            break;
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code ?? '';
+            if (!['EBUSY', 'EPERM', 'EACCES'].includes(code) || attempt === 4) break;
+            await sleepMs(50 * (attempt + 1));
+          }
+        }
         return cancelled;
       }
       if (!stillRunning()) return { allow: false, reason: 'Job is no longer running' };

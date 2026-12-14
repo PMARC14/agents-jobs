@@ -223,3 +223,39 @@ test('approve maps a permission prompt to the mailbox and returns the orchestrat
     assert.equal(JSON.parse(((await next) as any).content[0].text).behavior, 'allow');
   } finally { await client.close(); await server.close(); f.cleanup(); }
 });
+
+test('bridge releases its question mutex when question.lock is unreadable during cleanup', async t => {
+  const f = fixture();
+  const dir = join(f.home, 'jobs', 'h7-bridge');
+  mkdirSync(dir, { recursive: true });
+  const p = await peer(f.home, 'h7-bridge');
+  const lockPath = join(dir, 'question.lock');
+  const origRead = fs.readFileSync;
+  let blockLock = true;
+  try {
+    const ask1 = p.client.callTool({ name: 'ask_orchestrator', arguments: { question: 'first?' } });
+    await until(() => existsSync(join(dir, 'question.json')));
+    const qid1 = JSON.parse(readFileSync(join(dir, 'question.json'), 'utf8')).id;
+    t.mock.method(fs, 'readFileSync', (path: any, ...args: any[]) => {
+      if (blockLock && String(path) === lockPath) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return (origRead as any)(path, ...args);
+    });
+    syncBuiltinESMExports();
+    writeFileSync(join(dir, `answer-${qid1}.json`), JSON.stringify({ answer: 'A' }));
+    const reply1: any = await ask1;
+    assert.equal(reply1.content[0].text, 'A');
+
+    blockLock = false;
+    const ask2 = p.client.callTool({ name: 'ask_orchestrator', arguments: { question: 'second?' } });
+    await until(() => existsSync(join(dir, 'question.json')) && JSON.parse(readFileSync(join(dir, 'question.json'), 'utf8')).id !== qid1);
+    const qid2 = JSON.parse(readFileSync(join(dir, 'question.json'), 'utf8')).id;
+    writeFileSync(join(dir, `answer-${qid2}.json`), JSON.stringify({ answer: 'B' }));
+    const reply2: any = await ask2;
+    assert.equal(reply2.content[0].text, 'B');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    await p.close();
+    f.cleanup();
+  }
+});

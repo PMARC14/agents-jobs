@@ -171,6 +171,8 @@ export interface Connector {
   isNoise?(line: string): boolean;
   /** One-line activity summary for a parsed stdout event. Undefined skips the event. */
   activity?(event: unknown): string | undefined;
+  /** Asynchronous preflight run after reserving the job and releasing the machine lock. */
+  prepare?(job: Omit<JobSpec, 'prompt'>, signal?: AbortSignal): Promise<void>;
   build(job: JobSpec): { exe: string; args: string[]; stdin: string; stdinPlan?: StdinPlan; env?: NodeJS.ProcessEnv };
   parse(line: string, stream: 'stdout' | 'stderr'): JobEvent | null;
   sandboxDirs(job: JobSpec): string[];

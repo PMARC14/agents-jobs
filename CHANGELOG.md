@@ -20,6 +20,7 @@ Changes since the fork:
 - Updated Codex CLI compatibility and model catalog; dropped removed model names and approval policies.
 - Renamed to `agents-jobs`: package, state home, `AGENTS_JOBS_*` variables and hook names.
 - CI: Linux lint, build and pack on pull requests; the Windows test suite runs on request.
+- Upgrading: servers still running older code do not write the task `.terminal` marker, so during a rolling upgrade old and new servers are not serialized against each other; restart them together.
 - Package contents: tests, test helpers, source maps and type declarations are not published.
 
 ## Versioning

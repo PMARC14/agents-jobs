@@ -11,6 +11,7 @@ import {
   closeSync,
   readSync,
   fstatSync,
+  statSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -120,6 +121,8 @@ function startsEvent(job: JobMeta, previous?: JobMeta): boolean {
 
 /** How long the idle scan (`JobStore.peek`) is shared. Writes in this process clear it at once. */
 export const PEEK_TTL_MS = 2000;
+/** Marker staging files this old were abandoned by a dead server. */
+const STALE_TASK_TMP_MS = 5 * 60_000;
 const peekCache = new Map<string, { at: number; jobs: JobMeta[] }>();
 /** Write listeners are per home, so a write through any connector's store reaches every watcher. */
 const listenersByHome = new Map<string, Set<TransitionListener>>();
@@ -349,12 +352,32 @@ export class JobStore {
       }
     }
     const tasks = join(this.home, 'tasks');
-    if (!pruned.size || !existsSync(tasks)) return removed;
-    for (const file of readdirSync(tasks).filter(file => file.endsWith('.json'))) {
-      let jobId: string;
-      try { jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId; }
-      catch { continue; }
-      if (pruned.has(jobId)) rmSync(join(tasks, file), { force: true });
+    if (!existsSync(tasks)) return removed;
+    // Terminal-marker staging files (`<taskId>.<uuid>.tmp`) left by a server that died mid-claim.
+    for (const file of readdirSync(tasks)) {
+      if (!/^[a-zA-Z0-9-]+\.[0-9a-f-]{36}\.tmp$/.test(file)) continue;
+      try {
+        if (now - statSync(join(tasks, file)).mtimeMs > STALE_TASK_TMP_MS) rmSync(join(tasks, file), { force: true });
+      } catch { /* Gone already. */ }
+    }
+    if (!pruned.size) return removed;
+    for (const file of readdirSync(tasks)) {
+      if (file.endsWith('.json')) {
+        let jobId: string;
+        try { jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId; }
+        catch { continue; }
+        if (pruned.has(jobId)) {
+          rmSync(join(tasks, file), { force: true });
+          rmSync(join(tasks, `${file.slice(0, -5)}.terminal`), { force: true });
+        }
+      } else if (file.endsWith('.terminal')) {
+        const id = file.slice(0, -'.terminal'.length);
+        let jobId: string | undefined;
+        try { jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId; }
+        catch {}
+        if ((jobId && pruned.has(jobId)) || !existsSync(join(tasks, `${id}.json`)))
+          rmSync(join(tasks, file), { force: true });
+      }
     }
     return removed;
   }

@@ -137,14 +137,9 @@ export async function tryAcquireMutex(
         if (released) return;
         released = true;
         await new Promise<void>(r => {
-          server.close(() => {
-            if (isFileSocket) {
-              try {
-                unlinkSync(address);
-              } catch {}
-            }
-            r();
-          });
+          server.close(() => r());
+          // Unlink only now, synchronously: an unlink in the async close callback could remove the
+          // socket a new publisher bound to this path in between.
           if (isFileSocket) {
             try {
               unlinkSync(address);
@@ -187,14 +182,9 @@ export function tryAcquireMutexSync(key: string, home?: string): MutexHandle | n
         if (released) return;
         released = true;
         await new Promise<void>(r => {
-          server.close(() => {
-            if (isFileSocket) {
-              try {
-                unlinkSync(address);
-              } catch {}
-            }
-            r();
-          });
+          server.close(() => r());
+          // Unlink only now, synchronously: an unlink in the async close callback could remove the
+          // socket a new publisher bound to this path in between.
           if (isFileSocket) {
             try {
               unlinkSync(address);
