@@ -121,7 +121,7 @@ Every agy launch outside `full` passes `--mode` explicitly (R10). The agy termin
 
 ### What a worker can do
 
-The same mode grants different powers per connector. This table is the contract; [ROADMAP.md](https://github.com/PMARC14/agents-jobs/blob/main/ROADMAP.md) lists the open gaps.
+The same mode grants different powers per connector. This table is the contract; [ROADMAP.md](https://github.com/PMARC14/agents-jobs/blob/main/ROADMAP.md) lists open gaps such as Windows sandboxing.
 
 | Mode | Codex | agy | Claude |
 | --- | --- | --- | --- |
@@ -351,7 +351,7 @@ Rerun the installed agy bridge or hook installers when paths or hooks change. Re
 
 | Term | Meaning |
 | --- | --- |
-| Bridge | Worker-facing MCP server (`ask_orchestrator`, `report_progress`; `search_files` for agy `read` jobs). |
+| Bridge | Worker-facing MCP server (`ask_orchestrator`, `report_progress`; `search_files` for agy `read` jobs; `approve` for Claude `on-request` jobs). |
 | Connector | CLI adapter with a tool prefix, model catalog and usage source. |
 | Elicitation | Codex MCP interactive form or URL request surfaced via `agent_answer`. |
 | Job | Persisted queued, running, paused or terminal unit of work and its artifacts. |

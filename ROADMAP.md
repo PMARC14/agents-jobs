@@ -4,7 +4,6 @@ Planned and open work for `agents-jobs`. Behavior lives in the [server reference
 
 ## Open gaps
 
-- **Mode contract:** the per-connector table in [What a worker can do](docs/agents-jobs.md#what-a-worker-can-do) is the contract; gaps are listed there.
 - **Sandboxing on Windows:** Codex and agy sandboxes break Git Bash, so test-running worktree jobs use `trusted`. Whether Codex `trusted` can run inside Codex's own Windows sandbox is untested.
 - **Zombie-only process groups on Linux:** a container whose PID 1 never reaps orphans can leave a finished job's process group made only of zombies. The group still answers liveness probes, so its slot stays reserved until the container reaps them. A `/proc` scan to ignore zombies was tried and dropped: incomplete scans could free a live group.
 - **Clean installs:** install and rollback on a clean machine, a signed-out profile (`health` reports `needs_login`) and a missing CLI (`cli_missing`) need a full pass.
