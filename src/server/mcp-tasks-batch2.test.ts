@@ -347,8 +347,8 @@ test('two servers racing settle() synchronize via an atomic terminal marker and 
   };
 
   try {
-    // Direction 1: Server A claims .terminal first, and inside Server A's writeFile (before <task>.json
-    // updates), Server B runs settle() synchronously — Server B adopts A's winner and writes nothing.
+    // Direction 1: Server B claims .terminal (failed) but cannot write <task>.json; Server A then adopts the
+    // marker instead of publishing its own completion.
     managerA.store.create(meta(f.home, { id: 'race-1', state: 'running', owner: (managerA as any).owner }), 'fake');
     let failGetCountdown = 0;
     let failingB = false;
@@ -363,15 +363,7 @@ test('two servers racing settle() synchronize via an atomic terminal marker and 
       writesB.push(data);
       atomicWrite(file, data);
     });
-    let closedBDuringWrite = false;
-    const serverA = makeServer(managerA, (file, data) => {
-      const parsed = JSON.parse(data);
-      if (parsed.status === 'completed' && !closedBDuringWrite) {
-        closedBDuringWrite = true;
-        serverB.tasks.close();
-      }
-      atomicWrite(file, data);
-    });
+    const serverA = makeServer(managerA);
 
     const follow1 = await serverA.tasks.call('agent_follow', { jobId: 'race-1' });
     const taskId1 = follow1.task.taskId;
@@ -385,27 +377,21 @@ test('two servers racing settle() synchronize via an atomic terminal marker and 
     writesB.length = 0;
 
     managerA.store.write({ ...managerA.store.get('race-1'), state: 'completed', finishedAt: Date.now() });
-    await until(() => serverA.notifications.some(n => n.params.status === 'completed'), 'serverA notifies completed');
-    assert.equal(closedBDuringWrite, true);
-    assert.deepEqual(writesB, [], 'serverB saw the terminal marker and did not overwrite <task>.json');
+    // B claimed the marker with 'failed' before its json write failed, and the marker is kept: it is the answer.
+    await until(() => serverA.notifications.some(n => n.params.status === 'failed'), 'serverA adopts the marker winner');
+    assert.equal(serverA.notifications.some(n => n.params.status === 'completed'), false);
+    assert.deepEqual(writesB, [], 'serverB has not retried yet');
     const file1 = join(f.home, 'tasks', `${taskId1}.json`);
-    assert.equal(JSON.parse(readFileSync(file1, 'utf8')).status, 'completed');
-    assert.equal(existsSync(join(f.home, 'tasks', `${taskId1}.terminal`)), true);
-    assert.equal((await serverA.handle('tasks/get', { taskId: taskId1 })).status, 'completed');
+    assert.equal(JSON.parse(readFileSync(file1, 'utf8')).status, 'working', 'the json lags behind the marker');
+    assert.equal(JSON.parse(readFileSync(join(f.home, 'tasks', `${taskId1}.terminal`), 'utf8')).status, 'failed');
+    assert.equal((await serverA.handle('tasks/get', { taskId: taskId1 })).status, 'failed');
+    serverB.tasks.close(); // its final flush retries the json write with the winning record
+    assert.equal(writesB.length, 1);
+    assert.equal(JSON.parse(readFileSync(file1, 'utf8')).status, 'failed');
 
     // Direction 2: Server A reads 'working' inside settle(), and before Server A writes, Server B
     // claims .terminal and writes 'failed' — Server A loses .terminal, adopts 'failed', and writes nothing.
     managerA.store.create(meta(f.home, { id: 'race-2', state: 'running', owner: (managerA as any).owner }), 'fake');
-    let failGetCountdown2 = 0;
-    let failingB2 = false;
-    managerB.store.get = (id: string) => {
-      if (id === 'race-2' && failGetCountdown2 > 0 && --failGetCountdown2 === 0) throw new Error('serverB watch error');
-      return realGetB(id);
-    };
-    const serverB2 = makeServer(managerB, (file, data) => {
-      if (failingB2) throw new Error('disk full');
-      atomicWrite(file, data);
-    });
     const writesA2: string[] = [];
     const serverA2 = makeServer(managerA, (file, data) => {
       if (JSON.parse(data).status !== 'working') writesA2.push(data);
@@ -415,12 +401,6 @@ test('two servers racing settle() synchronize via an atomic terminal marker and 
     const follow2 = await serverA2.tasks.call('agent_follow', { jobId: 'race-2' });
     const taskId2 = follow2.task.taskId;
     const file2 = join(f.home, 'tasks', `${taskId2}.json`);
-    await serverB2.handle('tasks/get', { taskId: taskId2 });
-    failingB2 = true;
-    failGetCountdown2 = 2;
-    await serverB2.handle('tasks/get', { taskId: taskId2 });
-    await until(() => serverB2.notifications.some(n => n.params.status === 'failed'), 'serverB2 holds unsaved failure');
-    failingB2 = false;
 
     const origRead = fs.readFileSync;
     let interleaveArmed = false;
@@ -429,7 +409,10 @@ test('two servers racing settle() synchronize via an atomic terminal marker and 
       const value = (origRead as any)(path, ...args);
       if (interleaveArmed && !interleaved && String(path) === file2) {
         interleaved = true;
-        serverB2.tasks.close();
+        // Server B wins the race right after A read 'working': marker first, then the json.
+        const winner = { ...JSON.parse(String(value)), status: 'failed', error: 'boom', statusMessage: 'race-2: boom', updatedAt: Date.now() };
+        writeFileSync(join(f.home, 'tasks', `${taskId2}.terminal`), JSON.stringify(winner));
+        atomicWrite(file2, JSON.stringify(winner));
       }
       return value;
     });
@@ -439,7 +422,7 @@ test('two servers racing settle() synchronize via an atomic terminal marker and 
     interleaveArmed = true;
     await until(() => serverA2.notifications.some(n => n.params.status !== 'working'), 'serverA2 settles');
     assert.equal(interleaved, true);
-    assert.deepEqual(writesA2, [], 'serverA2 lost .terminal and never overwrote serverB2');
+    assert.deepEqual(writesA2, [], 'serverA2 lost .terminal and never overwrote the winner');
     assert.equal(JSON.parse(origRead(file2, 'utf8')).status, 'failed');
     assert.equal(serverA2.notifications.some(n => n.params.status === 'failed'), true);
     assert.equal(serverA2.notifications.some(n => n.params.status === 'completed'), false);
@@ -451,5 +434,64 @@ test('two servers racing settle() synchronize via an atomic terminal marker and 
     await managerA.dispose();
     await managerB.dispose();
     f.cleanup();
+  }
+});
+
+test('a failed task json write keeps the terminal marker and a later read finishes the write', async t => {
+  const h = await harness();
+  try {
+    t.mock.method(trafficLog, 'error', () => {});
+    let failing = false;
+    const { tasks, handle } = h.instance(h.attempt(() => failing));
+    const launch = await tasks.call('codex_agent', { prompt: 'work' });
+    const taskId = launch.task.taskId;
+    failing = true;
+    h.finish();
+    await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
+    const marker = join(h.f.home, 'tasks', `${taskId}.terminal`);
+    assert.equal(existsSync(marker), true, 'the marker survives the failed json write');
+    assert.equal(JSON.parse(readFileSync(join(h.f.home, 'tasks', `${taskId}.json`), 'utf8')).status, 'working');
+    failing = false;
+    assert.equal((await handle('tasks/get', { taskId })).status, 'completed');
+    assert.equal(JSON.parse(readFileSync(join(h.f.home, 'tasks', `${taskId}.json`), 'utf8')).status, 'completed', 'the retry wrote the json');
+    assert.equal(existsSync(marker), true);
+  } finally { await h.cleanup(); }
+});
+
+test('an unreadable terminal marker is logged once and the task json is written instead', async t => {
+  const h = await harness();
+  try {
+    const logged: unknown[][] = [];
+    t.mock.method(trafficLog, 'error', (...args: unknown[]) => { logged.push(args); });
+    const { tasks, handle } = h.instance();
+    const launch = await tasks.call('codex_agent', { prompt: 'work' });
+    const taskId = launch.task.taskId;
+    writeFileSync(join(h.f.home, 'tasks', `${taskId}.terminal`), '{ not json');
+    h.finish();
+    await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
+    assert.equal(JSON.parse(readFileSync(join(h.f.home, 'tasks', `${taskId}.json`), 'utf8')).status, 'completed');
+    assert.equal((await handle('tasks/get', { taskId })).status, 'completed');
+    assert.equal(logged.filter(args => args[0] === 'tasks/terminal-marker').length, 1, 'logged once');
+  } finally { await h.cleanup(); }
+});
+
+test('a filesystem without hard links still claims the terminal marker exclusively', async t => {
+  const h = await harness();
+  const origLink = fs.linkSync;
+  try {
+    t.mock.method(trafficLog, 'error', () => {});
+    const { tasks, handle } = h.instance();
+    const launch = await tasks.call('codex_agent', { prompt: 'work' });
+    const taskId = launch.task.taskId;
+    (fs as any).linkSync = () => { throw Object.assign(new Error('no links'), { code: 'EPERM' }); };
+    syncBuiltinESMExports();
+    h.finish();
+    await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
+    assert.equal(JSON.parse(readFileSync(join(h.f.home, 'tasks', `${taskId}.terminal`), 'utf8')).status, 'completed');
+    assert.equal((await handle('tasks/get', { taskId })).status, 'completed');
+  } finally {
+    (fs as any).linkSync = origLink;
+    syncBuiltinESMExports();
+    await h.cleanup();
   }
 });

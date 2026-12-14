@@ -1,4 +1,4 @@
-import { existsSync, linkSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -174,11 +174,17 @@ export function registerMcpTasks(
     if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new McpError(ErrorCode.InvalidParams, 'Invalid task id');
     return join(directory, `${id}.terminal`);
   };
+  let unreadableLogged = false;
   const readTerminal = (id: string): EventTask | undefined => {
     try {
       const record: EventTask = JSON.parse(readFileSync(terminalPath(id), 'utf8'));
       if (record.taskId === id && record.status !== 'working') return record;
-    } catch { /* Absent or unreadable. */ }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !unreadableLogged) {
+        unreadableLogged = true;
+        trafficLog.error('tasks/terminal-marker', error); // Present but unusable: the task json stays authoritative.
+      }
+    }
     return undefined;
   };
   const save = (record: EventTask) => {
@@ -206,11 +212,21 @@ export function registerMcpTasks(
     const temp = join(directory, `${candidate.taskId}.${randomUUID()}.tmp`);
     writeFileSync(temp, JSON.stringify(candidate), { flag: 'wx', mode: PRIVATE_FILE });
     try {
-      linkSync(temp, marker);
+      try {
+        linkSync(temp, marker);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EEXIST') return { won: false, winner: readTerminal(candidate.taskId) };
+        // Filesystems without hard links: an exclusive create is still an atomic create-if-absent.
+        if (!['EPERM', 'ENOTSUP', 'ENOSYS', 'EXDEV'].includes(code ?? '')) throw error;
+        try {
+          writeFileSync(marker, JSON.stringify(candidate), { flag: 'wx', mode: PRIVATE_FILE });
+        } catch (fallback) {
+          if ((fallback as NodeJS.ErrnoException).code !== 'EEXIST') throw fallback;
+          return { won: false, winner: readTerminal(candidate.taskId) };
+        }
+      }
       return { won: true };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      return { won: false, winner: readTerminal(candidate.taskId) };
     } finally {
       rmSync(temp, { force: true });
     }
@@ -232,7 +248,17 @@ export function registerMcpTasks(
       return false;
     }
     if (disk.status !== 'working') {
+      const unwritten = unsaved.has(record.taskId);
       adopt(record, disk);
+      if (unwritten) {
+        // Our marker won but the task json never caught up; retry that write.
+        try {
+          save(record);
+        } catch (error) {
+          trafficLog.error('tasks/save', error);
+          keep(record);
+        }
+      }
       return false;
     }
     const candidate: EventTask = { ...record, ...next };
@@ -252,24 +278,36 @@ export function registerMcpTasks(
         adopt(record, winner);
         return false;
       }
-      const reread = read(record.taskId);
+      let reread: EventTask;
+      try {
+        reread = read(record.taskId);
+      } catch (error) {
+        if (throwOnWriteError) throw error;
+        trafficLog.error('tasks/reconcile', error);
+        Object.assign(record, next);
+        keep(record);
+        return false;
+      }
       if (reread.status !== 'working') {
         adopt(record, reread);
         return false;
       }
-      const conflict = new Error(`Task ${record.taskId} already claimed terminal status`);
-      if (throwOnWriteError) throw conflict;
-      trafficLog.error('tasks/save', conflict);
-      Object.assign(record, next);
-      keep(record);
-      return false;
+      // An unreadable marker is ignored by read(), so the task json stays authoritative: write it directly.
+      if (!existsSync(terminalPath(record.taskId))) {
+        const conflict = new Error(`Task ${record.taskId} already claimed terminal status`);
+        if (throwOnWriteError) throw conflict;
+        trafficLog.error('tasks/save', conflict);
+        Object.assign(record, next);
+        keep(record);
+        return false;
+      }
     }
     try {
       save(candidate);
       Object.assign(record, next);
       return true;
     } catch (error) {
-      try { unlinkSync(terminalPath(record.taskId)); } catch {}
+      // Keep the marker: read() prefers it over a working json, so the result is already durable.
       if (throwOnWriteError) throw error;
       trafficLog.error('tasks/save', error);
       Object.assign(record, next);
