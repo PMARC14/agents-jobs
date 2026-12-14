@@ -32,7 +32,7 @@ test('malformed question claims expire after thirty minutes, while fresh claims 
   } finally { releaseQuestion(f.home, 'other'); f.cleanup(); }
 });
 
-test('H7: releaseQuestionAsync and releaseQuestion release local mutex on unreadable claim and retry transient removal errors', async t => {
+test('releaseQuestionAsync and releaseQuestion release local mutex on unreadable claim and retry transient removal errors', async t => {
   const f = fixture();
   const lockPath = join(f.home, 'question.lock');
   const origRead = fs.readFileSync;

@@ -224,7 +224,7 @@ test('approve maps a permission prompt to the mailbox and returns the orchestrat
   } finally { await client.close(); await server.close(); f.cleanup(); }
 });
 
-test('H7: bridge releases its question mutex when question.lock is unreadable during cleanup', async t => {
+test('bridge releases its question mutex when question.lock is unreadable during cleanup', async t => {
   const f = fixture();
   const dir = join(f.home, 'jobs', 'h7-bridge');
   mkdirSync(dir, { recursive: true });
