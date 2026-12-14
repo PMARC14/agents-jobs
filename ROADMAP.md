@@ -8,6 +8,10 @@ Planned and open work for `agents-jobs`. Behavior lives in the [server reference
 - **Sandboxing on Windows:** Codex and agy sandboxes break Git Bash, so test-running worktree jobs use `trusted`. Whether Codex `trusted` can run inside Codex's own Windows sandbox is untested.
 - **Zombie-only process groups on Linux:** a container whose PID 1 never reaps orphans can leave a finished job's process group made only of zombies. The group still answers liveness probes, so its slot stays reserved until the container reaps them. A `/proc` scan to ignore zombies was tried and dropped: incomplete scans could free a live group.
 - **Clean installs:** install and rollback on a clean machine, a signed-out profile (`health` reports `needs_login`) and a missing CLI (`cli_missing`) need a full pass.
+- **Windows cleanup budget:** sequential process probes can outlast the 30-second cleanup budget under host load; the outer deadline then reports unconfirmed cleanup before verification ends. Tuning is open.
+- **Low-level lock errors:** `readDecision` and `expireQuestion` propagate transient lock errors to direct callers; the bridge and manager retry them.
+- **Resumed-job watches:** a watch of a resumed job carries the prior job's answered-input filter. No collision with generated question IDs is known.
+- **agy tool steps:** tool-step handling skips inline approval sampling; the 500 ms pump still samples approvals.
 
 ## Next work
 
