@@ -42,7 +42,7 @@ import {
   type RunningProcess,
   runCommand,
 } from './proc.js';
-import { createWorktree, collectWorktree, mainCheckoutState, diffMainCheckout, type MainCheckoutState } from './worktree.js';
+import { createWorktree, collectWorktree, discardWorktree, mainCheckoutState, diffMainCheckout, type MainCheckoutState } from './worktree.js';
 import { WakeHold } from './wakehold.js';
 import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
@@ -609,7 +609,13 @@ export class JobManager {
           if (from?.state === 'paused') this.supersede(from, id);
         }
       };
-      create();
+      try {
+        create();
+      } catch (error) {
+        // The re-checks inside create() run after createWorktree: never leave that worktree behind.
+        if (worktree) await discardWorktree(worktree, this.config.home).catch(() => undefined);
+        throw error;
+      }
       // Promotion is asynchronous; returning queued also covers spawn-in-progress.
       void this.pump().catch(error => this.logger.warn('Job queue error', error));
       let schedule: ReturnType<typeof advisory> | undefined;
@@ -628,6 +634,13 @@ export class JobManager {
   }
 
   private assertHandoffSource(job: JobMeta): void {
+    // Two continuations of one source would resume the same native session twice.
+    if (job.reason === 'superseded')
+      throw new Error(`handoffFrom job was superseded by ${job.supersededBy ?? 'another job'}; hand off from that job instead`);
+    const continuation = this.store.list().find(other =>
+      other.id !== job.id && !terminal(other) && other.handoffFrom === job.id);
+    if (continuation)
+      throw new Error(`handoffFrom job already continues in ${continuation.id}; hand off from that job, or stop it first`);
     if (!terminal(job) && job.state !== 'paused')
       throw new Error('handoffFrom must name a stopped, paused or failed job');
     if (job.reserved)

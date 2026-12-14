@@ -193,6 +193,14 @@ async function removeWorktree(group: Awaited<ReturnType<typeof gitGroup>>, root:
   }
 }
 
+/** Removes a worktree and branch this server just created and has not recorded in any job. */
+export async function discardWorktree(worktree: Worktree, home = readConfig().home): Promise<void> {
+  const group = await gitGroup(worktree.root, home);
+  await removeWorktree(group, worktree.root, worktree.path).catch(() => undefined);
+  await group.text(worktree.root, 'branch', '-D', worktree.branch).catch(() => undefined);
+  await group.text(worktree.root, 'worktree', 'prune').catch(() => undefined);
+}
+
 export function sanitizeLabel(label = 'job'): string {
   return (
     label
