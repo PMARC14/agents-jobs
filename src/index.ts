@@ -18,7 +18,7 @@ if (process.argv[2] === 'hook' && process.argv[3] === 'agy-pretool') {
     import('@modelcontextprotocol/sdk/server/stdio.js'),
     import('@modelcontextprotocol/sdk/types.js'),
   ]);
-  const server = new Server({ name: 'agents', version: '2.6.0' }, { capabilities: { tools: {} } });
+  const server = new Server({ name: 'agents', version: '3.0.0' }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
   server.setRequestHandler(CallToolRequestSchema, async () => {
     throw new McpError(
