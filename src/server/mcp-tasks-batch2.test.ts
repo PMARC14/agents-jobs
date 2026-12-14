@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -466,12 +466,40 @@ test('an unreadable terminal marker is logged once and the task json is written 
     const { tasks, handle } = h.instance();
     const launch = await tasks.call('codex_agent', { prompt: 'work' });
     const taskId = launch.task.taskId;
-    writeFileSync(join(h.f.home, 'tasks', `${taskId}.terminal`), '{ not json');
+    const marker = join(h.f.home, 'tasks', `${taskId}.terminal`);
+    writeFileSync(marker, '{ not json');
+    // Old enough that it cannot be a winner still writing it.
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(marker, old, old);
     h.finish();
     await until(() => h.notifications.some(n => n.params.status === 'completed'), 'the completion notice');
     assert.equal(JSON.parse(readFileSync(join(h.f.home, 'tasks', `${taskId}.json`), 'utf8')).status, 'completed');
     assert.equal((await handle('tasks/get', { taskId })).status, 'completed');
     assert.equal(logged.filter(args => args[0] === 'tasks/terminal-marker').length, 1, 'logged once');
+  } finally { await h.cleanup(); }
+});
+
+test('a young unreadable terminal marker is not overwritten until it ages', async t => {
+  const h = await harness();
+  try {
+    t.mock.method(trafficLog, 'error', () => {});
+    const { tasks, handle } = h.instance();
+    const launch = await tasks.call('codex_agent', { prompt: 'work' });
+    const taskId = launch.task.taskId;
+    const marker = join(h.f.home, 'tasks', `${taskId}.terminal`);
+    const json = join(h.f.home, 'tasks', `${taskId}.json`);
+    // A winner on a filesystem without hard links has created the marker but not yet written it.
+    writeFileSync(marker, '');
+    h.finish();
+    await until(() => h.manager.store.get('observed').state === 'completed', 'the job finished');
+    // Several 20 ms task polls run; none may overwrite while the marker is young.
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(JSON.parse(readFileSync(json, 'utf8')).status, 'working', 'a young marker is not overwritten');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(marker, old, old);
+    // The kept result is retried on the next read.
+    await handle('tasks/get', { taskId });
+    assert.equal(JSON.parse(readFileSync(json, 'utf8')).status, 'completed', 'the json is written once the marker ages');
   } finally { await h.cleanup(); }
 });
 

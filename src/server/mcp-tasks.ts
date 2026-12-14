@@ -1,4 +1,4 @@
-import { existsSync, linkSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -30,6 +30,8 @@ export const MODERN_PROTOCOL = '2026-07-28';
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
 const CLIENT_META = 'io.modelcontextprotocol/clientCapabilities';
 const POLL_MS = 15000;
+/** How long an unreadable terminal marker is treated as a winner still writing it (or briefly locked) before the json wins. */
+const UNREADABLE_MARKER_GRACE_MS = 5000;
 export const taskCapabilities = { list: {}, cancel: {}, requests: { tools: { call: {} } } };
 const modern = (params: any) => params?._meta?.[VERSION_META] === MODERN_PROTOCOL;
 const supportsTask = (prefix: string | readonly string[], name: string): boolean =>
@@ -292,7 +294,15 @@ export function registerMcpTasks(
         adopt(record, reread);
         return false;
       }
-      // An unreadable marker is ignored by read(), so the task json stays authoritative: write it directly.
+      // An unreadable marker is ignored by read(), so the task json stays authoritative: write it
+      // directly, but only once the marker is old enough that it is not a winner mid-write (the wx
+      // fallback creates it before its content lands) or a briefly locked file. Retry until then.
+      const markerAge = (() => { try { return Date.now() - statSync(terminalPath(record.taskId)).mtimeMs; } catch { return undefined; } })();
+      if (markerAge !== undefined && markerAge < UNREADABLE_MARKER_GRACE_MS) {
+        Object.assign(record, next);
+        keep(record);
+        return false;
+      }
       if (!existsSync(terminalPath(record.taskId))) {
         const conflict = new Error(`Task ${record.taskId} already claimed terminal status`);
         if (throwOnWriteError) throw conflict;
