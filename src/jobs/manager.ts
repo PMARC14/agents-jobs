@@ -166,7 +166,7 @@ type ControlRequest = {
   requestedAt: number;
   expiresAt: number;
 } & ({ kind: 'stop' } | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision });
-type ControlAck = { id: string; status: 'applied' | 'expired' | 'mismatch' | 'error'; error?: string; ackedAt: number };
+type ControlAck = { id: string; status: 'applied' | 'expired' | 'mismatch' | 'error'; error?: string; ackedAt: number; expiresAt?: number };
 type ControlBody = { kind: 'stop' } | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision };
 /** A request older than its caller's wait is void: the caller has already reported failure. */
 const CONTROL_STOP_WAIT_MS = KILL_TIMEOUT_MS + 5000;
@@ -938,6 +938,10 @@ export class JobManager {
         });
         if (!cancelled) return undefined;
       } else if (!terminal(current) && current.state !== 'paused') return undefined;
+      if (body.kind !== 'stop') {
+        const ack = acked();
+        if (ack) { withdraw(); return answer(ack); }
+      }
       withdraw();
       dropAck();
       if (body.kind === 'stop') return { id, status: 'applied', ackedAt: Date.now() };
@@ -951,10 +955,12 @@ export class JobManager {
       const done = await ended(current);
       if (done) return done;
       if (tick % 8 === 7 && current.owner && !(await ownerAlive(current.owner))) {
+        const lateAck = acked();
+        if (lateAck) { withdraw(); return answer(lateAck); }
         withdraw();
         throw new Error('The owning server stopped before applying the request; check agent_status');
       }
-      await sleep(250);
+      await this.sleep(250);
     }
     withdraw();
     const late = acked();
@@ -1002,7 +1008,7 @@ export class JobManager {
           let settled = false;
           try { settled = request.kind === 'stop' && result.status === 'applied' && terminal(this.store.get(jobId)); } catch { /* Pruned. */ }
           if (!settled) {
-            try { atomicWrite(ackFile, JSON.stringify({ id, ...result, ackedAt: Date.now() } satisfies ControlAck)); }
+            try { atomicWrite(ackFile, JSON.stringify({ id, ...result, ackedAt: Date.now(), expiresAt: request.expiresAt } satisfies ControlAck)); }
             catch (error) { this.logger.warn(`Job ${jobId} control ack failed`, error); }
           }
           try { unlinkSync(file); } catch { /* Gone already. */ }
@@ -1011,15 +1017,27 @@ export class JobManager {
   }
 
   /**
-   * Drops control files a caller never collected (it gave up or died): the old ones when a job launches,
-   * all of them when it ends or settles, since no request can apply to a job that has no process.
+   * Drops control files a caller never collected (it gave up or died): expired files when a job
+   * launches or settles, plus uncollected requests at settlement; fresh acks stay until collected or expired.
    */
   private sweepControl(jobId: string, all = false): void {
     const dir = this.controlDir(jobId);
+    const now = Date.now();
     try {
       for (const name of readdirSync(dir)) {
         const file = join(dir, name);
-        try { if (all || Date.now() - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000) unlinkSync(file); } catch { /* Gone already. */ }
+        try {
+          if (name.endsWith('.ack.json')) {
+            let expired: boolean | undefined;
+            try {
+              const ack = JSON.parse(readFileSync(file, 'utf8')) as Partial<ControlAck>;
+              if (Number.isFinite(ack.expiresAt)) expired = now >= ack.expiresAt!;
+            } catch { /* Fall back to mtime age when unreadable or unparseable. */ }
+            if (expired ?? now - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000) unlinkSync(file);
+          } else if ((all && name.endsWith('.json')) || now - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000) {
+            unlinkSync(file);
+          }
+        } catch { /* Gone already. */ }
       }
     } catch { /* No control folder. */ }
     if (all) this.handledControl.delete(jobId);

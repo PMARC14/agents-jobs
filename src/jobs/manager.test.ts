@@ -1017,7 +1017,7 @@ test('Review 4: a request that lingers after its ack is collected is not applied
   } finally { await owner.dispose(); f.cleanup(); }
 });
 
-test('Review 4: a stop that ends the job and an approval nobody collects leave no ack behind', async () => {
+test('Review 4: a stop that ends the job writes no ack, and settlement sweeps expired acks while keeping fresh ones', async () => {
   const f = fixture();
   const owner = new JobManager(fakeConnector(f.script), f.config);
   try {
@@ -1029,7 +1029,7 @@ test('Review 4: a stop that ends the job and an approval nobody collects leave n
       const stored = owner.store.get(jobId);
       const dir = join(owner.store.dir(jobId), 'control');
       mkdirSync(dir, { recursive: true });
-      const send = (body: object) => writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, ...body, targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now(), expiresAt: Date.now() + 60000 }));
+      const send = (body: object, expiresAt = Date.now() + 60000) => writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, ...body, targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now(), expiresAt }));
       return { jobId, dir, send };
     };
     // The caller of this stop is gone, so nobody reads an ack.
@@ -1038,14 +1038,102 @@ test('Review 4: a stop that ends the job and an approval nobody collects leave n
     await until(() => owner.store.get(stopped.jobId).state === 'killed');
     await until(() => !existsSync(join(stopped.dir, 's1.json')));
     assert.deepEqual(readdirSync(stopped.dir), [], 'a stop that ended the job writes no ack');
-    // An approval request is acked while the job runs; the caller died, so settling sweeps the ack.
+    // A fresh ack stays across settlement until its caller collects it or its deadline passes; an expired ack is swept.
     const approving = await run('p1');
     approving.send({ kind: 'approval', approvalId: 'nope', decision: 'accept' });
-    await until(() => existsSync(join(approving.dir, 'p1.ack.json')), 'approval request acked');
+    const stored = owner.store.get(approving.jobId);
+    writeFileSync(join(approving.dir, 'p2.json'), JSON.stringify({ id: 'p2', kind: 'approval', approvalId: 'nope', decision: 'accept', targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now() - 60000, expiresAt: Date.now() - 1 }));
+    await until(() => existsSync(join(approving.dir, 'p1.ack.json')) && existsSync(join(approving.dir, 'p2.ack.json')), 'approval requests acked');
     writeFileSync(gate, '');
     await until(() => owner.store.get(approving.jobId).state === 'completed');
-    assert.deepEqual(readdirSync(approving.dir), []);
+    assert.deepEqual(readdirSync(approving.dir), ['p1.ack.json']);
   } finally { await owner.dispose(); f.cleanup(); }
+});
+
+test('L8: foreign approval ack survives fast settlement and terminal-state recheck', async () => {
+  const f = fixture();
+  const script = join(f.home, 'approval-worker.cjs');
+  writeFileSync(script, `
+    console.log(JSON.stringify({ approval: 'a1' }));
+    require('node:readline').createInterface({ input: process.stdin }).on('line', () => {
+      console.log(JSON.stringify({ final: 'done' }));
+      process.exit(0);
+    });
+  `);
+  const connector = () => ({
+    ...fakeConnector(script),
+    capabilities: { steering: 'none' as const, approvals: 'native' as const, resume: true },
+    build: () => ({
+      exe: process.execPath,
+      args: [script],
+      stdin: '',
+      stdinPlan: (context: any) => {
+        const handler: any = (line: string) => {
+          const msg = JSON.parse(line);
+          if (msg.approval) context.emit({ pendingApproval: { id: msg.approval, kind: 'commandExecution', summary: 'run', requestedAt: Date.now() } });
+          if (msg.final) { context.emit({ final: msg.final }); return { done: true }; }
+        };
+        handler.onRespond = (decision: string, approvalId?: string | number) => {
+          assert.equal(approvalId, 'a1');
+          context.emit({ pendingApproval: null });
+          return { write: decision + '\n', close: true };
+        };
+        return handler;
+      },
+    }),
+  });
+  let releasePoll!: () => void;
+  let onPoll!: () => void;
+  const pollGate = new Promise<void>(resolve => { releasePoll = resolve; });
+  const paused = new Promise<void>(resolve => { onPoll = resolve; });
+  const owner = new JobManager(connector(), f.config);
+  const other = new JobManager(connector(), f.config, undefined, {
+    sleep: () => { onPoll(); return pollGate; },
+  });
+  const instantOther = new JobManager(connector(), f.config);
+  try {
+    await owner.initialize();
+    await other.initialize();
+    await instantOther.initialize();
+
+    // Case 1: owner applies approval, writes ack and settles while the foreign caller is paused between polls.
+    const { jobId } = await owner.start({ cwd: f.home, prompt: 'go', approvals: 'on-request' });
+    await until(() => owner.store.get(jobId).state === 'running' && owner.store.get(jobId).pendingApproval?.id === 'a1');
+    const pending = other.respond(jobId, 'accept', 'a1');
+    await paused;
+    await until(() => owner.store.get(jobId).state === 'completed');
+    const controlDir = join(owner.store.dir(jobId), 'control');
+    assert.equal(readdirSync(controlDir).some(name => name.endsWith('.ack.json')), true, 'fresh ack is preserved across settlement');
+    releasePoll();
+    assert.deepEqual(await pending, { responded: true });
+    assert.deepEqual(readdirSync(controlDir), [], 'caller collected its ack');
+
+    // Case 2: owner writes ack and settles after caller checked acked() and right before store.get() reads terminal state.
+    const dir = await foreignRunning(f, instantOther, 'race-after-ack', { pendingApproval: approval });
+    const get = instantOther.store.get.bind(instantOther.store);
+    let raced = false;
+    instantOther.store.get = (id: string) => {
+      if (id === 'race-after-ack' && !raced && existsSync(dir)) {
+        const reqName = readdirSync(dir).find(name => name.endsWith('.json') && !name.endsWith('.ack.json'));
+        if (reqName) {
+          raced = true;
+          const reqId = reqName.slice(0, -5);
+          writeFileSync(join(dir, `${reqId}.ack.json`), JSON.stringify({ id: reqId, status: 'applied', ackedAt: Date.now(), expiresAt: Date.now() + 60000 }));
+          instantOther.store.write({ ...get(id), state: 'completed', pendingApproval: undefined, finishedAt: Date.now() });
+        }
+      }
+      return get(id);
+    };
+    assert.deepEqual(await instantOther.respond('race-after-ack', 'accept', approval.id), { responded: true });
+    assert.equal(raced, true);
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    releasePoll?.();
+    await owner.dispose();
+    await other.dispose();
+    await instantOther.dispose();
+    f.cleanup();
+  }
 });
 
 test('Review 5: an approval that expired before the owner applied it is acked expired, not mismatch', async () => {
