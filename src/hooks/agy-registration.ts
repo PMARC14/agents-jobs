@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { accessSync, constants, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 
@@ -18,6 +18,26 @@ export function agyHookCommand(hooksPath = agyHooksPath()) {
     return relative(dirname(resolvedHooks), agyShimPath().replace(/\.mjs$/, '.cmd'));
   const quote = (value: string) => `'${value.replace(/'/g, `'"'"'`)}'`;
   return `${quote(process.execPath)} ${quote(agyShimPath())}`;
+}
+
+function isRunnableFile(path: string, mode = constants.R_OK): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hookFilesRunnable(resolvedHooksPath: string, command: string): boolean {
+  const shim = agyShimPath();
+  if (!isRunnableFile(shim)) return false;
+  if (process.platform === 'win32') {
+    const launcher = resolve(dirname(resolvedHooksPath), command);
+    return isRunnableFile(launcher);
+  }
+  return isRunnableFile(process.execPath, constants.X_OK);
 }
 
 export function requireAgyHook(path: string, timeoutMin: number) {
@@ -41,11 +61,12 @@ export function requireAgyHook(path: string, timeoutMin: number) {
             (handler?.type === undefined || handler.type === 'command') &&
             handler?.command === agyHookCommand(resolvedPath) &&
             Number.isSafeInteger(handler.timeout) &&
-            handler.timeout >= timeoutMin * 60
+            handler.timeout >= timeoutMin * 60 &&
+            hookFilesRunnable(resolvedPath, handler.command)
         )
     );
   if (!installed)
     throw new Error(
-      'agy approvals: on-request requires the PreToolUse hook with a sufficient timeout; run bash scripts/install-agy-hooks.sh (default ceiling 1440 minutes)'
+      'agy PreToolUse hook (with runnable launcher, shim and sufficient timeout) is required for on-request approvals and for read jobs when other MCP servers are configured; run bash scripts/install-agy-hooks.sh (default ceiling 1440 minutes)'
     );
 }

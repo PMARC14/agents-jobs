@@ -21,6 +21,7 @@ import { JobStore } from '../../jobs/store.js';
 import { fixture, meta, until } from '../../jobs/test-helpers.js';
 import {
   agyHookCommand,
+  agyShimPath,
   AGY_HOOK_TIMEOUT_SEC,
   requireAgyHook,
 } from '../../hooks/agy-registration.js';
@@ -51,6 +52,10 @@ const outsideEdit = (home: string) =>
 function setup() {
   const f = fixture();
   const hooksConfigPath = join(f.home, 'hooks.json');
+  const shimPath = agyShimPath();
+  mkdirSync(dirname(shimPath), { recursive: true });
+  writeFileSync(shimPath, '// test shim\n');
+  if (process.platform === 'win32') writeFileSync(shimPath.replace(/\.mjs$/, '.cmd'), '@echo off\r\n');
   writeFileSync(
     hooksConfigPath,
     JSON.stringify({
@@ -940,6 +945,84 @@ test('read launches need the hook only when agy loads other MCP servers', () => 
     writeFileSync(mcpConfigPath, '{ "mcpServers": { "docs": {}, } }');
     assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/, 'an unparseable config counts as having servers');
   } finally {
+    f.cleanup();
+  }
+});
+
+test('read launches with user MCP servers fail before spawn if the hook shim or launcher is missing or not a file', async () => {
+  const f = fixture();
+  const prevShim = process.env.AGY_HOOKS_SHIM_PATH;
+  const shim = join(f.home, 'h1-shim', 'agy-pretool.mjs');
+  const launcher = shim.replace(/\.mjs$/, '.cmd');
+  const hooksConfigPath = join(f.home, 'hooks.json');
+  const mcpConfigPath = join(f.home, 'mcp.json');
+  const ranMarker = join(f.home, 'worker-ran');
+  process.env.AGY_HOOKS_SHIM_PATH = shim;
+  try {
+    mkdirSync(dirname(shim), { recursive: true });
+    writeFileSync(shim, '// shim\n');
+    if (process.platform === 'win32') writeFileSync(launcher, '@echo off\r\n');
+    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { agents: {}, docs: {} } }));
+    writeFileSync(
+      hooksConfigPath,
+      JSON.stringify({
+        'agents-jobs-approvals': {
+          enabled: true,
+          PreToolUse: [
+            { matcher: '*', hooks: [{ type: 'command', command: agyHookCommand(hooksConfigPath), timeout: AGY_HOOK_TIMEOUT_SEC }] },
+          ],
+        },
+      })
+    );
+
+    const agy = new AgyConnector({ hooksConfigPath, mcpConfigPath });
+    agy.detect = async () => ({ available: true, exe: process.execPath });
+    const realBuild = agy.build.bind(agy);
+    agy.build = job => ({
+      ...realBuild(job),
+      exe: process.execPath,
+      args: [f.script, ranMarker],
+    });
+    writeFileSync(
+      f.script,
+      `require('node:fs').writeFileSync(process.argv[2], 'ran'); console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }));`
+    );
+
+    // Deleting the shim refuses launch at validation time.
+    unlinkSync(shim);
+    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+
+    // A directory in place of the shim also fails.
+    mkdirSync(shim);
+    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+    rmdirSync(shim);
+    writeFileSync(shim, '// shim\n');
+
+    if (process.platform === 'win32') {
+      unlinkSync(launcher);
+      assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+      writeFileSync(launcher, '@echo off\r\n');
+    }
+
+    // Deleting the shim after queuing refuses before spawn in launch().
+    const manager = new JobManager(agy, f.config);
+    try {
+      await manager.initialize();
+      const job = meta(f.home, { id: 'queued-read', connector: 'agy', mode: 'read', approvals: 'never', state: 'queued' });
+      manager.store.create(job, 'inspect');
+      unlinkSync(shim);
+      await (manager as unknown as { pump(): Promise<void> }).pump();
+      const saved = manager.store.get(job.id);
+      assert.equal(saved.state, 'failed');
+      assert.equal(saved.reason, 'spawn_error');
+      assert.match(saved.error ?? '', /install-agy-hooks.sh/);
+      assert.equal(existsSync(ranMarker), false);
+    } finally {
+      await manager.dispose();
+    }
+  } finally {
+    if (prevShim === undefined) delete process.env.AGY_HOOKS_SHIM_PATH;
+    else process.env.AGY_HOOKS_SHIM_PATH = prevShim;
     f.cleanup();
   }
 });
