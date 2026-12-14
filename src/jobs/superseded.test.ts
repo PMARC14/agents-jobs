@@ -62,7 +62,7 @@ for (const action of ['requeue', 'send'] as const) {
   });
 }
 
-for (const link of ['requeuedFrom', 'followUpOf'] as const) {
+for (const link of ['requeuedFrom', 'followUpOf', 'handoffFrom'] as const) {
   test(`pump migrates legacy paused originals via ${link}, only for its own jobs`, async () => {
     const f = fixture();
     const manager = new JobManager(fakeConnector(f.script), f.config);
