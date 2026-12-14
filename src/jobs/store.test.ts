@@ -133,10 +133,12 @@ test('prune removes every task for a pruned job and keeps tasks for retained job
     store.create(meta(f.home, { id: 'reserved', state: 'failed', reserved: true, finishedAt: old }), 'p');
     const dir = join(f.home, 'tasks');
     mkdirSync(dir);
-    for (const [taskId, jobId] of [['old-launch', 'old'], ['old-follow', 'old'], ['keep-task', 'keep'], ['reserved-task', 'reserved']])
+    for (const [taskId, jobId] of [['old-launch', 'old'], ['old-follow', 'old'], ['keep-task', 'keep'], ['reserved-task', 'reserved']]) {
       writeFileSync(join(dir, `${taskId}.json`), JSON.stringify({ taskId, jobId }));
+      writeFileSync(join(dir, `${taskId}.terminal`), JSON.stringify({ taskId, jobId, status: 'completed' }));
+    }
     store.prune();
-    assert.deepEqual(readdirSync(dir).sort(), ['keep-task.json', 'reserved-task.json']);
+    assert.deepEqual(readdirSync(dir).sort(), ['keep-task.json', 'keep-task.terminal', 'reserved-task.json', 'reserved-task.terminal']);
     assert.equal(existsSync(store.dir('reserved')), true);
   } finally { f.cleanup(); }
 });

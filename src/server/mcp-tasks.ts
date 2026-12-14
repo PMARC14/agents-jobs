@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, linkSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -19,7 +19,7 @@ import {
 import type { JobManager } from '../jobs/manager.js';
 import type { JobMeta } from '../jobs/connector.js';
 import { atomicWrite } from '../jobs/store.js';
-import { mkdirPrivate } from '../jobs/private-fs.js';
+import { mkdirPrivate, PRIVATE_FILE } from '../jobs/private-fs.js';
 import { toolRegistry, executeTool } from './registry.js';
 import { answeredInput, progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
 import { clientAgentTaskMeta, clientWireId } from './client-schemas.js';
@@ -170,6 +170,17 @@ export function registerMcpTasks(
     if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new McpError(ErrorCode.InvalidParams, 'Invalid task id');
     return join(directory, `${id}.json`);
   };
+  const terminalPath = (id: string) => {
+    if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new McpError(ErrorCode.InvalidParams, 'Invalid task id');
+    return join(directory, `${id}.terminal`);
+  };
+  const readTerminal = (id: string): EventTask | undefined => {
+    try {
+      const record: EventTask = JSON.parse(readFileSync(terminalPath(id), 'utf8'));
+      if (record.taskId === id && record.status !== 'working') return record;
+    } catch { /* Absent or unreadable. */ }
+    return undefined;
+  };
   const save = (record: EventTask) => {
     mkdirPrivate(directory);
     writeFile(path(record.taskId), JSON.stringify(record));
@@ -178,45 +189,93 @@ export function registerMcpTasks(
     if (record.status === 'working') records.set(record.taskId, record);
     else records.delete(record.taskId);
   };
-  /** Background writers cannot report to a caller: a failed write is logged and the record stays in memory for a later read to retry. */
-  const persist = (record: EventTask) => {
-    try {
-      save(record);
-    } catch (error) {
-      trafficLog.error('tasks/save', error);
-      keep(record);
-    }
-  };
   const keep = (record: EventTask) => {
     unsaved.add(record.taskId);
     records.set(record.taskId, record);
   };
+  const adopt = (record: EventTask, winner: EventTask) => {
+    delete record.result;
+    delete record.error;
+    Object.assign(record, winner);
+    unsaved.delete(record.taskId);
+    records.delete(record.taskId);
+  };
+  const claimTerminal = (candidate: EventTask): { won: true } | { won: false; winner?: EventTask } => {
+    const marker = terminalPath(candidate.taskId);
+    mkdirPrivate(directory);
+    const temp = join(directory, `${candidate.taskId}.${randomUUID()}.tmp`);
+    writeFileSync(temp, JSON.stringify(candidate), { flag: 'wx', mode: PRIVATE_FILE });
+    try {
+      linkSync(temp, marker);
+      return { won: true };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      return { won: false, winner: readTerminal(candidate.taskId) };
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  };
   /**
-   * Publish a terminal result: re-read the record and write synchronously, with nothing awaited in between.
-   * A terminal record another connection or server saved first (a cancellation, say) wins and replaces ours.
-   * If the disk cannot be read, nothing is overwritten and the result stays in memory for a later attempt.
-   * `next` holds the fields to apply; the record itself changes only after this decides.
+   * Publish a terminal result synchronously using an atomic per-task `.terminal` claim.
+   * Exactly one server's terminal record wins; any loser adopts the winner's record without writing.
+   * Returns whether this call wrote a new terminal result.
    */
-  const settle = (record: EventTask, next: Partial<EventTask> = {}) => {
+  const settle = (record: EventTask, next: Partial<EventTask> = {}, throwOnWriteError = false): boolean => {
     let disk: EventTask;
     try {
       disk = read(record.taskId);
     } catch (error) {
+      if (throwOnWriteError) throw error;
       trafficLog.error('tasks/reconcile', error);
       Object.assign(record, next);
       keep(record);
-      return;
+      return false;
     }
     if (disk.status !== 'working') {
-      delete record.result;
-      delete record.error;
-      Object.assign(record, disk);
-      unsaved.delete(record.taskId);
-      records.delete(record.taskId);
-      return;
+      adopt(record, disk);
+      return false;
     }
-    Object.assign(record, next);
-    persist(record);
+    const candidate: EventTask = { ...record, ...next };
+    let claimed: { won: true } | { won: false; winner?: EventTask };
+    try {
+      claimed = claimTerminal(candidate);
+    } catch (error) {
+      if (throwOnWriteError) throw error;
+      trafficLog.error('tasks/save', error);
+      Object.assign(record, next);
+      keep(record);
+      return false;
+    }
+    if (!claimed.won) {
+      const winner = claimed.winner ?? readTerminal(record.taskId);
+      if (winner) {
+        adopt(record, winner);
+        return false;
+      }
+      const reread = read(record.taskId);
+      if (reread.status !== 'working') {
+        adopt(record, reread);
+        return false;
+      }
+      const conflict = new Error(`Task ${record.taskId} already claimed terminal status`);
+      if (throwOnWriteError) throw conflict;
+      trafficLog.error('tasks/save', conflict);
+      Object.assign(record, next);
+      keep(record);
+      return false;
+    }
+    try {
+      save(candidate);
+      Object.assign(record, next);
+      return true;
+    } catch (error) {
+      try { unlinkSync(terminalPath(record.taskId)); } catch {}
+      if (throwOnWriteError) throw error;
+      trafficLog.error('tasks/save', error);
+      Object.assign(record, next);
+      keep(record);
+      return false;
+    }
   };
   const read = (id: string): EventTask => {
     try {
@@ -226,6 +285,10 @@ export function registerMcpTasks(
         Object.values(table).some(manager => manager.connector.id === record.connector)
       ) {
         managerFor(record.connector).store.get(record.jobId);
+        if (record.status === 'working') {
+          const settled = readTerminal(id);
+          if (settled) return settled;
+        }
         return record;
       }
     } catch {
@@ -441,16 +504,11 @@ export function registerMcpTasks(
         active.controller.abort();
         await active.done;
         // Preserve an already-terminal task (for example, a watch that claimed an event before abort).
-        const persisted = read(record.taskId);
-        if (persisted.status !== 'working') {
-          Object.assign(record, persisted);
-          return observer(request.params) ? projection(record) : base(record);
-        }
-        record.status = 'cancelled';
-        record.statusMessage = `${record.jobId}: watch cancelled`;
-        record.updatedAt = Date.now();
-        save(record);
-        notify(record);
+        if (settle(record, {
+          status: 'cancelled',
+          statusMessage: `${record.jobId}: watch cancelled`,
+          updatedAt: Date.now(),
+        }, true)) notify(record);
         return observer(request.params) ? projection(record) : base(record);
       } finally {
         active.release();

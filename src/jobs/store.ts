@@ -350,11 +350,23 @@ export class JobStore {
     }
     const tasks = join(this.home, 'tasks');
     if (!pruned.size || !existsSync(tasks)) return removed;
-    for (const file of readdirSync(tasks).filter(file => file.endsWith('.json'))) {
-      let jobId: string;
-      try { jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId; }
-      catch { continue; }
-      if (pruned.has(jobId)) rmSync(join(tasks, file), { force: true });
+    for (const file of readdirSync(tasks)) {
+      if (file.endsWith('.json')) {
+        let jobId: string;
+        try { jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId; }
+        catch { continue; }
+        if (pruned.has(jobId)) {
+          rmSync(join(tasks, file), { force: true });
+          rmSync(join(tasks, `${file.slice(0, -5)}.terminal`), { force: true });
+        }
+      } else if (file.endsWith('.terminal')) {
+        const id = file.slice(0, -'.terminal'.length);
+        let jobId: string | undefined;
+        try { jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId; }
+        catch {}
+        if ((jobId && pruned.has(jobId)) || !existsSync(join(tasks, `${id}.json`)))
+          rmSync(join(tasks, file), { force: true });
+      }
     }
     return removed;
   }
