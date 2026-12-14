@@ -17,7 +17,7 @@ import { currentOwner, processStartTime } from './proc.js';
 const bridgePath = fileURLToPath(new URL('../bridge/agent-bridge.js', import.meta.url));
 const scratch = () => mkdtempSync(join(tmpdir(), 'agents-jobs-lock-'));
 
-// ---- Astra #1: a foreign responder never writes job metadata ----
+// ---- a foreign responder never writes job metadata ----
 test('a foreign responder publishes only the answer file and leaves meta.json untouched', async () => {
   const f = fixture();
   const manager = new JobManager(fakeConnector(f.script), f.config);
@@ -35,7 +35,7 @@ test('a foreign responder publishes only the answer file and leaves meta.json un
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
-// ---- Astra #2: lock reclamation and release stay exclusive ----
+// ---- lock reclamation and release stay exclusive ----
 test('a second reclaimer holding the same stale judgement leaves the fresh lock alone', () => {
   const dir = scratch();
   try {
@@ -124,7 +124,7 @@ test('usage cache: an expired probe lock is reclaimed once and removed only by i
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ---- Astra #3: answering an orphan must not make recovery kill it ----
+// ---- answering an orphan must not make recovery kill it ----
 test('an answered orphan stays supervised until its process exits', async () => {
   const f = fixture();
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
@@ -198,7 +198,7 @@ test('an orphan answered before recovery stays supervised until its process exit
   }
 });
 
-// ---- Astra #4: first writer wins ----
+// ---- first writer wins ----
 test('concurrent answers: the first wins, an identical retry succeeds, a conflicting one fails', () => {
   const dir = scratch();
   try {
@@ -210,7 +210,7 @@ test('concurrent answers: the first wins, an identical retry succeeds, a conflic
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ---- Astra #5: the deadline does not discard an answer that already arrived ----
+// ---- the deadline does not discard an answer that already arrived ----
 test('bridge deadline returns an answer that arrived after the last poll', async () => {
   const f = fixture();
   const jobId = 'bridge-deadline';
@@ -230,7 +230,7 @@ test('bridge deadline returns an answer that arrived after the last poll', async
   } finally { child.kill(); f.cleanup(); }
 });
 
-// ---- Astra #6/#7 ----
+// ---- question claims and abandoned mailboxes ----
 test('a claim that cannot be removed never throws out of release', () => {
   const dir = scratch();
   try {
@@ -263,7 +263,7 @@ test('an abandoned expired mailbox retains the question for a pause', () => {
   } finally { f.cleanup(); }
 });
 
-// ---- Argon #9 ----
+// ---- answer polling under transient file locks ----
 test('answer polling treats busy/denied files as "not yet" and retries on the next tick', () => {
   const busy = (code: string) => ({ stat: () => ({ isFile: () => true }), read: () => { throw Object.assign(new Error(code), { code }); } });
   for (const code of ['EBUSY', 'EPERM', 'ENOENT']) assert.equal(readAnswerFile('x', busy(code)), undefined);
