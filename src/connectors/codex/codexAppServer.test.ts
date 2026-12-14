@@ -908,7 +908,35 @@ test("agent_answer decision decline answers a pending elicitation instead of thr
   } finally { await f.cleanup(); }
 });
 
-test('C4: steer waits for pending initial turn/start and concurrent fallbacks serialize replacement turns', async () => {
+test('a steer waiting on a turn/start that fails starts its own turn instead of inheriting the failure', async () => {
+  const job: JobSpec = { id: 'fake', connector: 'codex', prompt: 'hi', cwd: '/fake', mode: 'read', timeoutMin: 1, finalPath: '/fake/final' };
+  const writes: any[] = [];
+  const handler = buildAppServer(job, '/fake').stdinPlan({
+    apply(action) { if (action.write) writes.push(JSON.parse(action.write)); },
+    emit() {},
+  });
+  const feed = (value: any) => handler(JSON.stringify(value), 'stdout');
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  let steering: Promise<unknown> | undefined;
+  try {
+    feed({ id: 1, result: {} });
+    feed({ id: writes.at(-1).id, result: { thread: { id: 't1' } } });
+    await flush();
+    const initialStart = writes.find(m => m.method === 'turn/start');
+    assert.ok(initialStart);
+    steering = Promise.resolve(handler.onSteer!('steer during pending start'));
+    steering.catch(() => {});
+    await flush();
+    feed({ id: initialStart.id, error: { code: -1, message: 'turn start refused' } });
+    await flush();
+    const starts = writes.filter(m => m.method === 'turn/start');
+    assert.equal(starts.length, 2, 'the steer starts its own turn');
+    feed({ id: starts[1].id, result: { turn: { id: 'turn-2' } } });
+    assert.deepEqual(await steering, { delivered: 'queued' });
+  } finally { handler.dispose!(); await steering?.catch(() => {}); }
+});
+
+test('steer waits for pending initial turn/start and concurrent fallbacks serialize replacement turns', async () => {
   const job: JobSpec = {
     id: 'fake',
     connector: 'codex',

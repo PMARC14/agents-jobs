@@ -6,7 +6,7 @@ import { codexBridge } from './codexBridge.js';
 import type { JobEvent, JobSpec } from '../../jobs/connector.js';
 import type { ApprovalDecision, StdinHandler, StdinPlan } from '../../jobs/stdin.js';
 import { usageLimit } from '../../jobs/usage-reset.js';
-import { claimQuestion, readAnswerFile, releaseQuestion } from '../../jobs/question-claim.js';
+import { claimQuestion, readAnswerFile, releaseQuestionAsync } from '../../jobs/question-claim.js';
 import { elicitationForm } from './codexElicitation.js';
 import { expireQuestion } from '../../jobs/question-expiry.js';
 
@@ -79,11 +79,9 @@ export function buildAppServer(
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
           context.emit(errorEvent(`native question cleanup: ${String(error)}`));
       }
-      try {
-        releaseQuestion(dirname(questionPath), question.qid);
-      } catch (error) {
-        context.emit(errorEvent(`native question claim cleanup: ${String(error)}`));
-      }
+      releaseQuestionAsync(dirname(questionPath), question.qid).catch(error =>
+        context.emit(errorEvent(`native question claim cleanup: ${String(error)}`))
+      );
     };
     const askQuestion = (message: any) => {
       if (nativeQuestions.has(message.id)) return;
@@ -151,7 +149,9 @@ export function buildAppServer(
           })
         );
       } catch (error) {
-        releaseQuestion(dirname(questionPath), qid);
+        releaseQuestionAsync(dirname(questionPath), qid).catch(releaseError =>
+          context.emit(errorEvent(`native question claim cleanup: ${String(releaseError)}`))
+        );
         context.apply({
           write: wire({
             id: message.id,
@@ -432,7 +432,7 @@ export function buildAppServer(
       clearImmediate(closeSoon);
       try {
         while (true) {
-          while (startingTurn) await startingTurn;
+          while (startingTurn) await startingTurn.catch(() => {}); // Another turn's start failure is not this steer's.
           if (stopping || disposed) throw new Error('Job is stopping');
           const currentTurn = turnId;
           if (currentTurn) {
