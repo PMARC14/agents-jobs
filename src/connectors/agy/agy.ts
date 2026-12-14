@@ -36,12 +36,12 @@ function usagePool(short: string, models: string[]): UsagePoolSource {
 // Vendor-neutral reset formats, including minute-precision local clocks.
 export { usageReset as agyUsageReset } from '../../jobs/usage-reset.js';
 export { isUnauthenticated } from './agyUsage.js';
-import { usageLimit, usageReset as agyUsageReset } from '../../jobs/usage-reset.js';
+import { usageLimit } from '../../jobs/usage-reset.js';
 
-function quotaEvent(message: string): JobEvent {
+function quotaEvent(message: string, now?: Date): JobEvent {
   return {
     error: message,
-    usageLimit: usageLimit(message),
+    usageLimit: usageLimit(message, now),
   };
 }
 
@@ -286,10 +286,7 @@ export class AgyConnector implements Connector {
           ) {
             return {
               error: shortError,
-              usageLimit: {
-                ...usageLimit(combinedText),
-                resetAt: agyUsageReset(combinedText),
-              },
+              usageLimit: usageLimit(combinedText, new Date(this.now())),
             };
           }
           const isRetryable = Boolean(data?.retryable === true || data?.retryable === 'true');
@@ -301,7 +298,7 @@ export class AgyConnector implements Connector {
         }
       }
       if (DENIED_PATTERN.test(line)) return { error: line.trim() };
-      return QUOTA_PATTERN.test(line) ? quotaEvent(line.trim()) : null;
+      return QUOTA_PATTERN.test(line) ? quotaEvent(line.trim(), new Date(this.now())) : null;
     }
     let data: Record<string, any>;
     try {
@@ -316,7 +313,7 @@ export class AgyConnector implements Connector {
     }
     if (data.event === 'step_update') {
       const message = data.step_update?.tool_info?.error?.message;
-      if (typeof message === 'string' && QUOTA_PATTERN.test(message)) return quotaEvent(message);
+      if (typeof message === 'string' && QUOTA_PATTERN.test(message)) return quotaEvent(message, new Date(this.now()));
       if (data.step_update?.step_type !== 'tool') return null;
       const step = data.step_update;
       const conversationId = typeof step.conversation_id === 'string' ? step.conversation_id : typeof data.conversation_id === 'string' ? data.conversation_id : '';
@@ -334,7 +331,7 @@ export class AgyConnector implements Connector {
         : typeof result.error?.message === 'string'
           ? result.error.message
           : undefined;
-    if (errorText && QUOTA_PATTERN.test(errorText)) return { ...event, ...quotaEvent(errorText) };
+    if (errorText && QUOTA_PATTERN.test(errorText)) return { ...event, ...quotaEvent(errorText, new Date(this.now())) };
     if (failed || errorText) {
       event.error = errorText ?? (response || `agy status ${result.status}`);
     } else if (response) {
