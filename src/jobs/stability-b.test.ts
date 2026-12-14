@@ -24,15 +24,15 @@ import { registerStandaloneTools } from '../server/tools.js';
 import type { UnifiedTool } from '../server/registry.js';
 type ToolRegistry = UnifiedTool[];
 
-// ---- Argon #3: idle servers spawn nothing ----
-test('30 seconds of idle pump ticks call detect() and spawn zero times', async () => {
+// ---- idle servers spawn nothing ----
+test('30 seconds of idle pump ticks call detect() and refreshUsage() and spawn zero times', async () => {
   const f = fixture();
-  let detects = 0;
+  let detects = 0, refreshes = 0;
   const base = fakeConnector(f.script);
   // Fake timers: capture the pump's interval callbacks and fire them by hand (60 x 500 ms = 30 s).
   const ticks: Array<() => void> = [];
   mock.method(globalThis, 'setInterval', ((fn: () => void) => { ticks.push(fn); return { unref() {}, ref() {} }; }) as unknown as typeof setInterval);
-  const manager = new JobManager({ ...base, async detect() { detects++; return base.detect(); } }, f.config);
+  const manager = new JobManager({ ...base, async detect() { detects++; return base.detect(); }, async refreshUsage() { refreshes++; } }, f.config);
   try {
     await manager.initialize(); // the owner lookup may spawn once; the baseline is taken after it
     const spawnsBefore = spawnStats.count;
@@ -43,6 +43,7 @@ test('30 seconds of idle pump ticks call detect() and spawn zero times', async (
     }
     assert.ok(ticks.length > 0, 'the pump registered its interval');
     assert.equal(detects, 0, 'detect() must not run while there are no jobs');
+    assert.equal(refreshes, 0, 'the idle pump never probes usage');
     assert.equal(spawnStats.count, spawnsBefore, 'no process may be spawned while idle');
   } finally { await manager.dispose(); mock.restoreAll(); f.cleanup(); }
 });
@@ -54,8 +55,7 @@ test('detect() is asked only when a job is about to start', async () => {
   const manager = new JobManager({ ...base, async detect() { detects++; return base.detect(); } }, f.config);
   try {
     await manager.initialize();
-    await new Promise(resolve => setTimeout(resolve, 1200));
-    assert.equal(detects, 0);
+    assert.equal(detects, 0); // idle pump ticks are covered by the fake-timer test above
     const { jobId } = await manager.start({ cwd: f.home, prompt: '{}' });
     await until(() => manager.store.get(jobId).state === 'completed');
     assert.ok(detects >= 1);
@@ -132,7 +132,7 @@ test('the Job Object launcher creates the child inside its job, with no console 
   assert.ok(JOB_WRAPPER_SOURCE.includes(`(IntPtr)${literal(PROC_THREAD_ATTRIBUTE_JOB_LIST)}`), 'the job list attribute must be set');
 });
 
-// ---- Argon #1 / #11: follow keeps following an auto-retrying pause ----
+// ---- follow keeps following an auto-retrying pause ----
 test('follow keeps waiting through a pause that will retry, and returns for one that will not', async () => {
   const f = fixture();
   const manager = new JobManager(fakeConnector(f.script), f.config);
@@ -150,7 +150,7 @@ test('follow keeps waiting through a pause that will retry, and returns for one 
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
-// ---- Argon #8: traffic log redaction ----
+// ---- traffic log redaction ----
 test('error logs redact home paths, cap stacks at 2 KB and never include argument values', () => {
   const home = mkdtempSync(join(tmpdir(), 'traffic-redact-'));
   try {
@@ -266,8 +266,7 @@ test('the manager refreshes usage before dispatch and after a job stops, never w
   const manager = new JobManager({ ...fakeConnector(f.script), async refreshUsage() { times.push(Date.now()); } }, f.config);
   try {
     await manager.initialize();
-    await new Promise(resolve => setTimeout(resolve, 1200));
-    assert.equal(times.length, 0, 'the idle pump never probes');
+    assert.equal(times.length, 0, 'initialize never probes'); // idle pump ticks: see the fake-timer test above
     const { jobId } = await manager.start({ cwd: f.home, prompt: '{}' });
     assert.ok(times.length >= 1, 'pre-dispatch refresh');
     await until(() => manager.store.get(jobId).state === 'completed');

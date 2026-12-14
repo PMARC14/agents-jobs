@@ -221,7 +221,7 @@ test('results carry a native resume line for both connectors, and none without a
   } finally { f.cleanup(); }
 });
 
-test('H1: a job cancelled during its baseline is not launched', async () => {
+test('a job cancelled during its baseline is not launched', async () => {
   const f = fixture();
   const log = join(f.home, 'worker.log');
   const manager = new JobManager(fakeConnector(f.script), f.config);

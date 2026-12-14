@@ -31,7 +31,7 @@ test('claude registers claude_agent and claude_usage with a capitalized title', 
   }
 });
 
-test('H8: a connector without an OS sandbox says so in its write mode text and launch warning', async () => {
+test('a connector without an OS sandbox says so in its write mode text and launch warning', async () => {
   const f = fixture();
   const unsandboxed = new JobManager({ ...fakeConnector(f.script, 'claude'), unsandboxedWrite: true }, f.config);
   const sandboxed = new JobManager(fakeConnector(f.script), f.config);
@@ -202,7 +202,7 @@ test('agent_retry keeps its connector enum even after a registration without con
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
-test('Review 8: agent_message resuming an unsandboxed write job carries the launch warning', async () => {
+test('agent_message resuming an unsandboxed write job carries the launch warning', async () => {
   const f = fixture();
   const manager = new JobManager({ ...fakeConnector(f.script, 'claude'), unsandboxedWrite: true }, f.config);
   try {

@@ -5,7 +5,7 @@
 - Use two-space indentation, single quotes and `.js` import extensions.
 - Add a connector folder and an entry in `src/connectors/index.ts`. Keep the `agent_*` management tool schemas shared; each `<p>_agent` launch schema is built per connector from its `unsupportedOptions` (`src/jobs/tools.ts`).
 - Keep Windows process creation behind audited hidden-window paths in `src/jobs/proc.ts`.
-- Run `npm test` sequentially for the build and fake-worker suite. Use concurrent runs for deliberate load tests. Run `npm run lint` to type-check.
+- Run `npm run lint` to type-check and `npm test` for the build and fake-worker suite. Run one `npm test` at a time; run several only as a deliberate load test.
 - Update `docs/agents-jobs.md` when behavior changes; keep each rule in one place.
 - Work in isolated worktrees from `origin/main` except during authorized local installation. Unlink any `node_modules` junction before removing a temporary worktree.
 - Do not commit or push unless explicitly instructed. Never commit directly to `main`.

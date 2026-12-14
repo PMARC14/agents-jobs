@@ -15,7 +15,7 @@ const turn = fixture('claude-turn.ndjson').trim().split('\n');
 const [initLine, assistantLine, allowedLine, resultLine] = turn;
 const rejectedLine = fixture('claude-rate-limit-rejected.json').trim();
 const warningLine = fixture('claude-rate-limit-warning.json').trim();
-const SESSION = 'd767baa7-715b-4e92-9e7c-27f573c81968';
+const SESSION = '00000000-0000-4000-8000-0000000000c1';
 const line = (value: unknown) => JSON.stringify(value);
 
 test('claude parse: init gives the session id', () => {

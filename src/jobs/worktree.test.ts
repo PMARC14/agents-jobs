@@ -241,7 +241,7 @@ test('collect runs its git calls without holding the shared lock', async () => {
   } finally { await manager.dispose(); f.cleanup(); }
 });
 
-test('H2: a sibling manager in the same process does not reap a live collect marker', async () => {
+test('a sibling manager in the same process does not reap a live collect marker', async () => {
   const f = fixture();
   const collector = new JobManager(fakeConnector(f.script), f.config);
   const sibling = new JobManager(fakeConnector(f.script, 'agy'), f.config);

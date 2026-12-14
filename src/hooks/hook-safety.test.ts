@@ -218,7 +218,7 @@ const badRecords: [string, string][] = [
   ['numeric-approvals', JSON.stringify({ id: 'numeric-approvals', connector: 'agy', mode: 'write', approvals: 1 })],
 ];
 
-test('Review 3: hook and shim deny an identified job whose record is valid JSON but not a job', () => {
+test('hook and shim deny an identified job whose record is valid JSON but not a job', () => {
   const f = fixture();
   const store = new JobStore(f.home);
   const shim = join(f.home, 'shim', 'agy-pretool.mjs');
@@ -241,7 +241,7 @@ test('Review 3: hook and shim deny an identified job whose record is valid JSON 
   }
 });
 
-test('Review 3: the shim treats a missing record as stale only while no hook-seen marker exists', () => {
+test('the shim treats a missing record as stale only while no hook-seen marker exists', () => {
   const f = fixture();
   const shim = join(f.home, 'shim', 'agy-pretool.mjs');
   const install = run(bash, [installer], { AGY_HOOKS_CONFIG_PATH: join(f.home, 'hooks.json'), AGY_HOOKS_SHIM_PATH: shim }, '');
@@ -258,7 +258,7 @@ test('Review 3: the shim treats a missing record as stale only while no hook-see
   }
 });
 
-test('Review 7: the installer writes the hook shim owner-only, as the home tightening expects', () => {
+test('the installer writes the hook shim owner-only, as the home tightening expects', () => {
   const f = fixture();
   const shim = join(f.home, 'shim', 'agy-pretool.mjs');
   try {

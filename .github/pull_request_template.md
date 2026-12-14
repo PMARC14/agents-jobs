@@ -27,7 +27,7 @@ Fixes #(issue number)
 
 ### Test Configuration
 - **Node.js version**: 
-- **Codex CLI version**: 
+- **CLI versions (Codex, agy and/or Claude)**: 
 - **Operating System**: 
 
 ### Test Steps
@@ -40,8 +40,8 @@ Fixes #(issue number)
 
 ## Tool-Specific Testing
 <!-- If your changes affect specific tools, mark which ones you've tested -->
-- [ ] `codex_agent` / `agy_agent`
-- [ ] `codex_usage` / `agy_usage`
+- [ ] `codex_agent` / `agy_agent` / `claude_agent`
+- [ ] `codex_usage` / `agy_usage` / `claude_usage`
 - [ ] Shared `agent_*` management tools
 - [ ] `health` / `selftest` / `debug_log`
 - [ ] N/A - Core functionality change

@@ -20,7 +20,6 @@
 - [Claude connector](#claude-connector)
 - [Update a live installation](#update-a-live-installation)
 - [Smoke suite](#smoke-suite)
-- [Review dispositions](#review-dispositions)
 - [Glossary](#glossary)
 
 ## Runtime and routing
@@ -54,7 +53,7 @@ Replace `<p>` with `codex`, `agy` or `claude`.
 | `<p>_usage` | Read cached quota, used percentages, reset times and meters, plus the advisory `scheduling` summary. |
 | `health` | Check state, models and capabilities for all connectors. |
 | `selftest` | Check every prefix with isolated fake jobs over stdio. |
-| `debug_log` | Read the bounded, redacted server traffic log (one per server process; logs idle for 3 days are deleted at server start). |
+| `debug_log` | Read the bounded, redacted server traffic log (one per server process; logs idle for 3 days are deleted at server start). `AGENTS_JOBS_DEBUG=full` raises the per-entry cap from 2–4 KB to 16 KB. |
 
 Management tools look up `jobId` in the shared store and dispatch to its connector. Connector prefixes apply only to launch and usage. Recent/live list entries contain `jobId`, `connector`, `label`, `state`, `model` and elapsed or finished time. Single-job status adds `reason`, `effort`, elapsed seconds, latest `seq`, `capabilities`, pending input, worktree path and one activity line of at most 200 characters.
 
@@ -107,7 +106,7 @@ Launching on an unavailable connector returns the same reason.
 | `handoff` | `{ summary, transcriptPath? }` from the orchestrator. See [Hand-offs](#hand-offs). |
 | `handoffFrom` | Stopped job to continue. See [Hand-offs](#hand-offs). |
 | `idempotencyKey` | Reuse a matching recent launch. |
-| `verify`, `verifyTimeoutMin` | Run a shell check after success. It runs on the host without the sandbox, so only `trusted` and `full` jobs accept it; `read` and `write` launches, resumes and retries that carry it are rejected before any job record is created. The default timeout is 10 minutes. The shell is `bash` when it is on `PATH`, else `sh` (POSIX), or Git Bash on Windows. |
+| `verify`, `verifyTimeoutMin` | Run a shell check after success. It runs on the host without the sandbox, so only `trusted` and `full` jobs accept it; `read` and `write` launches, resumes and retries that carry it are rejected before any job record is created. The default timeout is 10 minutes. The shell is `bash` when it is on `PATH`, else `sh` (POSIX), or Git Bash on Windows; set `AGENTS_JOBS_BASH` (or `CLAUDE_CODE_GIT_BASH_PATH`) to an absolute Git Bash path to override it there. |
 
 ## Execution modes
 
@@ -122,7 +121,7 @@ Every agy launch outside `full` passes `--mode` explicitly (R10). The agy termin
 
 ### What a worker can do
 
-The same mode grants different powers per connector. This table is the contract; [ROADMAP.md](https://github.com/PMARC14/agents-jobs/blob/main/ROADMAP.md) lists the open gaps.
+The same mode grants different powers per connector. This table is the contract; [ROADMAP.md](https://github.com/PMARC14/agents-jobs/blob/main/ROADMAP.md) lists open gaps such as Windows sandboxing.
 
 | Mode | Codex | agy | Claude |
 | --- | --- | --- | --- |
@@ -190,7 +189,7 @@ Each persisted question, approval, pause or stop advances the job's monotonic `s
 
 `server/discover` supports `2026-07-28` and the `io.modelcontextprotocol/tasks` extension. Enable tasks per call through protocol and client-capability metadata. Modern create returns `resultType: task`. Reads, lists and notifications use status-discriminated records. The `2025-11-25` initialize protocol and explicit `task: {}` fallback remain supported.
 
-Task IDs can differ from job IDs. Records persist under `tasks/` with immutable completed results. The first server to finish a task claims it by creating `<taskId>.terminal` atomically; one server wins, and any other adopts the winner's record without writing. Reads prefer the marker over a `<taskId>.json` that still says `working`, and a failed json write keeps the marker and retries the json later. A marker that exists but is unreadable is logged once and ignored. Pruning a job removes its markers, and removes abandoned marker staging files (`<taskId>.<uuid>.tmp`) older than five minutes. Reads and polling reconcile terminal records written by another server, settle pending `tasks/result` calls and notify clients. Tasks route by job connector. `tasks/list` covers both connectors. Poll guidance is 15 seconds. TTL is `null`.
+Task IDs can differ from job IDs. Records persist under `tasks/` with immutable completed results. The first server to finish a task claims it by creating `<taskId>.terminal` atomically; one server wins, and any other adopts the winner's record without writing. Reads prefer the marker over a `<taskId>.json` that still says `working`, and a failed json write keeps the marker and retries the json later. A marker that exists but is unreadable is logged once and ignored. Pruning a job removes its markers, and removes abandoned marker staging files (`<taskId>.<uuid>.tmp`) older than five minutes. Reads and polling reconcile terminal records written by another server, settle pending `tasks/result` calls and notify clients. Tasks route by job connector. `tasks/list` covers every connector. Poll guidance is 15 seconds. TTL is `null`.
 
 Tasks clients get a task. Other clients' advancing calls return at once unless `wait: true` or `defaultWait` makes them wait for the next event with no two-hour deadline (see [Non-blocking calls](#non-blocking-calls)). Explicit follows retain their wait limit. With a progress token, watches report local transitions and heartbeat at most every 20 seconds. Cancelling a launch task stops its owned worker. Cancelling a watch or follow task ends only observation. Disconnects end local waits. Active workers continue saving results.
 
@@ -209,7 +208,7 @@ Polling pattern: launch with `wait: false`, keep the `jobId`, then call `agent_f
 
 ## Store and configuration
 
-`config.json`, `jobs/`, `tasks/`, cached quota and machine locks share the default home at `~/.agents-jobs`. Set `AGENTS_JOBS_HOME` to change it or `AGENTS_JOBS_MAX` to override the default eight slots. Use a dedicated directory for `AGENTS_JOBS_HOME`: on Linux and macOS the server makes the home folder and its own entries in it owner-only, and leaves other entries alone. The server recovers stale locks and dead owners at startup. Lost jobs retain partial output. Each job belongs to the server that started it; another live server (another chat, or a reconnected client) can still manage it. `agent_stop` ends a queued or paused job directly; for a running job it writes a request, `control/<id>.json`, in the job folder, the owner stops the job on its next 500 ms tick and answers with `control/<id>.ack.json`, and the call waits for the stop. Answers to questions and approval decisions for agy and Claude go straight to the worker's mailbox; a Codex native decision goes through the same request and ack files. Steering still needs the owner. The queue checks every 500 ms; while every job is finished, a server's connectors share one metadata scan, refreshed at most every 2 seconds, or at once after this server writes a job.
+`config.json`, `jobs/`, `tasks/`, cached quota and machine locks share the default home at `~/.agents-jobs`. Set `AGENTS_JOBS_HOME` to change it or `AGENTS_JOBS_MAX` to override the default eight slots. Use a dedicated directory for `AGENTS_JOBS_HOME`: on Linux and macOS the server makes the home folder and its own entries in it owner-only, and leaves other entries alone. The server recovers stale locks and dead owners at startup. Lost jobs retain partial output. Each job belongs to the server that started it; another live server (another chat, or a reconnected client) can still manage it (see [Cross-server control](#cross-server-control)). The queue checks every 500 ms; while every job is finished, a server's connectors share one metadata scan, refreshed at most every 2 seconds, or at once after this server writes a job.
 
 A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `state`, `reason`, and when set `verify`, `error` and `worktreeEscape`) atomically after its final text and before its record update. The sentinel is immutable. Retries and resumes create new jobs. A dead owner with a sentinel settles from it instead of becoming `lost`, restoring those fields and setting `finishedAt` from it (R9). Paused jobs write no sentinel. Terminal jobs older than `retention.terminalDays` (7 by default, overridden by `AGENTS_JOBS_RETENTION_DAYS`) and their task records expire at startup and hourly while running. Native conversations are kept by default, because you may have continued one by hand. Records pruned while deletion is off lose their session link, so enabling it later deletes only the sessions whose records still exist. To delete them, set `connectors.agy.deleteConversations` to `true` in `config.json` or `AGENTS_JOBS_AGY_DELETE_CONVERSATIONS=1` (the environment wins). Then, when a job started its native session and no remaining record names it, the connector deletes that conversation with the expired record (agy: `conversations/<session>.db` and `brain/<session>/` under `~/.gemini/antigravity-cli`), even if you continued it by hand. Sessions passed in with `resumeSession` that no job started are never deleted. The server keeps reserved jobs. Every termination path closes log descriptors, disposes input handlers and stops snapshot timers within the cleanup budget. Unconfirmed tree termination retains its reservation. Late process closure triggers another liveness check.
 
@@ -239,8 +238,9 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
 
   `verify` commands get no vendor credentials. To add names for every worker, probe and `verify` command, use `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.
 - **Windows launcher.** Workers and helper calls start through `jobwrap`, which creates the child inside a kill-on-close Job Object with `CREATE_NO_WINDOW`: stopping a job or killing the server leaves no orphans and opens no console. `AGENTS_JOBS_LAUNCHER_TRACE=1` prints which creation path ran; `AGENTS_JOBS_NO_JOBOBJECT=1` turns the launcher off.
+- **Wake hold.** While jobs run, the server inhibits sleep: Windows uses `SetThreadExecutionState` (and holds the display on Modern Standby), macOS runs `caffeinate -i -w <server pid>`, and other platforms use `systemd-inhibit`. Where the inhibitor is missing (Linux without systemd), the server logs `Wake hold unavailable` and the machine can sleep during jobs. Set `wakeHold: false` to disable.
 
-Disabled or missing CLIs keep their tools listed and return clear launch errors while the other connectors operate. Configuration loads at startup. `AGENTS_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration. Ownership checks protect steering and cancellation. Other servers can read output and answer persisted questions. A server that does not own a running job stops it, or applies a native approval, by writing its own `control/<id>.json` request in the job folder, addressed to the owner (identity and manager id) with an `expiresAt` equal to its wait limit (15 seconds for approvals, the kill timeout plus 5 seconds for stops). Only that owner acts on it: it applies each request once, unless `expiresAt` has passed, and answers with `control/<id>.ack.json` (`status`: `applied`, `expired`, `mismatch` or `error`). The caller polls for its own ack. An expired approval returns `responded: false, expired: true`; a mismatched or failed one throws; a stop that expires throws. The caller also fails at once when the owner is no longer alive or an approval's job has ended (a stop counts as done). On timeout the caller unlinks only its own request. Uncollected control requests and expired acknowledgements are swept when a job launches or settles; fresh acknowledgements stay until collected or expired.
+Disabled or missing CLIs keep their tools listed and return clear launch errors while the other connectors operate. Configuration loads at startup. `AGENTS_JOBS_CODEX_TRANSPORT` overrides Codex transport configuration.
 
 Quota pauses persist and retry after known reset times. Reset times are read from ISO timestamps, retry delays, relative times (`in 2h 30m`) and local clock times with or without a date (`try again at 1:41 AM`, `try again at Nov 29th, 2026 1:41 AM`); a stated time already past retries in a minute. A clean final answer clears an earlier usage-limit signal, and bare `429` or `exhausted` text on agy stderr does not pause a quota group. For an unknown reset, retry explicitly.
 
@@ -250,6 +250,12 @@ Quota pauses persist and retry after known reset times. Reset times are read fro
 - Recently passed clock-only resets retry after 60 seconds. Older times roll to tomorrow.
 
 Usage probes share a machine cache and failure backoff. Failed snapshots honor the battery interval. The `usage-refresh` subcommand sets `automatic: true`, skipping signed-out re-probes and leaving failure snapshots intact. Codex sign-in is detected from app-server JSON-RPC errors and auth stderr; an explicit `health` or `<p>_usage` call re-probes a signed-out result immediately, and automatic refreshes after 60 seconds. `usage.intervalMin` and `usage.batteryIntervalMin` default to 15 and 30 minutes (`AGENTS_JOBS_USAGE_INTERVAL_MIN` and `AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN` override). Job edges refresh at most once per minute. Codex falls back to session logs. While a Codex app-server job runs, its rolling `account/rateLimits/updated` notifications merge into the same snapshot (sparse: a missing window keeps its last value; other limit buckets are ignored), as Claude `rate_limit_event` updates do, so the band stays current without extra probes. `agy_usage` takes `tallies` (local agy job token totals); the other usage tools take no options.
+
+### Cross-server control
+
+Ownership checks protect steering and cancellation; steering needs the owner. Any server can read output and answer persisted questions. `agent_stop` ends a queued or paused job directly. Answers to questions and approval decisions for agy and Claude go straight to the worker's mailbox.
+
+A server that does not own a running job stops it, or applies a Codex native approval, by writing its own `control/<id>.json` request in the job folder, addressed to the owner (identity and manager id) with an `expiresAt` equal to its wait limit (15 seconds for approvals, the kill timeout plus 5 seconds for stops), and the owner answers on its next 500 ms tick with `control/<id>.ack.json` (`status`: `applied`, `expired`, `mismatch` or `error`). The owner applies each request once, unless `expiresAt` has passed. The caller polls for its own ack. An expired approval returns `responded: false, expired: true`; a mismatched or failed one throws; a stop that expires throws. The caller also fails at once when the owner is no longer alive or an approval's job has ended (a stop counts as done). On timeout the caller unlinks only its own request. Uncollected control requests and expired acknowledgements are swept when a job launches or settles. An acknowledgement stays until the caller's deadline plus 60 seconds, so a fast settlement cannot remove it before the caller reads it; any left after settlement go when the job is pruned.
 
 ## Scheduling
 
@@ -264,8 +270,6 @@ Quota snapshots advise launch decisions. Usage percentages and priorities never 
 - **Failover.** `agent_retry` with a different `connector`, or a launch with `handoffFrom: <jobId>` on a different connector, prepends an approximately 4 KB hand-off with the original task, last agent message, progress notes, changed files (`git status`, plus commits since base for worktrees), remaining work, the old job's directory (R3) and its resume line. If the old prompt opened with a hand-off, the new prompt keeps the original task text without nesting. `handoffFrom` on the same connector resumes the native session without a summary. The job records `handoffFrom`.
 - **Orchestrator to worker.** The orchestrator is the client driving the jobs (Claude Code, agy, Codex or another MCP client). `handoff` prepends a `## Hand-off from the orchestrator` section with the summary and `"read the transcript at the path for detail; it is read-only"`. The path must exist and is never copied. The job records `handoffFrom: orchestrator`; job records from before the claude connector hold `claude` for the same thing, and status reports them as `orchestrator`. A failover records the old job ID instead.
 - **Worker to orchestrator.** `agent_result` with `handoff: true` returns about 2 KB with state, work done, files changed, open questions and the native resume line.
-
-Wake holds inhibit sleep while jobs run. Windows uses `SetThreadExecutionState` (and holds the display on Modern Standby), macOS runs `caffeinate -i -w <server pid>`, and other platforms use `systemd-inhibit`. Where the inhibitor is missing (Linux without systemd), the server logs `Wake hold unavailable` and the machine can sleep during jobs. Set `wakeHold: false` to disable.
 
 ## Worktrees
 
@@ -343,30 +347,11 @@ Rerun the installed agy bridge or hook installers when paths or hooks change. Re
 - **Checks.** `health` (missing/signed-out CLIs skip unless in `--require`), `<p>_usage`, `models` (registry models matched against `health` model IDs directly or with `-<effort>`), plain `read` job (`capabilities` and `seq`), `ask_orchestrator` + `agent_answer`, `agent_stop` with process-tree cleanup, and, behind `--full`, Codex mid-turn `agent_message` and Claude next-turn steering.
 - **Flags and output.** `--only codex|agy|claude`, `--require codex,agy,claude` (alone, limits the run to the listed connectors), `--timeout <s>` (default 180), `--full`, `--keep` (keep the temp `AGENTS_JOBS_HOME` after a passing run). Each check prints `PASS`, `FAIL` or `SKIP`. Failures print `jobId` and its `meta.json` path and retain the temp home, while passing runs delete it.
 
-## Review dispositions
-
-| Finding | Disposition | Where fixed or tracked |
-| --- | --- | --- |
-| Concurrent answer and expiry could drop a continuation answer. | Commit one immutable decision and read it even if the compatibility write fails. | [question-decision.ts](../src/jobs/question-decision.ts) |
-| Concurrent task follows could block the losing call. | Wait for watcher readiness and only await the event for the claiming watcher. | [mcp-tasks.ts](../src/server/mcp-tasks.ts) |
-| Question expiry reported `failureReason: cli_error`. | Classify expiry as a pause with no failure reason. | [store.ts](../src/jobs/store.ts) |
-| An expired bridge call could return before the worker stopped. | Hold the managed call during termination. | [agent-bridge.ts](../src/bridge/agent-bridge.ts) |
-| Windows cleanup exceeded the 10-second budget in paired runs. | Allow 30 seconds and keep slot reservations until confirmed cleanup (R1). | [proc.ts](../src/jobs/proc.ts), [manager.ts](../src/jobs/manager.ts) |
-| `agent_message` could race expired-question cleanup. | Route through the manager's synchronized message path. | [tools.ts](../src/jobs/tools.ts), [manager.ts](../src/jobs/manager.ts) |
-| The question deadline could misread a transient lock or answer text as expiry. | Poll transient reads and track expiry explicitly. | [agent-bridge.ts](../src/bridge/agent-bridge.ts) |
-| Missing compatibility files or a failed read could hide committed expiry. | Track observed questions and consume a recovery stamp after a successful read. | [bridge.ts](../src/jobs/bridge.ts), [question-expiry.ts](../src/jobs/question-expiry.ts) |
-| Extending a quota pause emitted extra events. Clearing it stranded peers. | Preserve the pause identity and release affected peers. | [manager.ts](../src/jobs/manager.ts) |
-| Termination could leak descriptors and timers when descendant pipes stayed open. | Use a bounded finalizer and recheck reservations on late closure. | [proc.ts](../src/jobs/proc.ts), [manager.ts](../src/jobs/manager.ts) |
-| Sequential Windows process probes can outlast the cleanup budget under host load. | Open tuning decision. The outer deadline can report unconfirmed cleanup before verification ends. | [proc.ts](../src/jobs/proc.ts) |
-| Transient locks can reach direct `readDecision` and `expireQuestion` callers. | The bridge and manager retry. The low-level reads still propagate lock errors to callers. | [agent-bridge.ts](../src/bridge/agent-bridge.ts), [question-decision.ts](../src/jobs/question-decision.ts), [question-expiry.ts](../src/jobs/question-expiry.ts) |
-| Watches of a resumed job carry the prior job's answered-input filter. | Open defensive cleanup. No collision is known with generated question IDs. | [mcp-tasks.ts](../src/server/mcp-tasks.ts), [job-watch-progress.ts](../src/server/job-watch-progress.ts) |
-| agy tool-step handling skips inline approval sampling. | The 500 ms pump still samples approvals. | [manager.ts](../src/jobs/manager.ts) |
-
 ## Glossary
 
 | Term | Meaning |
 | --- | --- |
-| Bridge | Worker-facing MCP server (`ask_orchestrator`, `report_progress`; `search_files` for agy `read` jobs). |
+| Bridge | Worker-facing MCP server (`ask_orchestrator`, `report_progress`; `search_files` for agy `read` jobs; `approve` for Claude `on-request` jobs). |
 | Connector | CLI adapter with a tool prefix, model catalog and usage source. |
 | Elicitation | Codex MCP interactive form or URL request surfaced via `agent_answer`. |
 | Job | Persisted queued, running, paused or terminal unit of work and its artifacts. |

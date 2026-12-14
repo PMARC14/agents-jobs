@@ -53,8 +53,8 @@ const codexBinary = () => ({
   searchedPaths: [],
 });
 
-// ---- Finding #1: Logger never writes to stdout and redacts toolInvocation args ----
-test('#1: Logger routes every level to stderr and omits raw tool argument values', t => {
+// ---- Logger never writes to stdout and redacts toolInvocation args ----
+test('Logger routes every level to stderr and omits raw tool argument values', t => {
   const prev = Logger.getLevel();
   const stdoutCalls: unknown[][] = [];
   const stderrCalls: unknown[][] = [];
@@ -77,8 +77,8 @@ test('#1: Logger routes every level to stderr and omits raw tool argument values
   }
 });
 
-// ---- Finding #2: readLiveCodexUsage handles msg.error, early close, auth stderr; explicit health/usage expires unauthenticated cache ----
-test('#2: readLiveCodexUsage captures msg.error, auth stderr on early exit, and settles promptly without 20s hang', async () => {
+// ---- readLiveCodexUsage handles msg.error, early close, auth stderr; explicit health/usage expires unauthenticated cache ----
+test('readLiveCodexUsage captures msg.error, auth stderr on early exit, and settles promptly without 20s hang', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'codex-usage-err-'));
   try {
     // Case A: JSON-RPC error on id 2
@@ -139,7 +139,7 @@ test('#2: readLiveCodexUsage captures msg.error, auth stderr on early exit, and 
   }
 });
 
-test('#2: explicit Codex health and usage calls expire cached unauthenticated snapshots immediately', async () => {
+test('explicit Codex health and usage calls expire cached unauthenticated snapshots immediately', async () => {
   const f = fixture();
   let signedIn = false;
   let probes = 0;
@@ -204,8 +204,8 @@ test('#2: explicit Codex health and usage calls expire cached unauthenticated sn
   }
 });
 
-// ---- Finding #3: respond() finally block does not clobber superseded metadata after expiry recovery ----
-test('#3: respond() racing question expiry leaves the old job superseded and does not revert meta.json', async () => {
+// ---- respond() finally block does not clobber superseded metadata after expiry recovery ----
+test('respond() racing question expiry leaves the old job superseded and does not revert meta.json', async () => {
   const f = fixture();
   const connector = fakeConnector(f.script);
   const manager = new JobManager(connector, f.config);
@@ -267,7 +267,7 @@ test('#3: respond() racing question expiry leaves the old job superseded and doe
     assert.equal(res.responded, true);
     assert.ok(res.resumedJobId && res.resumedJobId !== started.jobId);
 
-    // Crucial assertion for #3: outer finally must NOT revert meta.json back to paused/question_expired.
+    // Crucial assertion: the outer finally must NOT revert meta.json back to paused/question_expired.
     const oldMeta = manager.store.get(started.jobId);
     assert.equal(oldMeta.state, 'killed');
     assert.equal(oldMeta.reason, 'superseded');
@@ -279,8 +279,8 @@ test('#3: respond() racing question expiry leaves the old job superseded and doe
   }
 });
 
-// ---- Finding #4: resolveExecutable respects options.env.PATH, skips empty segments, ignores directories ----
-test('#4: resolveExecutable ignores empty PATH segments, respects custom env PATH, and skips directories', () => {
+// ---- resolveExecutable respects options.env.PATH, skips empty segments, ignores directories ----
+test('resolveExecutable ignores empty PATH segments, respects custom env PATH, and skips directories', () => {
   if (process.platform !== 'win32') return;
   const dir = mkdtempSync(join(tmpdir(), 'proc-spawner-test-'));
   const binDir = join(dir, 'bin');
@@ -310,8 +310,8 @@ test('#4: resolveExecutable ignores empty PATH segments, respects custom env PAT
   }
 });
 
-// ---- Finding #5: changedFiles uses hardened gitGroup (disables fsmonitor and filter.*) ----
-test('#5: changedFiles disables core.fsmonitor and filter.*.clean in git config', async () => {
+// ---- changedFiles uses hardened gitGroup (disables fsmonitor and filter.*) ----
+test('changedFiles disables core.fsmonitor and filter.*.clean in git config', async () => {
   const f = fixture();
   const repo = join(f.home, 'repo');
   const markerFsmonitor = join(f.home, 'fsmonitor-ran');
@@ -346,8 +346,8 @@ test('#5: changedFiles disables core.fsmonitor and filter.*.clean in git config'
   }
 });
 
-// ---- Finding #6: agyHooksPath honors AGY_HOOKS_CONFIG_PATH, agyShimPath resolves relative paths, validateLaunch reads dynamically ----
-test('#6: agyHooksPath honors AGY_HOOKS_CONFIG_PATH and AgyConnector.validateLaunch resolves dynamically', () => {
+// ---- agyHooksPath honors AGY_HOOKS_CONFIG_PATH, agyShimPath resolves relative paths, validateLaunch reads dynamically ----
+test('agyHooksPath honors AGY_HOOKS_CONFIG_PATH and AgyConnector.validateLaunch resolves dynamically', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-hooks-env-'));
   const prevCfg = process.env.AGY_HOOKS_CONFIG_PATH;
   const prevShim = process.env.AGY_HOOKS_SHIM_PATH;
@@ -384,8 +384,8 @@ test('#6: agyHooksPath honors AGY_HOOKS_CONFIG_PATH and AgyConnector.validateLau
   }
 });
 
-// ---- Finding #7: cross-connector requeue checks target enabled + detect() before superseding, and clears followUpOf ----
-test('#7: cross-connector requeue rejects disabled or unavailable target before superseding, and clears stale followUpOf', async () => {
+// ---- cross-connector requeue checks target enabled + detect() before superseding, and clears followUpOf ----
+test('cross-connector requeue rejects disabled or unavailable target before superseding, and clears stale followUpOf', async () => {
   const f = fixture();
   const codexConn = fakeConnector(f.script, 'codex');
   let agyAvailable = false;
@@ -435,10 +435,8 @@ test('#7: cross-connector requeue rejects disabled or unavailable target before 
   }
 });
 
-// ---- Finding #8 is tested with a real late onClosed() trigger in src/jobs/manager-review.test.ts ----
-
-// ---- Finding #9: supersede() clears awaitingInput and pendingApproval ----
-test('#9: supersede() clears awaitingInput and pendingApproval so message() reports already-resumed instead of agent_answer', async () => {
+// ---- supersede() clears awaitingInput and pendingApproval ----
+test('supersede() clears awaitingInput and pendingApproval so message() reports already-resumed instead of agent_answer', async () => {
   const f = fixture();
   const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
@@ -478,8 +476,8 @@ test('#9: supersede() clears awaitingInput and pendingApproval so message() repo
   }
 });
 
-// ---- Finding #10: currentOwner() does not permanently cache a rejected promise ----
-test('#10: currentOwner() clears cached rejection so retries succeed', async () => {
+// ---- currentOwner() does not permanently cache a rejected promise ----
+test('currentOwner() clears cached rejection so retries succeed', async () => {
   resetOwnerCacheForTest();
   let calls = 0;
   try {
@@ -511,8 +509,8 @@ test('#10: currentOwner() clears cached rejection so retries succeed', async () 
   }
 });
 
-// ---- Finding #11: clean final clears usageLimit and tightened agy stderr QUOTA_PATTERN rejects false positives ----
-test('#11: agy QUOTA_PATTERN rejects bare 429/exhausted diagnostics while keeping structured AGY_ERROR and real quota lines', () => {
+// ---- clean final clears usageLimit and tightened agy stderr QUOTA_PATTERN rejects false positives ----
+test('agy QUOTA_PATTERN rejects bare 429/exhausted diagnostics while keeping structured AGY_ERROR and real quota lines', () => {
   const agy = new AgyConnector();
   // False positives that previously paused quota groups indefinitely:
   assert.equal(agy.parse('Request completed in 429 ms', 'stderr'), null);
@@ -534,7 +532,7 @@ test('#11: agy QUOTA_PATTERN rejects bare 429/exhausted diagnostics while keepin
   );
 });
 
-test('#11: a clean final response clears an earlier transient usageLimit so the job completes without pausing the quota group', async () => {
+test('a clean final response clears an earlier transient usageLimit so the job completes without pausing the quota group', async () => {
   const f = fixture();
   writeFileSync(
     f.script,
@@ -569,8 +567,8 @@ test('#11: a clean final response clears an earlier transient usageLimit so the 
   }
 });
 
-// ---- Finding #12: cancelling an agent_follow task does not overwrite an already-completed persisted record ----
-test('#12: cancelling an agent_follow task racing completion leaves the persisted completed record intact', async () => {
+// ---- cancelling an agent_follow task does not overwrite an already-completed persisted record ----
+test('cancelling an agent_follow task racing completion leaves the persisted completed record intact', async () => {
   const f = fixture();
   const store = new JobStore(f.home);
   const job = meta(f.home, { id: 'follow-race', state: 'running' });
@@ -632,8 +630,8 @@ test('#12: cancelling an agent_follow task racing completion leaves the persiste
   }
 });
 
-// ---- Finding #13: question-claim reuses mutex on expired replacement and async release/claim avoids race ----
-test('#13: replacing an expired local claim reuses the mutex and rapid release+reclaim via async helpers never races', async () => {
+// ---- question-claim reuses mutex on expired replacement and async release/claim avoids race ----
+test('replacing an expired local claim reuses the mutex and rapid release+reclaim via async helpers never races', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qclaim-race-'));
   try {
     // Rapid sync expired replacement (no close/rebind race)
@@ -660,8 +658,8 @@ test('#13: replacing an expired local claim reuses the mutex and rapid release+r
   }
 });
 
-// ---- Finding #14: launch() unlinks stale approval.json before spawning ----
-test('#14: launch() removes stale approval.json before spawning so a retried/repromoted job does not inherit approval_timeout', async () => {
+// ---- launch() unlinks stale approval.json before spawning ----
+test('launch() removes stale approval.json before spawning so a retried/repromoted job does not inherit approval_timeout', async () => {
   const f = fixture();
   const connector = new AgyConnector();
   connector.detect = async () => ({ available: true, exe: process.execPath });
@@ -723,8 +721,8 @@ test('#14: launch() removes stale approval.json before spawning so a retried/rep
   }
 });
 
-// ---- Finding #15: TrafficLog redacts cwd paths and strips Zod validation argument details from summary.error.message ----
-test('#15: TrafficLog redacts paths in cwd and strips Invalid arguments details in summary.error.message', () => {
+// ---- TrafficLog redacts cwd paths and strips Zod validation argument details from summary.error.message ----
+test('TrafficLog redacts paths in cwd and strips Invalid arguments details in summary.error.message', () => {
   const dir = mkdtempSync(join(tmpdir(), 'traffic-redact-'));
   try {
     const log = new TrafficLog('agents', dir);

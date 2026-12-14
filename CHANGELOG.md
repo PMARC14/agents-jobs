@@ -7,7 +7,7 @@ agents-jobs is a fork of [codex-mcp-tool](https://github.com/x51xxx/codex-mcp-to
 Changes since the fork:
 
 - Background jobs: launch, watch, send follow-ups to, steer, stop, retry and resume jobs; one shared `agent_*` toolset manages all connectors by `jobId`.
-- Connectors for Codex, agy and Claude Code, each with its own launch, usage and model-list tools.
+- Connectors for Codex, agy and Claude Code, each with its own launch and usage tools.
 - Job modes (`read`, `write`, `trusted`, `full`) with approvals, a questions channel (`ask_orchestrator`) and a bridge that routes worker questions and approval prompts to the orchestrator.
 - Optional git worktree isolation per job, patch capture, verification commands and cleanup.
 - Durable job store under `~/.agents-jobs` with a machine-wide lock, retention pruning and private file permissions.
