@@ -9,7 +9,7 @@ import { JobStore } from './store.js';
 import type { JobMeta } from './connector.js';
 import { currentOwner, isAlive, runCommand } from './proc.js';
 import { createWorktree } from './worktree.js';
-import { withLock } from './lock.js';
+import { tryAcquireMutex, withLock } from './lock.js';
 import { AgyConnector } from '../connectors/agy/agy.js';
 
 async function passQuotaReset(manager: JobManager, jobs: { jobId: string }[]) {
@@ -743,15 +743,19 @@ test('another server delivers a mailbox approval decision to the worker', async 
     const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home, mode: 'write', approvals: 'on-request' });
     await until(() => owner.store.get(jobId).state === 'running');
     const dir = owner.store.dir(jobId);
-    writeFileSync(join(dir, 'approval.json'), JSON.stringify({ id: 'a1', kind: 'commandExecution', summary: 'Bash: ls', requestedAt: Date.now(), timeoutMs: 60000 }));
-    await until(() => owner.store.get(jobId).pendingApproval?.id === 'a1');
-    await assert.rejects(other.respond(jobId, 'accept'), /approvalId is required/);
-    await assert.rejects(other.respond(jobId, 'accept', 'a0'), /does not match the pending approval a1/);
-    assert.equal(existsSync(join(dir, 'answer-approval-a1.json')), false, 'a refused decision writes no answer');
-    assert.deepEqual(await other.respond(jobId, 'accept', 'a1'), { responded: true });
-    const { readAnswerFile } = await import('./question-claim.js');
-    assert.equal(readAnswerFile(join(dir, 'answer-approval-a1.json')), 'accept');
-    assert.equal(owner.store.get(jobId).pendingApproval, undefined, 'a follow right after the answer cannot see the answered approval again');
+    const mutex = await tryAcquireMutex(join(dir, 'approval.lock'), dir);
+    assert.ok(mutex, 'simulated live publisher holds approval.lock');
+    try {
+      writeFileSync(join(dir, 'approval.json'), JSON.stringify({ id: 'a1', kind: 'commandExecution', summary: 'Bash: ls', requestedAt: Date.now(), timeoutMs: 60000 }));
+      await until(() => owner.store.get(jobId).pendingApproval?.id === 'a1');
+      await assert.rejects(other.respond(jobId, 'accept'), /approvalId is required/);
+      await assert.rejects(other.respond(jobId, 'accept', 'a0'), /does not match the pending approval a1/);
+      assert.equal(existsSync(join(dir, 'answer-approval-a1.json')), false, 'a refused decision writes no answer');
+      assert.deepEqual(await other.respond(jobId, 'accept', 'a1'), { responded: true });
+      const { readAnswerFile } = await import('./question-claim.js');
+      assert.equal(readAnswerFile(join(dir, 'answer-approval-a1.json')), 'accept');
+      assert.equal(owner.store.get(jobId).pendingApproval, undefined, 'a follow right after the answer cannot see the answered approval again');
+    } finally { await mutex.release(); }
     writeFileSync(gate, '');
   } finally {
     await owner.dispose();
