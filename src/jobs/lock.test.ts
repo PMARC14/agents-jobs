@@ -258,7 +258,14 @@ test('when a lock holder is killed mid-critical-section, the next waiter gets th
 
 test(
   'releasing a socket mutex never removes the socket a new holder bound while the close was pending',
-  { skip: process.platform === 'win32' ? 'Windows mutexes are named pipes, not socket files' : false },
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'Windows mutexes are named pipes, not socket files'
+        : process.platform === 'linux'
+          ? 'Linux mutexes are abstract sockets with no file to unlink'
+          : false,
+  },
   async () => {
     const f = fixture();
     try {
