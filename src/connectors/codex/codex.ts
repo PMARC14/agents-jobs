@@ -23,16 +23,16 @@ import { runCommandSync } from '../../jobs/proc.js';
 
 /** stdout of `codex mcp list --json`; null when there is no program to ask (a missing binary); undefined on failure. */
 export type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => string | null | undefined;
-export type AsyncMcpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => string | null | undefined | Promise<string | null | undefined>;
+export type AsyncMcpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) => string | null | undefined | Promise<string | null | undefined>;
 const runMcpList: McpListRunner = (exe, cwd, env) => {
   // Whatever CODEX_CLI_PATH resolves to is asked, whatever its file name; tests inject a fake runner.
   // A missing binary cannot run a worker either; the launch reports that error itself.
   if (isAbsolute(exe) && !existsSync(exe)) return null;
   return runCommandSync(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000 });
 };
-const runMcpListAsync: AsyncMcpListRunner = async (exe, cwd, env) => {
+const runMcpListAsync: AsyncMcpListRunner = async (exe, cwd, env, signal) => {
   if (isAbsolute(exe) && !existsSync(exe)) return null;
-  const result = await executeCommandDetailed(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000 });
+  const result = await executeCommandDetailed(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000, signal });
   return result.ok ? result.stdout : undefined;
 };
 /** build() is synchronous on the server's thread, so a listing is reused for a few minutes. */
@@ -95,7 +95,8 @@ async function warmOrchestratorServers(
   env: NodeJS.ProcessEnv,
   run: AsyncMcpListRunner = runMcpListAsync,
   now = Date.now(),
-  cacheNull = false
+  cacheNull = false,
+  signal?: AbortSignal
 ): Promise<void> {
   const key = mcpListKey(exe, cwd, env);
   const hit = listed.get(key);
@@ -103,7 +104,7 @@ async function warmOrchestratorServers(
   let pending = inflight.get(key);
   if (!pending) {
     pending = (async () => {
-      const parsed = parseMcpList(await run(exe, cwd, env));
+      const parsed = parseMcpList(await run(exe, cwd, env, signal));
       if (parsed !== null || cacheNull) listed.set(key, { at: now, servers: parsed ?? [] });
       return parsed;
     })().finally(() => {
@@ -111,7 +112,14 @@ async function warmOrchestratorServers(
     });
     inflight.set(key, pending);
   }
-  await pending;
+  if (!signal) return void (await pending);
+  // Stop waiting at abort; the process that this call started is killed through the signal.
+  await new Promise<void>((resolveWait, rejectWait) => {
+    const aborted = () => rejectWait(new Error('Codex MCP listing aborted'));
+    if (signal.aborted) return aborted();
+    signal.addEventListener('abort', aborted, { once: true });
+    pending!.then(() => resolveWait(), rejectWait).finally(() => signal.removeEventListener('abort', aborted));
+  });
 }
 
 /**
@@ -176,7 +184,9 @@ export class CodexConnector implements Connector {
     private resolve = resolveCodexBinary,
     private now = () => Date.now(),
     private usageOptions: CodexUsageOptions = {},
-    private mcpList?: AsyncMcpListRunner
+    private mcpList?: AsyncMcpListRunner,
+    /** Tests that replace listServers() set this so prepare() does not run a real listing. */
+    private options: { skipMcpPreparation?: boolean } = {}
   ) {}
 
   private snapshotReason(snapshot: { raw?: unknown } | undefined): string {
@@ -349,11 +359,11 @@ export class CodexConnector implements Connector {
     return orchestratorServers(exe, cwd, env, runner, this.now(), all);
   }
 
-  async prepare(job: Omit<JobSpec, 'prompt'>): Promise<void> {
-    if (this.listServers !== CodexConnector.prototype.listServers) return;
+  async prepare(job: Omit<JobSpec, 'prompt'>, signal?: AbortSignal): Promise<void> {
+    if (this.options.skipMcpPreparation) return;
     const env = this.jobWorkerEnv(job);
     const exe = this.resolve().command;
-    await warmOrchestratorServers(exe, job.cwd, env, this.mcpList ?? runMcpListAsync, this.now(), !!this.mcpList);
+    await warmOrchestratorServers(exe, job.cwd, env, this.mcpList ?? runMcpListAsync, this.now(), !!this.mcpList, signal);
   }
 
   bridgeConfig(job: JobSpec) {

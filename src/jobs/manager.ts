@@ -1286,7 +1286,7 @@ export class JobManager {
         await Promise.all([
           this.recordBaseline(job),
           (async () => {
-            try { await this.connector.prepare?.(job); }
+            try { await this.connector.prepare?.(job, this.watchShutdown.signal); }
             catch (error) { prepErrors.set(job.id, error); }
           })(),
         ]);

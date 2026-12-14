@@ -33,6 +33,8 @@ export interface ExecuteOptions {
   stdin?: string;
   stdinPlan?: StdinPlan;
   trimOutput?: boolean;
+  /** Aborting terminates the child; the result is then a failure. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -52,6 +54,7 @@ export async function executeCommandDetailed(
     stdin,
     stdinPlan,
     trimOutput = true,
+    signal,
   } = options;
 
   const env = options.env ?? process.env;
@@ -69,6 +72,7 @@ export async function executeCommandDetailed(
       stdin,
       stdinPlan,
       trimOutput,
+      signal,
     });
 
     if (result.ok) return result;
@@ -103,6 +107,7 @@ async function executeOnce(
     stdin,
     stdinPlan,
     trimOutput,
+    signal,
   }: Omit<ExecuteOptions, 'retry'>
 ): Promise<CommandResult> {
   return new Promise(resolve => {
@@ -197,6 +202,14 @@ async function executeOnce(
       }
     }, timeoutMs || 600000);
 
+    const onAbort = () => {
+      if (isResolved) return;
+      closeInput();
+      childProcess.kill('SIGTERM');
+    };
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+
     childProcess.stdout?.on('data', (data: Buffer) => {
       if (maxOutputBytes && totalStdoutBytes + data.length > maxOutputBytes) {
         if (!outputExceeded) {
@@ -223,6 +236,7 @@ async function executeOnce(
         isResolved = true;
         closeInput();
         clearTimeout(timeoutId);
+        signal?.removeEventListener('abort', onAbort);
         Logger.error(`Process error:`, error);
 
         if ((error as any).code === 'ENOENT') {
@@ -245,11 +259,12 @@ async function executeOnce(
       }
     });
 
-    childProcess.on('close', (code, signal) => {
+    childProcess.on('close', (code, exitSignal) => {
       if (!isResolved) {
         isResolved = true;
         closeInput();
         clearTimeout(timeoutId);
+        signal?.removeEventListener('abort', onAbort);
 
         feedInput(stdoutDecoder.end(), 'stdout', true);
         feedInput(stderrDecoder.end(), 'stderr', true);
@@ -262,7 +277,7 @@ async function executeOnce(
         resolve({
           ok: code === 0 && !outputExceeded && !stdinError && !timedOut,
           code,
-          signal: signal || undefined,
+          signal: exitSignal || undefined,
           stdout: trimOutput ? stdout.trim() : stdout,
           stderr: stderr.trim(),
           timedOut,

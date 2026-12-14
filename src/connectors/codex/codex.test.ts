@@ -409,7 +409,7 @@ test('Codex workers disable listed MCP servers that run the agents server, befor
   class Guarded extends CodexConnector {
     listServers(_exe: string, _cwd: string, _env: NodeJS.ProcessEnv, all = false) { return all ? ['agents', 'docs'] : ['agents']; }
   }
-  const guarded = new Guarded(undefined, binary);
+  const guarded = new Guarded(undefined, binary, undefined, undefined, undefined, { skipMcpPreparation: true });
   const exec = guarded.build({ ...spec, mode: 'write' });
   assert.deepEqual(exec.args.slice(0, 2), ['-c', 'mcp_servers.agents.enabled=false']);
   assert.ok(!exec.args.includes('mcp_servers.docs.enabled=false'), 'write jobs keep user servers');
@@ -421,7 +421,7 @@ test('Codex workers disable listed MCP servers that run the agents server, befor
   assert.ok(!connector.build(spec).args.some(arg => String(arg).includes('enabled=false')), 'nothing listed, no overrides');
 });
 
-test('C5: promotion runs Codex MCP listing outside the machine lock and services control meanwhile', async () => {
+test('promotion runs Codex MCP listing outside the machine lock and services control meanwhile', async () => {
   const f = fixture();
   f.config.maxJobs = 2;
   clearMcpListCache();
@@ -517,7 +517,7 @@ test('C5: promotion runs Codex MCP listing outside the machine lock and services
   }
 });
 
-test('C5: production Codex MCP listing runs asynchronously without freezing the event loop', async () => {
+test('production Codex MCP listing runs asynchronously without freezing the event loop', async () => {
   const f = fixture();
   clearMcpListCache();
   let onConnect!: (socket: import('node:net').Socket) => void;
@@ -559,6 +559,43 @@ test('C5: production Codex MCP listing runs asynchronously without freezing the 
     await preparing;
     socket.destroy();
     assert.deepEqual(real.build(jobSpec).args.slice(0, 2), ['-c', 'mcp_servers.agents.enabled=false']);
+  } finally {
+    clearMcpListCache();
+    server.close();
+    f.cleanup();
+  }
+});
+
+test('aborting prepare stops waiting for the MCP listing and kills the listing process', async () => {
+  const f = fixture();
+  clearMcpListCache();
+  let onConnect!: (socket: import('node:net').Socket) => void;
+  const connected = new Promise<import('node:net').Socket>(resolve => { onConnect = resolve; });
+  const server = createServer(socket => onConnect(socket));
+  server.unref();
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  const codexScript = join(f.home, 'hung-codex.cjs');
+  writeFileSync(codexScript, `
+    const net = require('node:net');
+    net.connect(${port}, '127.0.0.1');
+    setInterval(() => {}, 1000);
+  `);
+  const real = new CodexConnector(undefined, () => ({ resolved: true, command: codexScript, source: 'explicit-path' as const, searchedPaths: [] }));
+  const jobSpec: JobSpec = {
+    id: 'abort-job', connector: 'codex', prompt: 'hi', cwd: f.home, mode: 'write', timeoutMin: 10,
+    finalPath: join(f.home, 'jobs', 'abort-job', 'final.txt'),
+  };
+  try {
+    const controller = new AbortController();
+    const preparing = real.prepare(jobSpec, controller.signal);
+    const rejected = assert.rejects(preparing, /aborted/);
+    const socket = await connected;
+    const closed = new Promise<void>(resolve => socket.on('close', () => resolve()));
+    socket.on('error', () => {});
+    controller.abort();
+    await rejected;
+    await closed; // the child exited, so its connection closed
   } finally {
     clearMcpListCache();
     server.close();
