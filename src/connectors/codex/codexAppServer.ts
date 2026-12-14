@@ -31,6 +31,7 @@ export function buildAppServer(
     let sequence = 1;
     let threadId: string | undefined;
     let turnId: string | undefined;
+    let startingTurn: Promise<void> | undefined;
     const retiredTurns = new Set<string>();
     let completed = false;
     let disposed = false;
@@ -277,22 +278,29 @@ export function buildAppServer(
         if (completed && !controls && !disposed) context.apply({ close: true, done: true });
       });
     };
-    const startTurn = async (text: string) => {
-      if (turnId) retiredTurns.add(turnId);
-      turnId = undefined;
-      completed = false;
-      clearImmediate(closeSoon);
-      try {
-        const result = await request('turn/start', {
-          threadId,
-          input: input(text),
-          effort: job.effort,
-        });
-        if (!completed) turnId = result.turn.id;
-      } catch (error) {
-        completed = !turnId;
-        throw error;
-      }
+    const startTurn = (text: string) => {
+      const run = (async () => {
+        if (turnId) retiredTurns.add(turnId);
+        turnId = undefined;
+        completed = false;
+        clearImmediate(closeSoon);
+        try {
+          const result = await request('turn/start', {
+            threadId,
+            input: input(text),
+            effort: job.effort,
+          });
+          if (!completed) turnId = result.turn.id;
+        } catch (error) {
+          completed = !turnId;
+          throw error;
+        }
+      })();
+      const tracked = run.finally(() => {
+        if (startingTurn === tracked) startingTurn = undefined;
+      });
+      startingTurn = tracked;
+      return tracked;
     };
     const settings = {
       cwd: job.cwd,
@@ -423,22 +431,28 @@ export function buildAppServer(
       controls++;
       clearImmediate(closeSoon);
       try {
-        if (turnId) {
-          try {
-            await request('turn/steer', { threadId, expectedTurnId: turnId, input: input(text) });
-            return { delivered: 'mid-turn' };
-          } catch (error) {
-            if (
-              !completed &&
-              !/no active turn|turn.*(?:mismatch|not active|not found|completed)|expected.*turn/i.test(
-                String(error)
+        while (true) {
+          while (startingTurn) await startingTurn;
+          if (stopping || disposed) throw new Error('Job is stopping');
+          const currentTurn = turnId;
+          if (currentTurn) {
+            try {
+              await request('turn/steer', { threadId, expectedTurnId: currentTurn, input: input(text) });
+              return { delivered: 'mid-turn' };
+            } catch (error) {
+              if (
+                !completed &&
+                !/no active turn|turn.*(?:mismatch|not active|not found|completed)|expected.*turn/i.test(
+                  String(error)
+                )
               )
-            )
-              throw error;
+                throw error;
+              if (startingTurn || (turnId && turnId !== currentTurn)) continue;
+            }
           }
+          await startTurn(text);
+          return { delivered: 'queued' };
         }
-        await startTurn(text);
-        return { delivered: 'queued' };
       } finally {
         controls--;
         finish();

@@ -907,3 +907,83 @@ test("agent_answer decision decline answers a pending elicitation instead of thr
     assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), { action: "decline" });
   } finally { await f.cleanup(); }
 });
+
+test('C4: steer waits for pending initial turn/start and concurrent fallbacks serialize replacement turns', async () => {
+  const job: JobSpec = {
+    id: 'fake',
+    connector: 'codex',
+    prompt: 'hi',
+    cwd: '/fake',
+    mode: 'read',
+    timeoutMin: 1,
+    finalPath: '/fake/final',
+  };
+  const create = () => {
+    const writes: any[] = [];
+    const handler = buildAppServer(job, '/fake').stdinPlan({
+      apply(action) { if (action.write) writes.push(JSON.parse(action.write)); },
+      emit() {},
+    });
+    const feed = (value: any) => handler(JSON.stringify(value), 'stdout');
+    const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+    return { writes, handler, feed, flush };
+  };
+
+  // Case 1: steer arriving while initial turn/start is pending waits and then steers the real turn.
+  {
+    const { writes, handler, feed, flush } = create();
+    let steering: Promise<unknown> | undefined;
+    try {
+      feed({ id: 1, result: {} });
+      feed({ id: writes.at(-1).id, result: { thread: { id: 't1' } } });
+      await flush();
+      const initialStart = writes.find(m => m.method === 'turn/start');
+      assert.ok(initialStart, 'initial turn/start sent');
+      steering = Promise.resolve(handler.onSteer!('steer during pending start'));
+      await flush();
+      assert.equal(writes.filter(m => m.method === 'turn/start').length, 1, 'no competing turn/start issued');
+      feed({ id: initialStart.id, result: { turn: { id: 'turn-1' } } });
+      await flush();
+      const steerReq = writes.find(m => m.method === 'turn/steer');
+      assert.ok(steerReq, 'steers once turn id arrives');
+      assert.equal(steerReq.params.expectedTurnId, 'turn-1');
+      feed({ id: steerReq.id, result: { turnId: 'turn-1' } });
+      assert.deepEqual(await steering, { delivered: 'mid-turn' });
+      assert.equal(writes.filter(m => m.method === 'turn/start').length, 1);
+    } finally { handler.dispose!(); await steering?.catch(() => {}); }
+  }
+
+  // Case 2: two concurrent steers whose turn/steer both fail serialize the replacement turn/start.
+  {
+    const { writes, handler, feed, flush } = create();
+    let s1: Promise<unknown> | undefined;
+    let s2: Promise<unknown> | undefined;
+    try {
+      feed({ id: 1, result: {} });
+      feed({ id: writes.at(-1).id, result: { thread: { id: 't1' } } });
+      await flush();
+      feed({ id: writes.find(m => m.method === 'turn/start').id, result: { turn: { id: 'turn-1' } } });
+      await flush();
+      s1 = Promise.resolve(handler.onSteer!('first fallback'));
+      s2 = Promise.resolve(handler.onSteer!('second fallback'));
+      await flush();
+      const steers = writes.filter(m => m.method === 'turn/steer');
+      assert.equal(steers.length, 2);
+      feed({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'turn-1' } } });
+      feed({ id: steers[0].id, error: { message: 'No active turn' } });
+      feed({ id: steers[1].id, error: { message: 'No active turn' } });
+      await flush();
+      const starts = writes.filter(m => m.method === 'turn/start');
+      assert.equal(starts.length, 2, 'only one replacement turn/start issued while pending');
+      assert.equal(starts[1].params.input[0].text, 'first fallback');
+      feed({ id: starts[1].id, result: { turn: { id: 'turn-2' } } });
+      await flush();
+      assert.deepEqual(await s1, { delivered: 'queued' });
+      const secondSteer = writes.filter(m => m.method === 'turn/steer').at(-1);
+      assert.equal(secondSteer.params.expectedTurnId, 'turn-2');
+      assert.equal(secondSteer.params.input[0].text, 'second fallback');
+      feed({ id: secondSteer.id, result: { turnId: 'turn-2' } });
+      assert.deepEqual(await s2, { delivered: 'mid-turn' });
+    } finally { handler.dispose!(); await Promise.allSettled([s1, s2]); }
+  }
+});
