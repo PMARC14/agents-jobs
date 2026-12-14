@@ -1277,11 +1277,20 @@ export class JobManager {
         }
       });
     } finally {
-      // A later reservation failure must not strand slots already reserved. The git baselines run
-      // here, after the machine lock is released and before the workers spawn, each bounded.
-      await Promise.all(ready.map(job => this.recordBaseline(job)));
+      // A later reservation failure must not strand slots already reserved. The git baselines and
+      // connector preflight run here, after the machine lock is released and before the workers spawn.
+      const prepErrors = new Map<string, unknown>();
+      await Promise.all(ready.map(async job => {
+        await Promise.all([
+          this.recordBaseline(job),
+          (async () => {
+            try { await this.connector.prepare?.(job); }
+            catch (error) { prepErrors.set(job.id, error); }
+          })(),
+        ]);
+      }));
       if (ready.length) {
-        // A cancel can land during the baseline. Re-read each record under the lock and spawn only a
+        // A cancel can land during preflight. Re-read each record under the lock and spawn only a
         // job that is still queued, reserved and ours; launch() registers it before the lock is released.
         await withLock(this.config.home, () => {
           for (const job of ready) {
@@ -1298,6 +1307,10 @@ export class JobManager {
             if (this.pendingStop(job.id)) {
               this.store.save({ ...stored, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() }, this.owner);
               this.sweepControl(job.id, true);
+              continue;
+            }
+            if (prepErrors.has(job.id)) {
+              this.store.save({ ...stored, state: 'failed', reserved: false, reason: 'spawn_error', error: String(prepErrors.get(job.id)), finishedAt: Date.now() }, this.owner);
               continue;
             }
             this.launch(job);

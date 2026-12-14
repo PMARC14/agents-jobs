@@ -2,10 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CodexConnector as RealCodexConnector, MCP_LIST_TTL_MS, clearMcpListCache, disableServerArgs, orchestratorServers, usageReset } from './codex.js';
 import type { JobSpec } from '../../jobs/connector.js';
-import { fixture } from '../../jobs/test-helpers.js';
+import { fixture, fakeConnector, until } from '../../jobs/test-helpers.js';
+import { JobManager } from '../../jobs/manager.js';
+import { withLock } from '../../jobs/lock.js';
 import { createUsageTool } from '../../server/usage.js';
 import { usageWindow } from '../../jobs/usage.js';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 
 // Keep version discovery fake too; injecting only login probes previously leaked --version.
@@ -416,4 +419,149 @@ test('Codex workers disable listed MCP servers that run the agents server, befor
   const read = guarded.build({ ...spec, mode: 'read' });
   assert.deepEqual(read.args.slice(0, 4), ['-c', 'mcp_servers.agents.enabled=false', '-c', 'mcp_servers.docs.enabled=false']);
   assert.ok(!connector.build(spec).args.some(arg => String(arg).includes('enabled=false')), 'nothing listed, no overrides');
+});
+
+test('C5: promotion runs Codex MCP listing outside the machine lock and services control meanwhile', async () => {
+  const f = fixture();
+  f.config.maxJobs = 2;
+  clearMcpListCache();
+  const dir1 = join(f.home, 'cwd-1');
+  const dir2 = join(f.home, 'cwd-2');
+  const dir3 = join(f.home, 'cwd-3');
+  const dir4 = join(f.home, 'cwd-4');
+  for (const dir of [dir1, dir2, dir3, dir4]) mkdirSync(dir, { recursive: true });
+  const codexScript = join(f.home, 'fake-codex.cjs');
+  const spawnLog = join(f.home, 'spawns.log');
+  writeFileSync(codexScript, `
+    const fs = require('node:fs');
+    const readline = require('node:readline');
+    fs.appendFileSync(${JSON.stringify(spawnLog)}, process.cwd() + '\\n');
+    if (process.argv.includes('app-server')) {
+      const send = m => console.log(JSON.stringify(m));
+      readline.createInterface({ input: process.stdin }).on('line', line => {
+        const m = JSON.parse(line);
+        if (m.method === 'initialize') send({ id: m.id, result: {} });
+        else if (m.method === 'thread/start') send({ id: m.id, result: { thread: { id: 't1' } } });
+        else if (m.method === 'turn/start') {
+          send({ id: m.id, result: { turn: { id: 'turn-1' } } });
+          send({ id: 'a1', method: 'item/commandExecution/requestApproval', params: { command: 'echo ok' } });
+        } else if (m.id === 'a1') {
+          send({ method: 'item/completed', params: { threadId: 't1', turnId: 'turn-1', item: { type: 'agentMessage', text: 'done' } } });
+          send({ method: 'turn/completed', params: { threadId: 't1', turn: { id: 'turn-1', status: 'completed' } } });
+        }
+      });
+    } else {
+      console.log(JSON.stringify({ type: 'thread.started', thread_id: 's1' }));
+      console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));
+    }
+  `);
+  let enteredDir2!: () => void;
+  let releaseDir2!: (value: string) => void;
+  const dir2Started = new Promise<void>(resolve => { enteredDir2 = resolve; });
+  const dir2Gate = new Promise<string>(resolve => { releaseDir2 = resolve; });
+  const calls = new Map<string, number>();
+  const codex = new CodexConnector(
+    undefined,
+    () => ({ resolved: true, command: codexScript, source: 'explicit-path' as const, searchedPaths: [] }),
+    undefined,
+    undefined,
+    async (_exe, cwd) => {
+      calls.set(cwd, (calls.get(cwd) ?? 0) + 1);
+      if (cwd === dir2) { enteredDir2(); return dir2Gate; }
+      if (cwd === dir3) return undefined;
+      return JSON.stringify([{ name: 'agents', enabled: true, transport: { type: 'stdio', command: 'node', args: ['agents-jobs'] } }]);
+    }
+  );
+  codex.detect = async () => ({ available: true, exe: codexScript, version: 'fake' });
+  codex.refreshUsage = async () => {};
+  const manager = new JobManager(codex, f.config);
+  const other = new JobManager(fakeConnector(f.script, 'agy'), f.config);
+  try {
+    await manager.initialize();
+    await other.initialize();
+
+    const running = await manager.start({ cwd: dir1, prompt: 'hold approval', transport: 'app-server', approvals: 'on-request' });
+    await until(() => manager.store.get(running.jobId).state === 'running' && manager.store.get(running.jobId).pendingApproval?.id === 'a1', 'running job approval');
+
+    const cancelledDuringPrep = await manager.start({ cwd: dir2, prompt: 'blocked preflight', transport: 'exec' });
+    await dir2Started;
+
+    // Machine-wide lock is free while preflight runs, and the owning manager keeps servicing control.
+    assert.equal(await withLock(f.home, () => 'unlocked', 1000), 'unlocked');
+    assert.deepEqual(await other.respond(running.jobId, 'accept', 'a1'), { responded: true });
+    assert.equal((await manager.watch(running.jobId, 20)).state, 'completed');
+
+    // A cancellation landing during preflight revalidates under the lock and prevents spawning.
+    await manager.cancel(cancelledDuringPrep.jobId);
+    releaseDir2('[]');
+    await until(() => manager.store.get(cancelledDuringPrep.jobId).state === 'killed');
+    assert.equal(manager.store.get(cancelledDuringPrep.jobId).reason, 'cancelled');
+    assert.equal(readFileSync(spawnLog, 'utf8').includes(dir2), false, 'cancelled job never spawned');
+
+    // A failed listing fails the job as spawn_error without blocking or throwing from the pump.
+    const failedPrep = await manager.start({ cwd: dir3, prompt: 'fail list', transport: 'exec' });
+    await until(() => manager.store.get(failedPrep.jobId).state === 'failed');
+    assert.equal(manager.store.get(failedPrep.jobId).reason, 'spawn_error');
+    assert.equal(manager.store.get(failedPrep.jobId).reserved, false);
+
+    // A successful preflight warms the cache so build() runs once and disables the agents server.
+    const ok = await manager.start({ cwd: dir4, prompt: 'ok', transport: 'exec' });
+    assert.equal((await manager.watch(ok.jobId, 20)).state, 'completed');
+    assert.equal(calls.get(dir4), 1, 'prepared listing is reused by build()');
+  } finally {
+    releaseDir2?.('[]');
+    clearMcpListCache();
+    await manager.dispose();
+    await other.dispose();
+    f.cleanup();
+  }
+});
+
+test('C5: production Codex MCP listing runs asynchronously without freezing the event loop', async () => {
+  const f = fixture();
+  clearMcpListCache();
+  let onConnect!: (socket: import('node:net').Socket) => void;
+  const connected = new Promise<import('node:net').Socket>(resolve => { onConnect = resolve; });
+  const server = createServer(socket => onConnect(socket));
+  server.unref();
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as import('node:net').AddressInfo).port;
+  const codexScript = join(f.home, 'async-codex.cjs');
+  writeFileSync(codexScript, `
+    const net = require('node:net');
+    if (process.argv.slice(2).join(' ') !== 'mcp list --json') process.exit(1);
+    const sock = net.connect(${port}, '127.0.0.1');
+    sock.setEncoding('utf8');
+    let buf = '';
+    sock.on('data', chunk => buf += chunk);
+    sock.on('end', () => { process.stdout.write(buf); process.exit(0); });
+  `);
+  const real = new CodexConnector(undefined, () => ({
+    resolved: true,
+    command: codexScript,
+    source: 'explicit-path' as const,
+    searchedPaths: [],
+  }));
+  const jobSpec: JobSpec = {
+    id: 'async-job',
+    connector: 'codex',
+    prompt: 'hi',
+    cwd: f.home,
+    mode: 'write',
+    timeoutMin: 10,
+    finalPath: join(f.home, 'jobs', 'async-job', 'final.txt'),
+  };
+  try {
+    const preparing = real.prepare(jobSpec);
+    const socket = await connected;
+    socket.on('error', () => {});
+    socket.end(JSON.stringify([{ name: 'agents', enabled: true }]));
+    await preparing;
+    socket.destroy();
+    assert.deepEqual(real.build(jobSpec).args.slice(0, 2), ['-c', 'mcp_servers.agents.enabled=false']);
+  } finally {
+    clearMcpListCache();
+    server.close();
+    f.cleanup();
+  }
 });
