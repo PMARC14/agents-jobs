@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fixture, until } from './test-helpers.js';
 import { currentOwner } from './proc.js';
-import { lockTestHooks, mutexAddress, reclaimStale, tryAcquire, withLock } from './lock.js';
+import { lockTestHooks, mutexAddress, reclaimStale, tryAcquire, tryAcquireMutexSync, withLock } from './lock.js';
 
 const deadLock = JSON.stringify({ pid: 999999, startTime: 'gone', token: 'dead' });
 
@@ -255,3 +255,22 @@ test('when a lock holder is killed mid-critical-section, the next waiter gets th
     f.cleanup();
   }
 });
+
+test(
+  'releasing a socket mutex never removes the socket a new holder bound while the close was pending',
+  { skip: process.platform === 'win32' ? 'Windows mutexes are named pipes, not socket files' : false },
+  async () => {
+    const f = fixture();
+    try {
+      const key = join(f.home, 'rebind.lock');
+      const first = tryAcquireMutexSync(key, f.home)!;
+      assert.ok(first);
+      const closing = first.release(); // unlinks synchronously; the close completes later
+      const second = tryAcquireMutexSync(key, f.home);
+      assert.ok(second, 'a new holder binds the path before the old close finishes');
+      await closing;
+      assert.equal(existsSync(second!.address), true, 'the new holder keeps its socket');
+      await second!.release();
+    } finally { f.cleanup(); }
+  }
+);
