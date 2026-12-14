@@ -972,7 +972,7 @@ test('Review 1: a foreign stop or a shutdown during the baseline keeps the worke
   } finally { await manager.dispose(); await other.dispose(); f.cleanup(); }
 });
 
-test('Review 4: a stop or approval request for a job that paused mid-request returns instead of hanging', async () => {
+test('a stop or approval request for a job that paused mid-request returns instead of hanging', async () => {
   const f = fixture();
   const other = new JobManager(fakeConnector(f.script), f.config);
   try {
@@ -994,7 +994,7 @@ test('Review 4: a stop or approval request for a job that paused mid-request ret
   } finally { await other.dispose(); f.cleanup(); }
 });
 
-test('Review 4: a request that lingers after its ack is collected is not applied twice', async () => {
+test('a request that lingers after its ack is collected is not applied twice', async () => {
   const f = fixture();
   const owner = new JobManager(fakeConnector(f.script), f.config);
   try {
@@ -1021,7 +1021,7 @@ test('Review 4: a request that lingers after its ack is collected is not applied
   } finally { await owner.dispose(); f.cleanup(); }
 });
 
-test('Review 4: a stop that ends the job writes no ack, and settlement sweeps expired acks while keeping fresh ones', async () => {
+test('a stop that ends the job writes no ack, and settlement sweeps expired acks while keeping fresh ones', async () => {
   const f = fixture();
   const owner = new JobManager(fakeConnector(f.script), f.config);
   try {
@@ -1046,15 +1046,18 @@ test('Review 4: a stop that ends the job writes no ack, and settlement sweeps ex
     const approving = await run('p1');
     approving.send({ kind: 'approval', approvalId: 'nope', decision: 'accept' });
     const stored = owner.store.get(approving.jobId);
-    writeFileSync(join(approving.dir, 'p2.json'), JSON.stringify({ id: 'p2', kind: 'approval', approvalId: 'nope', decision: 'accept', targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now() - 60000, expiresAt: Date.now() - 1 }));
+    writeFileSync(join(approving.dir, 'p2.json'), JSON.stringify({ id: 'p2', kind: 'approval', approvalId: 'nope', decision: 'accept', targetOwner: { owner: stored.owner, managerId: stored.managerId }, requestedAt: Date.now() - 180000, expiresAt: Date.now() - 120000 }));
     await until(() => existsSync(join(approving.dir, 'p1.ack.json')) && existsSync(join(approving.dir, 'p2.ack.json')), 'approval requests acked');
+    // The ack outlives the caller's deadline, so one written just before the deadline is still there to read after it.
+    const ack = JSON.parse(readFileSync(join(approving.dir, 'p1.ack.json'), 'utf8'));
+    assert.ok(ack.expiresAt >= Date.now() + 60000, 'the ack expires a grace period after the request deadline');
     writeFileSync(gate, '');
     await until(() => owner.store.get(approving.jobId).state === 'completed');
     assert.deepEqual(readdirSync(approving.dir), ['p1.ack.json']);
   } finally { await owner.dispose(); f.cleanup(); }
 });
 
-test('L8: foreign approval ack survives fast settlement and terminal-state recheck', async () => {
+test('foreign approval ack survives fast settlement and terminal-state recheck', async () => {
   const f = fixture();
   const script = join(f.home, 'approval-worker.cjs');
   writeFileSync(script, `

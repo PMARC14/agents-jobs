@@ -170,6 +170,8 @@ type ControlAck = { id: string; status: 'applied' | 'expired' | 'mismatch' | 'er
 type ControlBody = { kind: 'stop' } | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision };
 /** A request older than its caller's wait is void: the caller has already reported failure. */
 const CONTROL_STOP_WAIT_MS = KILL_TIMEOUT_MS + 5000;
+/** An ack outlives the request deadline so a caller reading just before its deadline still finds it. */
+const ACK_GRACE_MS = 60_000;
 const CONTROL_APPROVAL_WAIT_MS = 15000;
 /** A foreign answer returns once the owner's sampler (500 ms) cleared the input, so a follow cannot re-deliver it. */
 const FOREIGN_ANSWER_CLEAR_WAIT_MS = 2000;
@@ -1008,7 +1010,7 @@ export class JobManager {
           let settled = false;
           try { settled = request.kind === 'stop' && result.status === 'applied' && terminal(this.store.get(jobId)); } catch { /* Pruned. */ }
           if (!settled) {
-            try { atomicWrite(ackFile, JSON.stringify({ id, ...result, ackedAt: Date.now(), expiresAt: request.expiresAt } satisfies ControlAck)); }
+            try { atomicWrite(ackFile, JSON.stringify({ id, ...result, ackedAt: Date.now(), expiresAt: request.expiresAt + ACK_GRACE_MS } satisfies ControlAck)); }
             catch (error) { this.logger.warn(`Job ${jobId} control ack failed`, error); }
           }
           try { unlinkSync(file); } catch { /* Gone already. */ }
@@ -1018,7 +1020,7 @@ export class JobManager {
 
   /**
    * Drops control files a caller never collected (it gave up or died): expired files when a job
-   * launches or settles, plus uncollected requests at settlement; fresh acks stay until collected or expired.
+   * launches or settles, plus uncollected requests at settlement; fresh acks stay until their own expiry; after settlement the job's pruning removes any that remain.
    */
   private sweepControl(jobId: string, all = false): void {
     const dir = this.controlDir(jobId);
