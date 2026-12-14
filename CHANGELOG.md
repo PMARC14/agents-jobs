@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.0.0 (unreleased)
 
 agents-jobs is a fork of [codex-mcp-tool](https://github.com/x51xxx/codex-mcp-tool) (MIT) and also draws on [antigravity-mcp-server](https://github.com/x51xxx/antigravity-mcp-server) (MIT). It turns the original single-call Codex bridge into an MCP server that runs long-lived background jobs on Codex, agy (Antigravity) and Claude Code CLIs.
 
@@ -24,4 +24,4 @@ Changes since the fork:
 
 ## Versioning
 
-The `2.6.0` in `package.json` and the `v2.6.0` tag come from the upstream project. The first release of this fork will use a version above upstream's last release. The maintainer picks it.
+This fork's first release is 3.0.0, above upstream's last release (2.6.0), so its versions never collide with upstream's. Upstream's release tags are not part of this repository.

@@ -6,12 +6,12 @@
     "url": "https://github.com/PMARC14/agents-jobs",
     "source": "github"
   },
-  "version": "2.6.0",
+  "version": "3.0.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "agents-jobs",
-      "version": "2.6.0",
+      "version": "3.0.0",
       "transport": {
         "type": "stdio"
       },
