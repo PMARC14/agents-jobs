@@ -294,7 +294,7 @@ export function createBridge(home?: string, jobId?: string, bridgeOptions: { app
           } catch (error) {
             const code = (error as NodeJS.ErrnoException).code;
             if (code === "ENOENT") break;
-            if (!["EBUSY", "EPERM"].includes(code ?? "") || attempt === 4)
+            if (!["EBUSY", "EPERM", "EACCES"].includes(code ?? "") || attempt === 4)
               throw error;
             await new Promise((resolve) =>
               setTimeout(resolve, 50 * (attempt + 1)),

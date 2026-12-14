@@ -102,48 +102,85 @@ export async function claimQuestionAsync(dir: string, claim: Claim): Promise<boo
   }
 }
 
-/**
- * Releases the claim only if it is still ours. Returns whether our claim was removed.
- */
-export function releaseQuestion(dir: string, id: string): boolean {
-  const path = join(dir, 'question.lock');
-  let ours = false;
-  try {
-    const raw = readFileSync(path, 'utf8');
-    ours = JSON.parse(raw).id === id;
-  } catch {
-    ours = false;
-  }
-  if (!ours) return false;
+const LOCK_BUSY_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 
-  try { unlinkSync(path); } catch {}
+function releaseLocalHandle(dir: string, id: string): MutexHandle | undefined {
   const active = activeClaims.get(dir);
-  if (active && active.id === id) {
-    activeClaims.delete(dir);
-    void trackRelease(dir, active.mutex);
+  if (!active || active.id !== id) return undefined;
+  activeClaims.delete(dir);
+  return active.mutex;
+}
+
+function tryUnlinkClaim(path: string, id: string, held: boolean): 'removed' | 'absent' | 'foreign' | 'retry' {
+  try {
+    if (JSON.parse(readFileSync(path, 'utf8')).id !== id) return 'foreign';
+    unlinkSync(path);
+    return 'removed';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? '';
+    if (code === 'ENOENT') return 'absent';
+    if (LOCK_BUSY_CODES.has(code)) return 'retry';
+    if (held) {
+      try {
+        unlinkSync(path);
+        return 'removed';
+      } catch (unlinkError) {
+        const unlinkCode = (unlinkError as NodeJS.ErrnoException).code ?? '';
+        if (unlinkCode === 'ENOENT') return 'absent';
+        if (LOCK_BUSY_CODES.has(unlinkCode)) return 'retry';
+      }
+    }
+    return 'foreign';
   }
-  return true;
+}
+
+/**
+ * Releases the claim only if it is still ours. Always frees a locally held handle for `id`, even
+ * when `question.lock` is unreadable, and retries transient removal errors.
+ */
+export function releaseQuestion(
+  dir: string,
+  id: string,
+  pauseMs: (ms: number) => void = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+): boolean {
+  const path = join(dir, 'question.lock');
+  const held = activeClaims.get(dir)?.id === id;
+  let removed = false;
+  try {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const step = tryUnlinkClaim(path, id, held);
+      if (step === 'removed') { removed = true; break; }
+      if (step !== 'retry') break;
+      if (attempt < 4) pauseMs(50 * (attempt + 1));
+    }
+  } finally {
+    const mutex = releaseLocalHandle(dir, id);
+    if (mutex) void trackRelease(dir, mutex);
+  }
+  return held || removed;
 }
 
 /** Async release that awaits OS mutex teardown so an immediate follow-up claim cannot race EADDRINUSE. */
-export async function releaseQuestionAsync(dir: string, id: string): Promise<boolean> {
+export async function releaseQuestionAsync(
+  dir: string,
+  id: string,
+  sleepMs: (ms: number) => Promise<unknown> = ms => new Promise(resolve => setTimeout(resolve, ms))
+): Promise<boolean> {
   const path = join(dir, 'question.lock');
-  let ours = false;
+  const held = activeClaims.get(dir)?.id === id;
+  let removed = false;
   try {
-    const raw = readFileSync(path, 'utf8');
-    ours = JSON.parse(raw).id === id;
-  } catch {
-    ours = false;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const step = tryUnlinkClaim(path, id, held);
+      if (step === 'removed') { removed = true; break; }
+      if (step !== 'retry') break;
+      if (attempt < 4) await sleepMs(50 * (attempt + 1));
+    }
+  } finally {
+    const mutex = releaseLocalHandle(dir, id);
+    if (mutex) await trackRelease(dir, mutex);
   }
-  if (!ours) return false;
-
-  try { unlinkSync(path); } catch {}
-  const active = activeClaims.get(dir);
-  if (active && active.id === id) {
-    activeClaims.delete(dir);
-    await trackRelease(dir, active.mutex);
-  }
-  return true;
+  return held || removed;
 }
 
 /** Errors worth retrying on the next poll tick (Windows scanners/indexers briefly hold files). */
