@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fixture, meta } from './test-helpers.js';
 import { readApproval, requestApproval, sampleApproval } from './approvals.js';
 
-test('H8: requestApproval retries transient removal failures on abort', async t => {
+test('requestApproval retries transient removal failures on abort', async t => {
   const f = fixture();
   const dir = join(f.home, 'jobs', 'h8-retry');
   mkdirSync(dir, { recursive: true });
@@ -48,7 +48,7 @@ test('H8: requestApproval retries transient removal failures on abort', async t 
   }
 });
 
-test('H8: sampleApproval clears a dead mailbox after its publisher released the mutex without recording timeout', async t => {
+test('sampleApproval clears a dead mailbox after its publisher released the mutex without recording timeout', async t => {
   const f = fixture();
   const dir = join(f.home, 'jobs', 'h8-sampler');
   mkdirSync(dir, { recursive: true });
@@ -104,7 +104,7 @@ test('H8: sampleApproval clears a dead mailbox after its publisher released the 
   }
 });
 
-test('H8: sampleApproval still records approval_timeout when a publisher wrote timedOut: true and exited', async () => {
+test('sampleApproval still records approval_timeout when a publisher wrote timedOut: true and exited', async () => {
   const f = fixture();
   const dir = join(f.home, 'jobs', 'h8-timeout');
   mkdirSync(dir, { recursive: true });
@@ -129,6 +129,40 @@ test('H8: sampleApproval still records approval_timeout when a publisher wrote t
     assert.equal(job.reason, 'approval_timeout');
   } finally {
     Date.now = realNow;
+    f.cleanup();
+  }
+});
+
+test('sampleApproval does not revive a withdrawn approval when removal failed and the next sample runs in the same tick', async t => {
+  const f = fixture();
+  const dir = join(f.home, 'jobs', 'withdrawn-sampler');
+  mkdirSync(dir, { recursive: true });
+  const mailbox = join(dir, 'approval.json');
+  const origRm = fs.rmSync;
+  try {
+    writeFileSync(mailbox, JSON.stringify({
+      id: 'dead-1', kind: 'permissions', summary: 'x', requestedAt: Date.now(), timeoutMs: 600_000, timedOut: false,
+    }));
+    t.mock.method(fs, 'rmSync', (path: fs.PathLike, options?: fs.RmOptions) => {
+      if (String(path) === mailbox) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      return origRm(path, options);
+    });
+    syncBuiltinESMExports();
+    const job = meta(f.home, { id: 'withdrawn-sampler', connector: 'claude', state: 'running' });
+    // No publisher holds approval.lock: the first sample withdraws the prompt but cannot delete the file.
+    sampleApproval(dir, job);
+    assert.equal(job.pendingApproval, undefined);
+    assert.equal(existsSync(mailbox), true);
+    // The sampler's own probe of approval.lock is still closing; it must not make the dead publisher look alive.
+    sampleApproval(dir, job);
+    assert.equal(job.pendingApproval, undefined, 'a withdrawn approval stays withdrawn');
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    sampleApproval(dir, job);
+    assert.equal(existsSync(mailbox), false, 'a later sample finishes the removal');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
     f.cleanup();
   }
 });

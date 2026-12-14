@@ -71,11 +71,27 @@ function readApprovalSafe(dir: string): { ok: true; value: ApprovalMailbox | und
   }
 }
 
+/**
+ * Approvals this process already withdrew, per job folder. Releasing the sampler's own probe of
+ * `approval.lock` closes asynchronously, so an immediate second sample can see the lock as held by
+ * the dead publisher; this keeps a withdrawn approval from being revived if its removal failed.
+ */
+const withdrawn = new Map<string, Set<string>>();
+const withdrawnKey = (approval: ApprovalMailbox) => `${approval.id}@${approval.requestedAt}`;
+
 export function sampleApproval(dir: string, job: JobMeta): boolean {
   const first = readApprovalSafe(dir);
   if (!first.ok) return false;
   const approval = first.value;
   const previous = JSON.stringify([job.pendingApproval, job.approvalReason]);
+  const cleared = withdrawn.get(dir);
+  if (cleared && !approval) withdrawn.delete(dir);
+  if (approval && cleared?.has(withdrawnKey(approval))) {
+    try { rmSync(join(dir, 'approval.json'), { force: true }); }
+    catch { /* A later sample retries removal while pendingApproval stays cleared. */ }
+    job.pendingApproval = undefined;
+    return previous !== JSON.stringify([job.pendingApproval, job.approvalReason]);
+  }
   const apply = (current: ApprovalMailbox | undefined, held: boolean) => {
     const answered = current && readAnswerFile(approvalAnswerPath(dir, current.id)) !== undefined;
     if (answered) {
@@ -95,6 +111,8 @@ export function sampleApproval(dir: string, job: JobMeta): boolean {
     } else {
       if (current) {
         // Publisher released the mutex without answering or timing out: withdraw the dead prompt.
+        const key = withdrawnKey(current);
+        withdrawn.set(dir, (withdrawn.get(dir) ?? new Set<string>()).add(key));
         try { rmSync(join(dir, 'approval.json'), { force: true }); }
         catch { /* A later sample retries removal while pendingApproval stays cleared. */ }
       }
