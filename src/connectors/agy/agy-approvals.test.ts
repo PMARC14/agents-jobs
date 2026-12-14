@@ -1077,9 +1077,16 @@ test('POSIX hook validation accepts fnm and nvm Node aliases and rejects wrong s
     writeConfig(`${quote(aliasNode)} ${quote(shim)}`);
     // Same Node via aliases/default vs version dir passes (realpath matches).
     requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: v15Node, env: {} });
-    // Different Node version or non-fnm execPath still accepts a valid fnm alias.
-    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: v14Node, env: {} });
-    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: {} });
+    // Different Node version or non-fnm execPath still accepts a valid fnm alias under FNM_DIR.
+    const noHome = join(f.home, 'no-home');
+    const fnmEnv = { HOME: noHome, FNM_DIR: fnmDir };
+    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: v14Node, env: fnmEnv });
+    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: fnmEnv });
+    // The same layout outside every fnm root is not a managed Node.
+    assert.throws(
+      () => requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: noHome } }),
+      /install-agy-hooks.sh/
+    );
 
     // nvm alias/current path also passes when pointing to an nvm Node version.
     const nvmVerBin = join(f.home, '.nvm', 'versions', 'node', 'v26.15.0', 'bin');
@@ -1089,7 +1096,13 @@ test('POSIX hook validation accepts fnm and nvm Node aliases and rejects wrong s
     symlinkSync(join(f.home, '.nvm', 'versions', 'node', 'v26.15.0'), nvmCurrent, linkType);
     junctions.push(nvmCurrent);
     writeConfig(`${quote(join(nvmCurrent, 'bin', 'node'))} ${quote(shim)}`);
-    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: {} });
+    // The default nvm root is ~/.nvm; NVM_DIR names another.
+    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: f.home } });
+    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: noHome, NVM_DIR: join(f.home, '.nvm') } });
+    assert.throws(
+      () => requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: noHome, NVM_DIR: otherDir } }),
+      /install-agy-hooks.sh/
+    );
 
     // Unrelated Node binary with a different realpath is rejected.
     writeConfig(`${quote(otherNode)} ${quote(shim)}`);

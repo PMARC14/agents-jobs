@@ -97,21 +97,33 @@ function isManagedNode(
   }
   const normNode = resolve(nodePath).replace(/\\/g, '/');
   const normReal = realNode.replace(/\\/g, '/');
-  if (!/\/node(?:\.exe)?$/i.test(normNode) || !/\/node(?:\.exe)?$/i.test(normReal)) return false;
-  const underDir = (file: string, dir?: string) => {
-    if (!dir) return false;
-    const base = resolve(dir).replace(/\\/g, '/').replace(/\/+$/, '') + '/';
-    return file.startsWith(base);
-  };
+  if (!/\/node$/.test(normNode) || !/\/node$/.test(normReal)) return false;
+  // Only the version managers' own roots count, as given and as resolved (a symlinked home or tmp).
+  const home = env.HOME || homedir();
+  const roots = (dirs: Array<string | undefined>) =>
+    dirs.filter((dir): dir is string => !!dir).flatMap(dir => {
+      const base = resolve(dir);
+      let real = base;
+      try { real = realpathSync(base); } catch { /* Missing root: nothing under it resolves either. */ }
+      return [...new Set([base, real])].map(path => path.replace(/\\/g, '/').replace(/\/+$/, '') + '/');
+    });
+  const within = (file: string, bases: string[], layout: RegExp) =>
+    bases.some(base => file.startsWith(base) && layout.test(file.slice(base.length)));
+  const fnmRoots = roots([
+    env.FNM_DIR,
+    env.XDG_DATA_HOME ? join(env.XDG_DATA_HOME, 'fnm') : undefined,
+    join(home, '.local', 'share', 'fnm'),
+    join(home, 'Library', 'Application Support', 'fnm'),
+    join(home, '.fnm'),
+  ]);
+  const nvmRoots = roots([env.NVM_DIR, join(home, '.nvm')]);
   const isFnm =
-    underDir(normNode, env.FNM_DIR ? join(env.FNM_DIR, 'aliases') : undefined) ||
-    /\/\.?fnm\/aliases\/[^/]+\/bin\/node$/i.test(normNode) ||
-    /\/node-versions\/[^/]+\/installation\/bin\/node$/i.test(normReal);
+    within(normNode, fnmRoots, /^aliases\/[^/]+\/bin\/node$/) ||
+    within(normReal, fnmRoots, /^node-versions\/[^/]+\/installation\/bin\/node$/);
   const isNvm =
     (env.NVM_SYMLINK ? resolve(nodePath) === resolve(env.NVM_SYMLINK, 'node') : false) ||
-    underDir(normNode, env.NVM_DIR) ||
-    /\/\.?nvm\/(?:current|alias\/[^/]+|versions\/node\/[^/]+)\/bin\/node$/i.test(normNode) ||
-    /\/\.?nvm\/versions\/node\/[^/]+\/bin\/node$/i.test(normReal);
+    within(normNode, nvmRoots, /^(?:current|alias\/[^/]+|versions\/node\/[^/]+)\/bin\/node$/) ||
+    within(normReal, nvmRoots, /^versions\/node\/[^/]+\/bin\/node$/);
   return isFnm || isNvm;
 }
 
@@ -139,8 +151,8 @@ function validHookCommand(
   } catch {
     return false;
   }
-  const nodeMode = platform === process.platform ? constants.X_OK : constants.R_OK;
-  return isRunnableFile(nodePath, nodeMode) && isManagedNode(nodePath, execPath, env);
+  // X_OK is checked on every platform (Windows treats it as an existence check).
+  return isRunnableFile(nodePath, constants.X_OK) && isManagedNode(nodePath, execPath, env);
 }
 
 export function requireAgyHook(path: string, timeoutMin: number, deps?: HookValidationDeps) {
