@@ -1,5 +1,5 @@
 import { StringDecoder } from 'node:string_decoder';
-import { createPosixChildTermination } from '../jobs/proc.js';
+import { terminateHelper } from '../jobs/proc.js';
 import { closedPipe, updateStdin, type StdinPlan } from '../jobs/stdin.js';
 import { spawnCommand } from './processSpawner.js';
 import { Logger } from './logger.js';
@@ -187,10 +187,8 @@ async function executeOnce(
       }
     };
 
-    const posixTerm = process.platform === 'win32' ? undefined : createPosixChildTermination(childProcess);
-    posixTerm?.track();
     let killTimer: NodeJS.Timeout | undefined;
-    let terminating = false;
+    let groupStopping = false;
 
     const settle = (code: number | null, exitSignal: NodeJS.Signals | null) => {
       if (isResolved) return;
@@ -198,7 +196,6 @@ async function executeOnce(
       closeInput();
       clearTimeout(timeoutId);
       clearTimeout(killTimer);
-      posixTerm?.clear();
       signal?.removeEventListener('abort', onAbort);
 
       feedInput(stdoutDecoder.end(), 'stdout', true);
@@ -220,10 +217,12 @@ async function executeOnce(
       });
     };
 
+    // Windows: SIGTERM on every stop and a 5 s SIGKILL after a timeout, as before. POSIX: one
+    // group kill (SIGTERM, then SIGKILL) that keeps escalating after the root exits, then a bounded
+    // pipe drain so a descendant holding stdout cannot keep close from firing.
     const terminate = (isTimeout: boolean) => {
+      if (isResolved) return;
       if (isTimeout) didTimeOut = true;
-      if (isResolved || terminating) return;
-      terminating = true;
       closeInput();
       if (process.platform === 'win32') {
         childProcess.kill('SIGTERM');
@@ -239,13 +238,10 @@ async function executeOnce(
         }
         return;
       }
-      if (isTimeout) Logger.warn(`Process timeout after ${timeoutMs}ms, sending SIGTERM`);
-      posixTerm!.terminate(
-        () => settle(childProcess.exitCode, childProcess.signalCode),
-        () => {
-          if (isTimeout) Logger.error(`Process did not terminate, sending SIGKILL`);
-        }
-      );
+      if (isTimeout) Logger.warn(`Process timeout after ${timeoutMs}ms, stopping its process group`);
+      if (groupStopping) return;
+      groupStopping = true;
+      void terminateHelper(childProcess).then(() => settle(childProcess.exitCode, childProcess.signalCode));
     };
 
     const timeoutId = setTimeout(() => terminate(true), timeoutMs || 600000);
@@ -277,7 +273,6 @@ async function executeOnce(
         closeInput();
         clearTimeout(timeoutId);
         clearTimeout(killTimer);
-        posixTerm?.clear();
         signal?.removeEventListener('abort', onAbort);
         Logger.error(`Process error:`, error);
 

@@ -20,12 +20,12 @@ import {
   killProcessGroup,
   processTreeAlive,
   closeGrace,
-  createPosixChildTermination,
+  helperGroupDeps,
   helperTimeouts,
+  terminateHelper,
   KILL_TIMEOUT_MS,
   liveIn,
   type GroupKillDeps,
-  type PosixTerminationDeps,
 } from './proc.js';
 import type { Owner } from './connector.js';
 import { jobWrapper } from './jobobject.js';
@@ -550,80 +550,57 @@ function captureSentinelTimers(t: { mock: { method: Function } }, sentinels: num
   return captured;
 }
 
-test('POSIX helper termination signals the owned process group and drains pipes without hitting reused PIDs', async t => {
-  const timers = captureSentinelTimers(t, [111, 222]);
-  const makeChild = (exitCode: number | null = null) => {
-    const child = new EventEmitter() as ChildProcess;
-    Object.assign(child, {
-      pid: 77,
-      exitCode,
-      signalCode: null,
-      stdin: new PassThrough(),
-      stdout: new PassThrough(),
-      stderr: new PassThrough(),
-      kill: () => true,
-    });
-    return child;
-  };
-
-  // Case A: live root signals -pid with SIGTERM -> SIGKILL, then destroys pipes and settles.
-  const signals: Array<[number, string | number]> = [];
-  let currentStart = 't1';
-  const deps: PosixTerminationDeps = {
-    platform: 'linux',
-    killGraceMs: 111,
-    pipeDrainMs: 222,
-    kill: (pid, sig) => signals.push([pid, sig]),
-    startTime: async () => currentStart,
-  };
-  const childA = makeChild(null);
-  const termA = createPosixChildTermination(childA, deps);
-  termA.track();
-  childA.emit('spawn');
-  let sigkills = 0;
-  let drained = 0;
-  termA.terminate(() => drained++, () => sigkills++);
-  assert.deepEqual(signals, [[-77, 'SIGTERM']]);
-  assert.equal(drained, 0);
-  timers.get(111)!();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(sigkills, 1);
-  assert.deepEqual(signals, [[-77, 'SIGTERM'], [-77, 'SIGKILL']]);
-  assert.equal(childA.stdout!.destroyed, false);
-  timers.get(222)!();
-  assert.equal(drained, 1);
-  assert.equal(childA.stdout!.destroyed, true);
-  assert.equal(childA.stderr!.destroyed, true);
-  assert.equal(childA.stdin!.destroyed, true);
-
-  // Case B: root already exited and PID was reused -> refuses -pid signal, still drains pipes.
-  signals.length = 0;
-  timers.clear();
-  let startCalls = 0;
-  const childB = makeChild(null);
-  const termB = createPosixChildTermination(childB, {
-    ...deps,
-    startTime: async () => (++startCalls === 1 ? 't1' : 'reused'),
-  });
-  termB.track();
-  childB.emit('spawn');
-  (childB as { exitCode: number | null }).exitCode = 0;
-  let drainedB = 0;
-  termB.terminate(() => drainedB++);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(signals, []);
-  timers.get(111)!();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(signals, []);
-  timers.get(222)!();
-  assert.equal(drainedB, 1);
-  assert.equal(childB.stdout!.destroyed, true);
+test('POSIX helper stop uses the group kill, escalates after the root exits and never signals a reused PID', async () => {
+  const savedDrain = helperTimeouts.pipeDrainMs;
+  helperTimeouts.pipeDrainMs = 0;
+  try {
+    const run = async (rootExited: boolean, pidReused: boolean) => {
+      const child = new EventEmitter() as ChildProcess;
+      Object.assign(child, {
+        pid: 77,
+        exitCode: rootExited ? 0 : null,
+        signalCode: null,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: () => true,
+      });
+      const signals: Array<NodeJS.Signals> = [];
+      let groupAlive = true;
+      const esrch = () => Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+      const kill = (pid: number, signal: NodeJS.Signals | 0) => {
+        if (pid === 77) {
+          if (!pidReused) throw esrch();
+          return;
+        }
+        if (!groupAlive) throw esrch();
+        if (signal === 0) return;
+        signals.push(signal);
+        // The root and its descendants ignore SIGTERM; SIGKILL empties the group.
+        if (signal === 'SIGKILL') groupAlive = false;
+      };
+      await terminateHelper(child, { ...helperGroupDeps(child, kill), graceMs: 20, killWaitMs: 200, pollMs: 5 });
+      assert.equal(child.stdout!.destroyed, true);
+      assert.equal(child.stderr!.destroyed, true);
+      assert.equal(child.stdin!.destroyed, true);
+      return signals;
+    };
+    assert.deepEqual(await run(false, false), ['SIGTERM', 'SIGKILL'], 'a live root: SIGTERM then SIGKILL to the group');
+    assert.deepEqual(await run(true, false), ['SIGTERM', 'SIGKILL'], 'an exited root: its surviving group is still escalated');
+    assert.deepEqual(await run(true, true), [], 'a reused PID is never signalled, but the pipes still drain');
+  } finally {
+    helperTimeouts.pipeDrainMs = savedDrain;
+  }
 });
+
+/** A SIGKILLed orphan stays a zombie until init reaps it; isAlive sees it until then. */
+async function untilDead(identity: Owner) {
+  await until(async () => !(await isAlive(identity)), `process ${identity.pid} gone`, 10000);
+}
 
 test('runCommandBuffer timeout kills a POSIX descendant holding stdout even if the root exits', { skip: process.platform === 'win32', timeout: 30000 }, async t => {
   const f = fixture();
-  const savedGrace = helperTimeouts.killGraceMs;
-  const savedDrain = helperTimeouts.pipeDrainMs;
+  const saved = { ...helperTimeouts };
   helperTimeouts.killGraceMs = 50;
   helperTimeouts.pipeDrainMs = 50;
   const timers = captureSentinelTimers(t, [54321]);
@@ -645,10 +622,9 @@ test('runCommandBuffer timeout kills a POSIX descendant holding stdout even if t
 
     timers.get(54321)!();
     await assert.rejects(pending, /timed out/);
-    assert.equal(await isAlive({ pid: descPid, startTime: descStartTime }), false);
+    await untilDead({ pid: descPid, startTime: descStartTime });
   } finally {
-    helperTimeouts.killGraceMs = savedGrace;
-    helperTimeouts.pipeDrainMs = savedDrain;
+    Object.assign(helperTimeouts, saved);
     if (descPid && descStartTime && await isAlive({ pid: descPid, startTime: descStartTime })) {
       try { process.kill(descPid, 'SIGKILL'); } catch { /* Already gone. */ }
     }

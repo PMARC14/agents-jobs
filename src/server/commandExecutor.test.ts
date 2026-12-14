@@ -275,7 +275,12 @@ test('helper timeout kills a POSIX descendant holding stdout instead of hanging'
     const result = await pending;
     assert.equal(result.timedOut, true);
     assert.equal(result.ok, false);
-    assert.equal(await isAlive({ pid: descPid!, startTime: descStartTime }), false);
+    // A SIGKILLed orphan stays a zombie until init reaps it; isAlive sees it until then.
+    const deadline = Date.now() + 10000;
+    while (await isAlive({ pid: descPid!, startTime: descStartTime })) {
+      assert.ok(Date.now() < deadline, 'the descendant is gone');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
   } finally {
     helperTimeouts.killGraceMs = savedGrace;
     helperTimeouts.pipeDrainMs = savedDrain;

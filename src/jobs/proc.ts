@@ -137,107 +137,51 @@ export function runCommandSync(exe: string, args: string[], options: { cwd?: str
   }
 }
 
-export const helperTimeouts = { killGraceMs: 5000, pipeDrainMs: 500 };
+/** POSIX helper stop timings (group grace, post-SIGKILL wait, pipe drain); tests shorten them. */
+export const helperTimeouts = { killGraceMs: 5000, killWaitMs: 2000, pipeDrainMs: 500 };
 
-export interface PosixTerminationDeps {
-  platform: NodeJS.Platform;
-  kill(pid: number, signal: NodeJS.Signals | 0): void;
-  startTime(pid: number): Promise<string | undefined>;
-  killGraceMs: number;
-  pipeDrainMs: number;
-}
+const HELPER_ROOT = 'helper-handle';
 
-const posixTerminationDeps: PosixTerminationDeps = {
-  platform: process.platform,
-  kill: (pid, signal) => process.kill(pid, signal),
-  startTime: processStartTime,
-  get killGraceMs() { return helperTimeouts.killGraceMs; },
-  get pipeDrainMs() { return helperTimeouts.pipeDrainMs; },
-};
-
-export interface PosixChildTermination {
-  track(): void;
-  terminate(onDrain: () => void, onSigkill?: () => void): void;
-  clear(): void;
+/**
+ * Group-kill identity for a helper's own child, with no start-time lookup (so no `ps` spawn).
+ * While the handle is unreaped, its PID and so its process group are ours. Once reaped, the group
+ * ID cannot be reused while any member remains, so a process now holding that PID means the
+ * group is gone and the PID was reused: killProcessGroup then refuses to signal.
+ */
+export function helperGroupDeps(
+  child: ChildProcess,
+  kill: GroupKillDeps['kill'] = (pid, signal) => process.kill(pid, signal)
+): GroupKillDeps {
+  return {
+    kill,
+    startTime: async pid => {
+      if (child.exitCode === null && child.signalCode === null) return HELPER_ROOT;
+      try {
+        kill(pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return undefined;
+      }
+      return 'reused';
+    },
+    graceMs: helperTimeouts.killGraceMs,
+    killWaitMs: helperTimeouts.killWaitMs,
+    pollMs: 50,
+  };
 }
 
 /**
- * Terminates a POSIX helper's owned process group on timeout/abort (`SIGTERM` -> `SIGKILL`),
- * then destroys open pipes after a bounded drain so a descendant holding stdout cannot hang close.
+ * Stops a POSIX helper on timeout or abort with the job workers' group kill (SIGTERM, then
+ * SIGKILL, escalating even after the root exits), then destroys its pipes after a bounded drain:
+ * a descendant that left the group can still hold stdout, and close would never come.
  */
-export function createPosixChildTermination(
-  child: ChildProcess,
-  deps: PosixTerminationDeps = posixTerminationDeps
-): PosixChildTermination {
-  let startTimePromise: Promise<string | undefined> | undefined;
-  let killTimer: NodeJS.Timeout | undefined;
-  let drainTimer: NodeJS.Timeout | undefined;
-  let stopped = false;
-  let started = false;
-
-  const captureStart = () => {
-    if (deps.platform === 'win32' || !child.pid || startTimePromise) return;
-    startTimePromise = deps.startTime(child.pid);
-  };
-
-  const signalOwnedGroup = async (sig: 'SIGTERM' | 'SIGKILL') => {
-    if (stopped) return;
-    if (deps.platform === 'win32' || !child.pid) {
-      try { child.kill(sig); } catch { /* Already gone. */ }
-      return;
-    }
-    if (child.exitCode === null && child.signalCode === null) {
-      try {
-        deps.kill(-child.pid, sig);
-        return;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
-          try { child.kill(sig); } catch { /* Already gone. */ }
-          return;
-        }
-      }
-    }
-    const expected = startTimePromise ? await startTimePromise : undefined;
-    if (stopped || !expected) return;
-    const current = await deps.startTime(child.pid);
-    if (stopped || (current && current !== expected)) return;
-    try {
-      deps.kill(-child.pid, sig);
-    } catch {
-      /* ESRCH: process group already gone. */
-    }
-  };
-
-  return {
-    track() {
-      captureStart();
-      child.once('spawn', captureStart);
-    },
-    clear() {
-      stopped = true;
-      clearTimeout(killTimer);
-      clearTimeout(drainTimer);
-    },
-    terminate(onDrain: () => void, onSigkill?: () => void) {
-      if (stopped || started) return;
-      started = true;
-      void signalOwnedGroup('SIGTERM');
-      killTimer = setTimeout(() => {
-        if (stopped) return;
-        onSigkill?.();
-        void signalOwnedGroup('SIGKILL').finally(() => {
-          if (stopped) return;
-          drainTimer = setTimeout(() => {
-            if (stopped) return;
-            for (const stream of ['stdin', 'stdout', 'stderr'] as const) child[stream]?.destroy();
-            onDrain();
-          }, deps.pipeDrainMs);
-          drainTimer.unref?.();
-        });
-      }, deps.killGraceMs);
-      killTimer.unref?.();
-    },
-  };
+export async function terminateHelper(child: ChildProcess, deps = helperGroupDeps(child)): Promise<void> {
+  if (child.pid) {
+    await killProcessGroup({ pid: child.pid, startTime: HELPER_ROOT }, deps).catch(() => {
+      try { child.kill('SIGKILL'); } catch { /* Already gone. */ }
+    });
+  }
+  await new Promise(resolveDrain => setTimeout(resolveDrain, helperTimeouts.pipeDrainMs));
+  for (const stream of ['stdin', 'stdout', 'stderr'] as const) child[stream]?.destroy();
 }
 
 /** Raw stdout bytes; callers that need exact content (patches) must not go through a string. */
@@ -254,25 +198,22 @@ export function runCommandBuffer(
     const child = safeSpawn(exe, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }, process.platform === 'win32');
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
-    const posixTerm = process.platform === 'win32' ? undefined : createPosixChildTermination(child);
-    posixTerm?.track();
     let settled = false;
     let timedOut = false;
     const settle = (fn: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      posixTerm?.clear();
       fn();
     };
     const timer = setTimeout(() => {
+      timedOut = true;
       if (process.platform === 'win32') {
         child.kill();
         settle(() => reject(new Error(`${exe} timed out`)));
         return;
       }
-      timedOut = true;
-      posixTerm!.terminate(() => settle(() => reject(new Error(`${exe} timed out`))));
+      void terminateHelper(child).then(() => settle(() => reject(new Error(`${exe} timed out`))));
     }, timeoutMs);
     child.on('error', error => {
       settle(() => reject(error));
