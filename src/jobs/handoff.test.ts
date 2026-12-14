@@ -287,6 +287,14 @@ test('handoffFrom refuses a superseded source or one that a live job already con
     for (const manager of [m.codex, m.agy])
       await assert.rejects(() => manager.start({ prompt: 'continue', cwd, handoffFrom: 'source' }), /already continues in continuation/);
     assert.deepEqual(m.codex.store.list().map(job => job.id).sort(), ['continuation', 'replaced', 'source']);
+    // A live follow-up (agent_message) or retry of the source resumes its session too.
+    for (const link of ['followUpOf', 'requeuedFrom'] as const) {
+      m.codex.store.create(meta(f.home, { id: `by-${link}`, connector: 'codex', state: 'paused', reason: 'usage_limit', resetAt: Date.now() + 3600_000, [link]: 'done-source', cwd }), 'p');
+    }
+    m.codex.store.create(meta(f.home, { id: 'done-source', connector: 'codex', state: 'completed', sessionId: 'fake-session', cwd }), 'p');
+    await assert.rejects(() => m.codex.start({ prompt: 'continue', cwd, handoffFrom: 'done-source' }), /already continues in by-/);
+    m.codex.store.write({ ...m.codex.store.get('by-followUpOf'), state: 'killed', reason: 'cancelled' });
+    await assert.rejects(() => m.codex.start({ prompt: 'continue', cwd, handoffFrom: 'done-source' }), /already continues in by-requeuedFrom/);
 
     // Once that continuation is finished, the source can be handed off again.
     m.agy.store.write({ ...m.agy.store.get('continuation'), state: 'killed', reason: 'cancelled' });

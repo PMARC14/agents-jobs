@@ -638,7 +638,7 @@ export class JobManager {
     if (job.reason === 'superseded')
       throw new Error(`handoffFrom job was superseded by ${job.supersededBy ?? 'another job'}; hand off from that job instead`);
     const continuation = this.store.list().find(other =>
-      other.id !== job.id && !terminal(other) && other.handoffFrom === job.id);
+      other.id !== job.id && !terminal(other) && [other.handoffFrom, other.followUpOf, other.requeuedFrom].includes(job.id));
     if (continuation)
       throw new Error(`handoffFrom job already continues in ${continuation.id}; hand off from that job, or stop it first`);
     if (!terminal(job) && job.state !== 'paused')
