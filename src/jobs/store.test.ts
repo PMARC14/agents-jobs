@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { fixture, meta } from './test-helpers.js';
@@ -140,6 +140,23 @@ test('prune removes every task for a pruned job and keeps tasks for retained job
     store.prune();
     assert.deepEqual(readdirSync(dir).sort(), ['keep-task.json', 'keep-task.terminal', 'reserved-task.json', 'reserved-task.terminal']);
     assert.equal(existsSync(store.dir('reserved')), true);
+  } finally { f.cleanup(); }
+});
+
+test('prune removes stale terminal-marker staging files and keeps fresh ones', () => {
+  const f = fixture();
+  try {
+    const store = new JobStore(f.home);
+    const dir = join(f.home, 'tasks');
+    mkdirSync(dir);
+    const stale = 'task-1.0b0f6f48-6b3c-4c1b-9f58-0a1b2c3d4e5f.tmp';
+    const fresh = 'task-2.1c1f6f48-6b3c-4c1b-9f58-0a1b2c3d4e5f.tmp';
+    writeFileSync(join(dir, stale), '{}');
+    writeFileSync(join(dir, fresh), '{}');
+    const old = new Date(Date.now() - 10 * 60_000);
+    utimesSync(join(dir, stale), old, old);
+    store.prune();
+    assert.deepEqual(readdirSync(dir), [fresh]);
   } finally { f.cleanup(); }
 });
 
