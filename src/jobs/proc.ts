@@ -137,6 +137,109 @@ export function runCommandSync(exe: string, args: string[], options: { cwd?: str
   }
 }
 
+export const helperTimeouts = { killGraceMs: 5000, pipeDrainMs: 500 };
+
+export interface PosixTerminationDeps {
+  platform: NodeJS.Platform;
+  kill(pid: number, signal: NodeJS.Signals | 0): void;
+  startTime(pid: number): Promise<string | undefined>;
+  killGraceMs: number;
+  pipeDrainMs: number;
+}
+
+const posixTerminationDeps: PosixTerminationDeps = {
+  platform: process.platform,
+  kill: (pid, signal) => process.kill(pid, signal),
+  startTime: processStartTime,
+  get killGraceMs() { return helperTimeouts.killGraceMs; },
+  get pipeDrainMs() { return helperTimeouts.pipeDrainMs; },
+};
+
+export interface PosixChildTermination {
+  track(): void;
+  terminate(onDrain: () => void, onSigkill?: () => void): void;
+  clear(): void;
+}
+
+/**
+ * Terminates a POSIX helper's owned process group on timeout/abort (`SIGTERM` -> `SIGKILL`),
+ * then destroys open pipes after a bounded drain so a descendant holding stdout cannot hang close.
+ */
+export function createPosixChildTermination(
+  child: ChildProcess,
+  deps: PosixTerminationDeps = posixTerminationDeps
+): PosixChildTermination {
+  let startTimePromise: Promise<string | undefined> | undefined;
+  let killTimer: NodeJS.Timeout | undefined;
+  let drainTimer: NodeJS.Timeout | undefined;
+  let stopped = false;
+  let started = false;
+
+  const captureStart = () => {
+    if (deps.platform === 'win32' || !child.pid || startTimePromise) return;
+    startTimePromise = deps.startTime(child.pid);
+  };
+
+  const signalOwnedGroup = async (sig: 'SIGTERM' | 'SIGKILL') => {
+    if (stopped) return;
+    if (deps.platform === 'win32' || !child.pid) {
+      try { child.kill(sig); } catch { /* Already gone. */ }
+      return;
+    }
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        deps.kill(-child.pid, sig);
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+          try { child.kill(sig); } catch { /* Already gone. */ }
+          return;
+        }
+      }
+    }
+    const expected = startTimePromise ? await startTimePromise : undefined;
+    if (stopped || !expected) return;
+    const current = await deps.startTime(child.pid);
+    if (stopped || (current && current !== expected)) return;
+    try {
+      deps.kill(-child.pid, sig);
+    } catch {
+      /* ESRCH: process group already gone. */
+    }
+  };
+
+  return {
+    track() {
+      captureStart();
+      child.once('spawn', captureStart);
+    },
+    clear() {
+      stopped = true;
+      clearTimeout(killTimer);
+      clearTimeout(drainTimer);
+    },
+    terminate(onDrain: () => void, onSigkill?: () => void) {
+      if (stopped || started) return;
+      started = true;
+      void signalOwnedGroup('SIGTERM');
+      killTimer = setTimeout(() => {
+        if (stopped) return;
+        onSigkill?.();
+        void signalOwnedGroup('SIGKILL').finally(() => {
+          if (stopped) return;
+          drainTimer = setTimeout(() => {
+            if (stopped) return;
+            for (const stream of ['stdin', 'stdout', 'stderr'] as const) child[stream]?.destroy();
+            onDrain();
+          }, deps.pipeDrainMs);
+          drainTimer.unref?.();
+        });
+      }, deps.killGraceMs);
+      killTimer.unref?.();
+    },
+  };
+}
+
 /** Raw stdout bytes; callers that need exact content (patches) must not go through a string. */
 export function runCommandBuffer(
   exe: string,
@@ -151,13 +254,28 @@ export function runCommandBuffer(
     const child = safeSpawn(exe, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }, process.platform === 'win32');
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
+    const posixTerm = process.platform === 'win32' ? undefined : createPosixChildTermination(child);
+    posixTerm?.track();
+    let settled = false;
+    let timedOut = false;
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      posixTerm?.clear();
+      fn();
+    };
     const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error(`${exe} timed out`));
+      if (process.platform === 'win32') {
+        child.kill();
+        settle(() => reject(new Error(`${exe} timed out`)));
+        return;
+      }
+      timedOut = true;
+      posixTerm!.terminate(() => settle(() => reject(new Error(`${exe} timed out`))));
     }, timeoutMs);
     child.on('error', error => {
-      clearTimeout(timer);
-      reject(error);
+      settle(() => reject(error));
     });
     child.stdout?.on('data', (data: Buffer) => {
       stdout.push(data);
@@ -166,14 +284,16 @@ export function runCommandBuffer(
       stderr.push(data);
     });
     child.on('close', code => {
-      clearTimeout(timer);
-      if (code === 0) resolveResult(Buffer.concat(stdout));
-      else
-        reject(
-          new Error(
-            `${exe} exited ${code}: ${Buffer.concat(stderr).toString('utf8') || Buffer.concat(stdout).toString('utf8')}`
-          )
-        );
+      settle(() => {
+        if (timedOut) reject(new Error(`${exe} timed out`));
+        else if (code === 0) resolveResult(Buffer.concat(stdout));
+        else
+          reject(
+            new Error(
+              `${exe} exited ${code}: ${Buffer.concat(stderr).toString('utf8') || Buffer.concat(stdout).toString('utf8')}`
+            )
+          );
+      });
     });
   });
 }

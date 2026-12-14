@@ -10,6 +10,7 @@ import { tmpdir } from 'os';
 import { executeCommandDetailed } from './commandExecutor.js';
 import { resolveExecutable } from './processSpawner.js';
 import { readStdinPlan, READ_FINAL_TURN } from '../connectors/agy/agyCommandBuilder.js';
+import { helperTimeouts, isAlive, processStartTime } from '../jobs/proc.js';
 import { spawnStats } from '../jobs/spawn-stats.js';
 
 const FIXTURE = process.execPath;
@@ -220,4 +221,113 @@ test('all agy spawns use the no-console launcher on Windows (spawnStats.viaLaunc
     spawnStats.viaLauncher > before,
     'executeCommandDetailed must spawn via launcher on Windows'
   );
+});
+
+function captureSentinelTimeout(t: { mock: { method: Function } }, sentinelMs: number) {
+  const realTimeout = globalThis.setTimeout;
+  let captured: (() => void) | undefined;
+  t.mock.method(globalThis, 'setTimeout', (callback: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (ms === sentinelMs) {
+      captured = () => callback(...args);
+      return { unref() { return this; } } as unknown as NodeJS.Timeout;
+    }
+    return realTimeout(callback, ms, ...args);
+  });
+  return () => {
+    if (!captured) throw new Error(`Expected timeout ${sentinelMs} to be armed`);
+    captured();
+  };
+}
+
+test('helper timeout kills a POSIX descendant holding stdout instead of hanging', { skip: process.platform === 'win32', timeout: 30000 }, async t => {
+  const savedGrace = helperTimeouts.killGraceMs;
+  const savedDrain = helperTimeouts.pipeDrainMs;
+  helperTimeouts.killGraceMs = 50;
+  helperTimeouts.pipeDrainMs = 50;
+  const fireTimeout = captureSentinelTimeout(t, 54321);
+  let output = '';
+  let descPid: number | undefined;
+  let descStartTime: string | undefined;
+  let readyResolve!: () => void;
+  const ready = new Promise<void>(resolve => { readyResolve = resolve; });
+  try {
+    const childCode = [
+      'const { spawn } = require("node:child_process");',
+      `const c = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); console.log("pid:" + process.pid); setInterval(() => {}, 1000);'], { stdio: ['ignore', 'inherit', 'inherit'] });`,
+      'setTimeout(() => process.exit(0), 20);',
+    ].join(' ');
+    const pending = executeCommandDetailed(process.execPath, ['-e', childCode], {
+      timeoutMs: 54321,
+      onProgress(chunk) {
+        output += chunk;
+        const match = /pid:(\d+)\r?\n/.exec(output);
+        if (match && descPid === undefined) {
+          descPid = Number(match[1]);
+          readyResolve();
+        }
+      },
+    });
+    await ready;
+    descStartTime = await processStartTime(descPid!);
+    assert.ok(descStartTime);
+
+    fireTimeout();
+    const result = await pending;
+    assert.equal(result.timedOut, true);
+    assert.equal(result.ok, false);
+    assert.equal(await isAlive({ pid: descPid!, startTime: descStartTime }), false);
+  } finally {
+    helperTimeouts.killGraceMs = savedGrace;
+    helperTimeouts.pipeDrainMs = savedDrain;
+    if (descPid && descStartTime && await isAlive({ pid: descPid, startTime: descStartTime })) {
+      try { process.kill(descPid, 'SIGKILL'); } catch { /* Already gone. */ }
+    }
+  }
+});
+
+test('helper timeout destroys pipes and settles when an escaped descendant holds stdout outside the group', { skip: process.platform === 'win32', timeout: 30000 }, async t => {
+  const savedGrace = helperTimeouts.killGraceMs;
+  const savedDrain = helperTimeouts.pipeDrainMs;
+  helperTimeouts.killGraceMs = 50;
+  helperTimeouts.pipeDrainMs = 50;
+  const fireTimeout = captureSentinelTimeout(t, 54322);
+  let output = '';
+  let escapedPid: number | undefined;
+  let escapedStartTime: string | undefined;
+  let readyResolve!: () => void;
+  const ready = new Promise<void>(resolve => { readyResolve = resolve; });
+  try {
+    const childCode = [
+      'const { spawn } = require("node:child_process");',
+      `const c = spawn(process.execPath, ['-e', 'console.log("escaped:" + process.pid); setInterval(() => {}, 1000);'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });`,
+      'c.unref();',
+      'setInterval(() => {}, 1000);',
+    ].join(' ');
+    const pending = executeCommandDetailed(process.execPath, ['-e', childCode], {
+      timeoutMs: 54322,
+      onProgress(chunk) {
+        output += chunk;
+        const match = /escaped:(\d+)\r?\n/.exec(output);
+        if (match && escapedPid === undefined) {
+          escapedPid = Number(match[1]);
+          readyResolve();
+        }
+      },
+    });
+    await ready;
+    escapedStartTime = await processStartTime(escapedPid!);
+    assert.ok(escapedStartTime);
+
+    fireTimeout();
+    const result = await pending;
+    assert.equal(result.timedOut, true);
+    assert.equal(result.ok, false);
+    assert.match(result.stdout, /escaped:/);
+  } finally {
+    helperTimeouts.killGraceMs = savedGrace;
+    helperTimeouts.pipeDrainMs = savedDrain;
+    if (escapedPid && escapedStartTime && await isAlive({ pid: escapedPid, startTime: escapedStartTime })) {
+      try { process.kill(escapedPid, 'SIGKILL'); } catch { /* Already gone. */ }
+    }
+  }
 });

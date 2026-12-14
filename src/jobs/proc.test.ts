@@ -1,8 +1,10 @@
-import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { fixture, until } from './test-helpers.js';
 import {
   startProcess,
@@ -18,9 +20,12 @@ import {
   killProcessGroup,
   processTreeAlive,
   closeGrace,
+  createPosixChildTermination,
+  helperTimeouts,
   KILL_TIMEOUT_MS,
   liveIn,
   type GroupKillDeps,
+  type PosixTerminationDeps,
 } from './proc.js';
 import type { Owner } from './connector.js';
 import { jobWrapper } from './jobobject.js';
@@ -530,4 +535,123 @@ test('an unidentified POSIX root holds its slot while its group exists and never
   assert.equal(await processTreeAlive({ pid: 77, startTime: '' }, [], deps(true)), true);
   assert.equal(await processTreeAlive({ pid: 77, startTime: '' }, [], deps(false)), false);
   assert.equal(await processTreeAlive({ pid: 77, startTime: 'other' }, [], deps(true)), false, 'an identified root that was replaced still frees the slot');
+});
+
+function captureSentinelTimers(t: { mock: { method: Function } }, sentinels: number[]) {
+  const realTimeout = globalThis.setTimeout;
+  const captured = new Map<number, () => void>();
+  t.mock.method(globalThis, 'setTimeout', (callback: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (typeof ms === 'number' && sentinels.includes(ms)) {
+      captured.set(ms, () => callback(...args));
+      return { unref() { return this; } } as unknown as NodeJS.Timeout;
+    }
+    return realTimeout(callback, ms, ...args);
+  });
+  return captured;
+}
+
+test('POSIX helper termination signals the owned process group and drains pipes without hitting reused PIDs', async t => {
+  const timers = captureSentinelTimers(t, [111, 222]);
+  const makeChild = (exitCode: number | null = null) => {
+    const child = new EventEmitter() as ChildProcess;
+    Object.assign(child, {
+      pid: 77,
+      exitCode,
+      signalCode: null,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: () => true,
+    });
+    return child;
+  };
+
+  // Case A: live root signals -pid with SIGTERM -> SIGKILL, then destroys pipes and settles.
+  const signals: Array<[number, string | number]> = [];
+  let currentStart = 't1';
+  const deps: PosixTerminationDeps = {
+    platform: 'linux',
+    killGraceMs: 111,
+    pipeDrainMs: 222,
+    kill: (pid, sig) => signals.push([pid, sig]),
+    startTime: async () => currentStart,
+  };
+  const childA = makeChild(null);
+  const termA = createPosixChildTermination(childA, deps);
+  termA.track();
+  childA.emit('spawn');
+  let sigkills = 0;
+  let drained = 0;
+  termA.terminate(() => drained++, () => sigkills++);
+  assert.deepEqual(signals, [[-77, 'SIGTERM']]);
+  assert.equal(drained, 0);
+  timers.get(111)!();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sigkills, 1);
+  assert.deepEqual(signals, [[-77, 'SIGTERM'], [-77, 'SIGKILL']]);
+  assert.equal(childA.stdout!.destroyed, false);
+  timers.get(222)!();
+  assert.equal(drained, 1);
+  assert.equal(childA.stdout!.destroyed, true);
+  assert.equal(childA.stderr!.destroyed, true);
+  assert.equal(childA.stdin!.destroyed, true);
+
+  // Case B: root already exited and PID was reused -> refuses -pid signal, still drains pipes.
+  signals.length = 0;
+  timers.clear();
+  let startCalls = 0;
+  const childB = makeChild(null);
+  const termB = createPosixChildTermination(childB, {
+    ...deps,
+    startTime: async () => (++startCalls === 1 ? 't1' : 'reused'),
+  });
+  termB.track();
+  childB.emit('spawn');
+  (childB as { exitCode: number | null }).exitCode = 0;
+  let drainedB = 0;
+  termB.terminate(() => drainedB++);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(signals, []);
+  timers.get(111)!();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(signals, []);
+  timers.get(222)!();
+  assert.equal(drainedB, 1);
+  assert.equal(childB.stdout!.destroyed, true);
+});
+
+test('runCommandBuffer timeout kills a POSIX descendant holding stdout even if the root exits', { skip: process.platform === 'win32', timeout: 30000 }, async t => {
+  const f = fixture();
+  const savedGrace = helperTimeouts.killGraceMs;
+  const savedDrain = helperTimeouts.pipeDrainMs;
+  helperTimeouts.killGraceMs = 50;
+  helperTimeouts.pipeDrainMs = 50;
+  const timers = captureSentinelTimers(t, [54321]);
+  const pidFile = join(f.home, 'descendant.pid');
+  let descPid: number | undefined;
+  let descStartTime: string | undefined;
+  try {
+    const childCode = [
+      'const { spawn } = require("node:child_process");',
+      'const fs = require("node:fs");',
+      `const c = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);'], { stdio: ['ignore', 'inherit', 'inherit'] });`,
+      'setTimeout(() => process.exit(0), 20);',
+    ].join(' ');
+    const pending = runCommandBuffer(process.execPath, ['-e', childCode], f.home, 54321);
+    await until(() => existsSync(pidFile) && /^\d+$/.test(readFileSync(pidFile, 'utf8').trim()), 'descendant pid written');
+    descPid = Number(readFileSync(pidFile, 'utf8').trim());
+    descStartTime = await processStartTime(descPid);
+    assert.ok(descStartTime);
+
+    timers.get(54321)!();
+    await assert.rejects(pending, /timed out/);
+    assert.equal(await isAlive({ pid: descPid, startTime: descStartTime }), false);
+  } finally {
+    helperTimeouts.killGraceMs = savedGrace;
+    helperTimeouts.pipeDrainMs = savedDrain;
+    if (descPid && descStartTime && await isAlive({ pid: descPid, startTime: descStartTime })) {
+      try { process.kill(descPid, 'SIGKILL'); } catch { /* Already gone. */ }
+    }
+    f.cleanup();
+  }
 });
