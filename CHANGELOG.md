@@ -10,6 +10,7 @@ Changes since the fork:
 - Connectors for Codex, agy and Claude Code, each with its own launch and usage tools.
 - Job modes (`read`, `write`, `trusted`, `full`) with approvals, a questions channel (`ask_orchestrator`) and a bridge that routes worker questions and approval prompts to the orchestrator.
 - Optional git worktree isolation per job, patch capture, verification commands and cleanup.
+- Read-only patch viewer: `agent_collect` saves a per-file change list, `agent_read` pages it with `name: 'stat'` and pages one file of a saved patch with `file`. The `agent_collect` `stat` field is now numstat style (per-file added and removed counts, full paths) instead of `git diff --stat` output.
 - Durable job store under `~/.agents-jobs` with a machine-wide lock, retention pruning and private file permissions.
 - Quota awareness: per-connector usage probes, a shared usage cache, launch caps and quota pauses that scope to the affected model group.
 - Windows hardening: Job Object launcher so cancel kills orphaned descendants, Git Bash for verification, and safe spawning of `.cmd` shims.

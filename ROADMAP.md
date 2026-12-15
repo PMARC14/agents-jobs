@@ -16,6 +16,6 @@ Planned and open work for `agents-jobs`. Behavior lives in the [server reference
 
 1. **MCP Tasks dialect:** emit `com.anthropic/agent-task` only to Claude Code; `tasks/list` reads records without starting watchers; `selftest` covers `wait: false`.
 2. **Foreign steering:** steer a job owned by another live server (stop and approvals already work across servers).
-3. **Features:** a read-only patch viewer, role presets and a PR feedback loop.
+3. **Features:** role presets and a PR feedback loop. The read-only patch viewer is done for saved patches (`agent_read` `stat` and `file`); a live preview of uncollected worktrees is not planned, because `git diff` rewrites the job's index even with `--no-optional-locks`.
 
 Not planned: one `JobManager` per machine, unless per-connector state causes a bug.
