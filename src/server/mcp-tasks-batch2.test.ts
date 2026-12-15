@@ -789,3 +789,48 @@ test('a filesystem without hard links still claims the terminal marker exclusive
     await h.cleanup();
   }
 });
+
+test('com.anthropic/agent-task is emitted only to Claude Code', async () => {
+  const h = await harness();
+  try {
+    const { tasks } = h.instance();
+    const clientMeta = (name?: string) =>
+      name ? { 'io.modelcontextprotocol/clientInfo': { name, version: '1' } } : undefined;
+    const meta = async (name?: string) =>
+      (await tasks.call('codex_agent', { prompt: 'work' }, clientMeta(name)))._meta;
+    assert.equal(await meta(), undefined, 'a client that did not identify itself');
+    assert.equal(await meta('codex-mcp-client'), undefined);
+    assert.equal(await meta('raw-task-test'), undefined);
+    const claude = await meta('claude-code');
+    assert.equal(claude!['com.anthropic/agent-task'].kind, 'codex-agent');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('tasks/list reports stored tasks without starting watchers or caching records', async () => {
+  const h = await harness();
+  try {
+    const first = h.instance();
+    const launch = await first.tasks.call('codex_agent', { prompt: 'work' });
+    assert.equal(first.tasks.activeWatches(), 1, 'the launch observes its job');
+    first.tasks.close();
+    const { tasks, handle } = h.instance();
+    assert.equal(tasks.activeWatches(), 0);
+    const listed = (await handle('tasks/list', {})).tasks;
+    assert.deepEqual(
+      listed.map((task: any) => [task.taskId, task.status]),
+      [[launch.task.taskId, 'working']]
+    );
+    assert.equal(tasks.activeWatches(), 0, 'listing starts no watcher');
+    assert.equal(tasks.cachedTasks(), 0, 'listing caches no record');
+    h.finish();
+    assert.equal((await handle('tasks/get', { taskId: launch.task.taskId })).status, 'completed');
+    assert.deepEqual(
+      (await handle('tasks/list', {})).tasks.map((task: any) => task.status),
+      ['completed']
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
