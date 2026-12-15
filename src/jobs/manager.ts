@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   writeFileSync,
   unlinkSync,
@@ -241,6 +242,8 @@ const CONTROL_STOP_WAIT_MS = KILL_TIMEOUT_MS + 5000;
 const ACK_GRACE_MS = 60_000;
 const CONTROL_APPROVAL_WAIT_MS = 15000;
 const CONTROL_STEER_WAIT_MS = 15000;
+const STEER_CHECK =
+  'check agent_status (verbose: true, for the steer count), agent_read or the job folder steer.log before resending';
 /** A foreign answer returns once the owner's sampler (500 ms) cleared the input, so a follow cannot re-deliver it. */
 const FOREIGN_ANSWER_CLEAR_WAIT_MS = 2000;
 
@@ -1048,13 +1051,19 @@ export class JobManager {
     return watchJob(this, jobId, maxWaitSec, options, this.watchShutdown.signal);
   }
 
-  async steer(jobId: string, message: string) {
+  /** `fromForeign`: a steer another server sent; it never answers a question that caller did not see. */
+  async steer(jobId: string, message: string, fromForeign = false) {
     await this.initialize();
     const job = this.store.get(jobId);
     if (!message.trim()) throw new Error('Steer message must not be blank');
     if (job.state !== 'running') throw new JobInputClosedError('Only a running job can be steered');
+    if (fromForeign && (job.awaitingInput || job.pendingApproval))
+      throw new Error(
+        `Job needs input; the message was not delivered; use agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`
+      );
     if (job.awaitingInput) {
-      await this.respond(jobId, { answer: message });
+      if (!(await this.respond(jobId, { answer: message })).responded)
+        throw new Error('The question expired before the message answered it; check agent_status');
       return { delivered: 'answer' as const };
     }
     if (!this.owns(job)) return this.steerForeign(jobId, message);
@@ -1077,13 +1086,18 @@ export class JobManager {
       );
     if (active.cancelled) throw new Error('Job is stopping');
     const { delivered } = await active.process.steer(message);
-    appendFileSync(
-      join(this.store.dir(jobId), 'steer.log'),
-      JSON.stringify({ timestamp: new Date().toISOString(), message }) + '\n',
-      { mode: PRIVATE_FILE }
-    );
-    active.job.steers = (active.job.steers ?? 0) + 1;
-    this.store.save(active.job, this.owner);
+    // Delivered: a failure to record it must not report the message as undelivered.
+    try {
+      appendFileSync(
+        join(this.store.dir(jobId), 'steer.log'),
+        JSON.stringify({ timestamp: new Date().toISOString(), message }) + '\n',
+        { mode: PRIVATE_FILE }
+      );
+      active.job.steers = (active.job.steers ?? 0) + 1;
+      this.store.save(active.job, this.owner);
+    } catch (error) {
+      this.logger.warn(`Job ${jobId} steer was delivered but not recorded`, error);
+    }
     return {
       delivered,
       ...(capabilities.steering === 'next-turn'
@@ -1093,16 +1107,17 @@ export class JobManager {
   }
 
   /**
-   * Steers a job another live server owns through its control folder; the owner delivers it with its own
-   * `steer()` once. `closed` means the owner did not deliver it, so `message()` resumes after the stop.
-   * A timeout or a dead owner leaves delivery unknown and throws without resending.
+   * Steers a job another live server owns through its control folder; the owner claims the request and
+   * delivers it with its own `steer()` once. `closed` means the owner did not deliver it, so `message()`
+   * resumes after the stop. A claimed request whose ack never comes (timeout, dead owner) leaves delivery
+   * unknown and throws without resending.
    */
   private async steerForeign(jobId: string, message: string) {
     const ack = await this.requestControl(
       jobId,
       { kind: 'steer', message },
       CONTROL_STEER_WAIT_MS,
-      'Delivery unknown: the owning server did not confirm the message in time and it may still arrive; check agent_status or agent_read before resending'
+      `Delivery unknown: the owning server took the message but did not confirm it in time, and it may still arrive; ${STEER_CHECK}`
     );
     if (ack.status === 'closed')
       throw new JobInputClosedError('Job input has closed; use agent_message after it stops');
@@ -1345,8 +1360,10 @@ export class JobManager {
   /**
    * Caller side of cross-server control: write one uniquely named request addressed to the job's owner and
    * poll for the ack of that request until it expires. Resolves with an `applied`, `expired` or `closed`
-   * ack; a mismatch or error ack, a job that ended (a stop counts as done; a steer waits for its ack), a
-   * dead owner and a timeout reject. A timeout unlinks only this caller's request file.
+   * ack; a mismatch or error ack, a job that ended (a stop counts as done), a dead owner and a timeout
+   * reject. The owner claims a request by renaming it to `<id>.taken` before applying it, so a caller that
+   * still unlinks its own `<id>.json` knows the request was never applied. A steer whose job ended waits
+   * for the ack of a claimed request, and closes an unclaimed one.
    */
   private async requestControl(
     jobId: string,
@@ -1395,11 +1412,13 @@ export class JobManager {
         throw new Error(`The owning server could not apply the request: ${ack.error ?? 'failed'}`);
       return ack;
     };
+    /** True when the request was still unclaimed: the owner never applied it and now never will. */
     const withdraw = () => {
       try {
         unlinkSync(file);
+        return true;
       } catch {
-        /* The owner consumed it. */
+        return false; // The owner claimed it, or settlement answered it.
       }
     };
     const dropAck = () => {
@@ -1430,12 +1449,10 @@ export class JobManager {
         });
         if (!cancelled) return undefined;
       } else if (!terminal(current) && current.state !== 'paused') return undefined;
-      // The owner answers every steer it held at settlement (a `closed` ack if it never took it), so a steer
-      // waits for its ack: a delivery the owner finished as the job ended is never resent. A request written
-      // after the job stopped running can never be delivered (the owner's steer checks the state first).
+      // A claimed steer gets an ack even when the job ends meanwhile, so it waits: a delivery the owner
+      // finished as the job ended is never resent. An unclaimed one was never delivered.
       if (body.kind === 'steer') {
-        if (requestedAt <= current.updatedAt) return undefined;
-        withdraw();
+        if (!withdraw()) return undefined;
         dropAck();
         throw new JobInputClosedError('Job input has closed; use agent_message after it stops');
       }
@@ -1465,16 +1482,21 @@ export class JobManager {
           withdraw();
           return answer(lateAck);
         }
-        withdraw();
         throw new Error(
-          'The owning server stopped before applying the request; check agent_status'
+          withdraw() || body.kind !== 'steer'
+            ? 'The owning server stopped before applying the request; check agent_status'
+            : `Delivery unknown: the owning server stopped after taking the message; ${STEER_CHECK}`
         );
       }
       await this.sleep(250);
     }
-    withdraw();
+    const unclaimed = withdraw();
     const late = acked();
     if (late) return answer(late);
+    if (unclaimed && body.kind === 'steer')
+      throw new Error(
+        'The owning server did not take the message in time; it was not delivered and can be sent again'
+      );
     const done = await ended(this.store.get(jobId));
     if (done) return done;
     throw new Error(timeoutMessage);
@@ -1514,6 +1536,12 @@ export class JobManager {
         continue;
       } // Half-written: the next tick reads it again.
       if (!this.addressedHere(request)) continue;
+      const taken = join(dir, `${id}.taken`);
+      try {
+        renameSync(file, taken); // The claim: a caller that withdraws from now on finds it gone.
+      } catch {
+        continue; // Withdrawn by its caller.
+      }
       this.handled(jobId).add(id);
       const applied = (async (): Promise<ControlOutcome> => {
         if (!(Date.now() < request.expiresAt)) return { status: 'expired' };
@@ -1522,7 +1550,7 @@ export class JobManager {
           return { status: 'applied' };
         }
         if (request.kind === 'steer') {
-          const steered = await this.steer(jobId, request.message);
+          const steered = await this.steer(jobId, request.message, true);
           return {
             status: 'applied',
             delivered: steered.delivered,
@@ -1541,7 +1569,8 @@ export class JobManager {
       })();
       void applied
         .catch((error): ControlOutcome => {
-          if (error instanceof JobInputClosedError) return { status: 'closed' };
+          if (request.kind === 'steer' && error instanceof JobInputClosedError)
+            return { status: 'closed' };
           this.logger.warn(`Job ${jobId} control request failed`, error);
           return { status: 'error', error: String((error as Error)?.message ?? error) };
         })
@@ -1558,7 +1587,7 @@ export class JobManager {
           }
           if (!settled) this.writeAck(jobId, id, request, result);
           try {
-            unlinkSync(file);
+            unlinkSync(taken);
           } catch {
             /* Gone already. */
           }

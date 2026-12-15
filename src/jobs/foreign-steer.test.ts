@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fakeConnector, fixture, meta, until } from './test-helpers.js';
 import { JobManager } from './manager.js';
@@ -59,12 +59,16 @@ function holdSteer(owner: JobManager) {
   const release = barrier();
   let taken = false;
   const real = owner.steer.bind(owner);
-  (owner as any).steer = async (jobId: string, message: string) => {
+  (owner as any).steer = async (jobId: string, message: string, fromForeign?: boolean) => {
     taken = true;
     await release.opened;
-    return real(jobId, message);
+    return real(jobId, message, fromForeign);
   };
-  return { entered: () => until(() => taken, 'the owner took the request'), release: release.open };
+  return {
+    taken: () => taken,
+    entered: () => until(() => taken, 'the owner took the request'),
+    release: release.open,
+  };
 }
 
 async function setup(callerDeps: ConstructorParameters<typeof JobManager>[3] = {}) {
@@ -135,6 +139,7 @@ test('foreign steer: the owner delivers it once and its ack outlives settlement 
     assert.deepEqual(s.files(), [], 'the caller collected its ack');
     assert.equal(s.steerLog().length, 1);
     assert.equal(s.owner.store.get(s.jobId).steers, 1);
+    assert.equal((await s.owner.watch(s.jobId, 20)).final, 'use tabs', 'the worker got it');
     assert.equal(s.owner.store.list().length, 1, 'no follow-up job');
   } finally {
     await s.dispose();
@@ -142,14 +147,21 @@ test('foreign steer: the owner delivers it once and its ack outlives settlement 
 });
 
 test('foreign steer: a timeout reports delivery unknown and never resends; the late ack stays', async () => {
-  const s = await setup();
+  let held: ReturnType<typeof holdSteer> | undefined;
+  // The caller's deadline passes only once the owner took the request, however slow its tick is.
+  const s = await setup({
+    sleep: async ms => {
+      if (held) await held.entered();
+      await new Promise(resolve => setTimeout(resolve, ms));
+    },
+  });
   try {
-    const held = holdSteer(s.owner);
+    held = holdSteer(s.owner);
     const real = (s.other as any).requestControl.bind(s.other);
     (s.other as any).requestControl = (id: string, body: unknown, _ms: number, text: string) =>
       real(id, body, 600, text);
     await assert.rejects(s.other.message(s.jobId, 'use tabs'), /Delivery unknown/);
-    await held.entered();
+    assert.ok(held.taken());
     assert.equal(s.owner.store.list().length, 1, 'no follow-up job');
     held.release();
     await until(() => s.files().some(name => name.endsWith('.ack.json')), 'the late ack');
@@ -210,9 +222,11 @@ test('foreign steer: settlement answers a request the owner never took, so it re
   }
 });
 
-test('foreign steer: a dead owner fails fast; a request written after the job stopped is closed', async () => {
+test('foreign steer: a dead owner or a timeout reports delivery by claim; an unclaimed request on an ended job is closed', async () => {
   const f = fixture();
   const other = new JobManager(steerable(f), f.config);
+  // Keep the dead owner's job running: recovery would end it, and an unclaimed steer would then resume.
+  (other as any).recoverOrphan = async () => {};
   try {
     await other.initialize();
     other.store.create(
@@ -229,6 +243,31 @@ test('foreign steer: a dead owner fails fast; a request written after the job st
     await assert.rejects(other.message('dead', 'use tabs'), /stopped before applying/);
     assert.ok(Date.now() - started < 10000, 'failed fast, not at the deadline');
     assert.equal(other.store.list().length, 1, 'no follow-up job');
+
+    // The owner claimed the request (renamed it) and died before acking: delivery is unknown.
+    const control = join(other.store.dir('dead'), 'control');
+    const claimed = other.message('dead', 'use tabs');
+    await until(() => existsSync(control) && readdirSync(control).some(n => n.endsWith('.json')));
+    const name = readdirSync(control).find(n => n.endsWith('.json'))!;
+    renameSync(join(control, name), join(control, name.replace(/\.json$/, '.taken')));
+    await assert.rejects(claimed, /Delivery unknown: the owning server stopped after taking/);
+    assert.equal(other.store.list().length, 1, 'no follow-up job');
+
+    // A live owner that never takes it: on timeout the request is withdrawn, provably undelivered.
+    other.store.create(
+      meta(f.home, {
+        id: 'busy',
+        connector: 'other',
+        state: 'running',
+        owner: await currentOwner(),
+        managerId: 'someone-else',
+      }),
+      'x'
+    );
+    await assert.rejects(
+      (other as any).requestControl('busy', { kind: 'steer', message: 'm' }, 400, 'timed out'),
+      /not delivered and can be sent again/
+    );
 
     other.store.create(
       meta(f.home, {
@@ -249,5 +288,58 @@ test('foreign steer: a dead owner fails fast; a request written after the job st
   } finally {
     await other.dispose();
     f.cleanup();
+  }
+});
+
+test('foreign steer: the owner never turns a steer into an answer to a question its caller did not see', async () => {
+  const s = await setup();
+  try {
+    const job = s.owner.store.get(s.jobId);
+    s.owner.store.write({
+      ...job,
+      awaitingInput: { qid: 'q1', question: 'which?', askedAt: Date.now() },
+    });
+    await assert.rejects(
+      s.owner.steer(s.jobId, 'use tabs', true),
+      /Job needs input; the message was not delivered/
+    );
+    assert.deepEqual(
+      readdirSync(s.owner.store.dir(s.jobId)).filter(name => name.startsWith('answer')),
+      []
+    );
+    assert.deepEqual(s.steerLog(), []);
+  } finally {
+    await s.dispose();
+  }
+});
+
+test('foreign steer: a claimed steer the owner delivered as the job ended is reported delivered, not resent', async () => {
+  let polls = 0;
+  const s = await setup({
+    sleep: ms => {
+      polls++;
+      return new Promise(resolve => setTimeout(resolve, ms));
+    },
+  });
+  try {
+    const release = barrier();
+    let taken = false;
+    // Stands in for a worker that accepted the message (a Codex turn/steer RPC) just before it exited.
+    (s.owner as any).steer = async () => {
+      taken = true;
+      await release.opened;
+      return { delivered: 'mid-turn' };
+    };
+    const sent = s.other.message(s.jobId, 'use tabs');
+    await until(() => taken, 'the owner claimed the request');
+    s.finish();
+    await until(() => s.owner.store.get(s.jobId).state === 'completed', 'the job settled');
+    const seen = polls;
+    await until(() => polls >= seen + 2, 'the caller saw the ended job without an ack');
+    release.open();
+    assert.deepEqual(await sent, { jobId: s.jobId, delivered: 'mid-turn' });
+    assert.equal(s.owner.store.list().length, 1, 'no follow-up job');
+  } finally {
+    await s.dispose();
   }
 });
