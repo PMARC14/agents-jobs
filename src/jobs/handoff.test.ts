@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { JobManager } from './manager.js';
@@ -103,14 +103,21 @@ for (const [from, to] of [['codex', 'agy'], ['agy', 'codex']] as const) {
       assert.ok(handoff.length <= 4096, `hand-off is ${handoff.length} bytes`);
       assert.equal(job.resumeSession, undefined, 'a native session belongs to one CLI');
 
-      // A new launch with handoffFrom behaves the same on the other connector...
-      const fresh = await m.managers[to].start({ prompt: 'continue the parser work', cwd, handoffFrom: old.jobId });
-      assert.match(m.managers[to].store.read(fresh.jobId, 'prompt'), /^## Hand-off from job [\s\S]*## Task\ncontinue the parser work$/);
+      // The retry superseded the paused source, so a second hand-off from it names the retry instead.
+      await assert.rejects(
+        () => m.managers[to].start({ prompt: 'again', cwd, handoffFrom: old.jobId }),
+        new RegExp(`superseded by ${retried.jobId}`)
+      );
+      // A new launch with handoffFrom behaves the same on the other connector (its quota pause cleared)...
+      m.managers[from].store.writePauses([]);
+      const fresh = await m.managers[from].start({ prompt: 'continue the parser work', cwd, handoffFrom: retried.jobId });
+      assert.match(m.managers[from].store.read(fresh.jobId, 'prompt'), /^## Hand-off from job [\s\S]*## Task\ncontinue the parser work$/);
+      await until(() => m.managers[from].store.get(fresh.jobId).state === 'completed', 'fresh completed');
       // ...and on the same connector it resumes the native session without a summary.
-      const same = await m.managers[from].start({ prompt: 'continue', cwd, handoffFrom: old.jobId });
-      assert.equal(m.managers[from].store.read(same.jobId, 'prompt'), 'continue');
-      assert.equal(m.managers[from].store.get(same.jobId).resumeSession, 'fake-session');
-      assert.equal(m.managers[from].store.get(same.jobId).handoffFrom, old.jobId);
+      const same = await m.managers[to].start({ prompt: 'continue', cwd, handoffFrom: retried.jobId });
+      assert.equal(m.managers[to].store.read(same.jobId, 'prompt'), 'continue');
+      assert.equal(m.managers[to].store.get(same.jobId).resumeSession, 'fake-session');
+      assert.equal(m.managers[to].store.get(same.jobId).handoffFrom, retried.jobId);
     } finally {
       await m.dispose();
       f.cleanup();
@@ -157,3 +164,171 @@ for (const [from, to] of [['codex', 'agy'], ['agy', 'codex']] as const) {
     }
   });
 }
+
+test('handoffFrom rejects reserved sources and supersedes a paused source so it never auto-retries', async () => {
+  const f = fixture();
+  const m = pair(f);
+  try {
+    await Promise.all([m.codex.initialize(), m.agy.initialize()]);
+    const cwd = await repo(f.home);
+    for (const [id, state, reason] of [
+      ['reserved-failed', 'failed', 'kill-failed'],
+      ['reserved-lost', 'lost', 'owner_gone'],
+    ] as const) {
+      m.codex.store.create(meta(f.home, { id, connector: 'codex', state, reason, reserved: true, cwd }), 'p');
+      await assert.rejects(
+        () => m.codex.start({ prompt: 'continue', cwd, handoffFrom: id }),
+        /cleaning up|reserved/i
+      );
+      await assert.rejects(
+        () => m.agy.start({ prompt: 'continue', cwd, handoffFrom: id }),
+        /cleaning up|reserved/i
+      );
+    }
+
+    // Same-connector handoffFrom supersedes a quota-paused source immediately.
+    const sameSrc = await m.codex.start({ prompt: JSON.stringify({ limit: true, final: 'should not retry' }), cwd });
+    await until(() => m.codex.store.get(sameSrc.jobId).state === 'paused', 'sameSrc paused');
+    const sameNext = await m.codex.start({ prompt: JSON.stringify({ final: 'continued' }), cwd, handoffFrom: sameSrc.jobId });
+    const sameSaved = m.codex.store.get(sameSrc.jobId);
+    assert.equal(sameSaved.state, 'killed');
+    assert.equal(sameSaved.reason, 'superseded');
+    assert.equal(sameSaved.supersededBy, sameNext.jobId);
+    assert.equal(sameSaved.pauseCleared, true);
+
+    // Clearing the quota pause and pumping must not auto-retry the superseded source.
+    m.codex.store.writePauses([]);
+    await until(() => m.codex.store.get(sameNext.jobId).state === 'completed', 'sameNext completed');
+    await (m.codex as unknown as { pump(): Promise<void> }).pump();
+    assert.equal(m.codex.store.get(sameSrc.jobId).state, 'killed');
+    assert.equal(m.codex.store.get(sameSrc.jobId).reason, 'superseded');
+
+    // Cross-connector handoffFrom also supersedes a paused source.
+    const crossSrc = await m.codex.start({ prompt: JSON.stringify({ limit: true, final: 'should not retry' }), cwd });
+    await until(() => m.codex.store.get(crossSrc.jobId).state === 'paused', 'crossSrc paused');
+    const crossNext = await m.agy.start({ prompt: 'take over', cwd, handoffFrom: crossSrc.jobId });
+    const crossSaved = m.codex.store.get(crossSrc.jobId);
+    assert.equal(crossSaved.state, 'killed');
+    assert.equal(crossSaved.reason, 'superseded');
+    assert.equal(crossSaved.supersededBy, crossNext.jobId);
+    assert.equal(crossSaved.pauseCleared, true);
+
+    m.codex.store.writePauses([]);
+    await until(() => m.agy.store.get(crossNext.jobId).state === 'completed', 'crossNext completed');
+    await (m.codex as unknown as { pump(): Promise<void> }).pump();
+    assert.equal(m.codex.store.get(crossSrc.jobId).state, 'killed');
+    assert.equal(m.codex.store.get(crossSrc.jobId).reason, 'superseded');
+  } finally {
+    await m.dispose();
+    f.cleanup();
+  }
+});
+
+test('handoffFrom re-reads and validates the source under the creation lock after hand-off preparation', async () => {
+  const f = fixture();
+  const m = pair(f);
+  try {
+    await Promise.all([m.codex.initialize(), m.agy.initialize()]);
+    const cwd = await repo(f.home);
+    await runCommand('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-q', '-m', 'init'], cwd);
+    const gate = join(f.home, 'gate');
+    const once = join(f.home, 'once');
+    const src = await m.codex.start({
+      prompt: JSON.stringify({ limit: true, once, gate, final: 'resumed original' }),
+      cwd,
+    });
+    await until(() => m.codex.store.get(src.jobId).state === 'paused', 'src paused');
+
+    let enterPrep!: () => void;
+    const prepEntered = new Promise<void>(resolve => { enterPrep = resolve; });
+    let releasePrep!: () => void;
+    const prepReleased = new Promise<void>(resolve => { releasePrep = resolve; });
+    const origFailover = (m.agy as unknown as { failoverText(job: unknown): Promise<string> }).failoverText.bind(m.agy);
+    (m.agy as unknown as { failoverText(job: unknown): Promise<string> }).failoverText = async job => {
+      enterPrep();
+      await prepReleased;
+      return origFailover(job);
+    };
+
+    const handoffPromise = m.agy.start({ prompt: 'continue', cwd, worktree: true, handoffFrom: src.jobId });
+    await prepEntered;
+    // While failoverText runs outside the lock, expire the pause and let codex resume src.
+    m.codex.store.writePauses([]);
+    m.codex.store.write({ ...m.codex.store.get(src.jobId), resetAt: Date.now() - 1000 });
+    await (m.codex as unknown as { pump(): Promise<void> }).pump();
+    await until(() => ['queued', 'running'].includes(m.codex.store.get(src.jobId).state), 'src resumed during prep');
+
+    releasePrep();
+    await assert.rejects(handoffPromise, /stopped, paused or failed|changed state|cleaning up/i);
+    assert.deepEqual(m.agy.store.list().map(job => job.id), [src.jobId]);
+    assert.equal(existsSync(`${cwd}.worktrees`), false);
+
+    writeFileSync(gate, '1');
+    await until(() => m.codex.store.get(src.jobId).state === 'completed', 'src completed');
+  } finally {
+    await m.dispose();
+    f.cleanup();
+  }
+});
+
+test('handoffFrom refuses a superseded source or one that a live job already continues', async () => {
+  const f = fixture();
+  const m = pair(f);
+  try {
+    await Promise.all([m.codex.initialize(), m.agy.initialize()]);
+    const cwd = await repo(f.home);
+    m.codex.store.create(meta(f.home, { id: 'replaced', connector: 'codex', state: 'killed', reason: 'superseded', supersededBy: 'newer-job', cwd }), 'p');
+    for (const manager of [m.codex, m.agy])
+      await assert.rejects(() => manager.start({ prompt: 'continue', cwd, handoffFrom: 'replaced' }), /superseded by newer-job/);
+
+    m.codex.store.create(meta(f.home, { id: 'source', connector: 'codex', state: 'completed', sessionId: 'fake-session', cwd }), 'p');
+    const live = meta(f.home, { id: 'continuation', connector: 'agy', state: 'paused', reason: 'usage_limit', resetAt: Date.now() + 3600_000, handoffFrom: 'source', cwd });
+    m.agy.store.create(live, 'p');
+    for (const manager of [m.codex, m.agy])
+      await assert.rejects(() => manager.start({ prompt: 'continue', cwd, handoffFrom: 'source' }), /already continues in continuation/);
+    assert.deepEqual(m.codex.store.list().map(job => job.id).sort(), ['continuation', 'replaced', 'source']);
+    // A live follow-up (agent_message) or retry of the source resumes its session too.
+    for (const link of ['followUpOf', 'requeuedFrom'] as const) {
+      m.codex.store.create(meta(f.home, { id: `by-${link}`, connector: 'codex', state: 'paused', reason: 'usage_limit', resetAt: Date.now() + 3600_000, [link]: 'done-source', cwd }), 'p');
+    }
+    m.codex.store.create(meta(f.home, { id: 'done-source', connector: 'codex', state: 'completed', sessionId: 'fake-session', cwd }), 'p');
+    await assert.rejects(() => m.codex.start({ prompt: 'continue', cwd, handoffFrom: 'done-source' }), /already continues in by-/);
+    m.codex.store.write({ ...m.codex.store.get('by-followUpOf'), state: 'killed', reason: 'cancelled' });
+    await assert.rejects(() => m.codex.start({ prompt: 'continue', cwd, handoffFrom: 'done-source' }), /already continues in by-requeuedFrom/);
+
+    // Once that continuation is finished, the source can be handed off again.
+    m.agy.store.write({ ...m.agy.store.get('continuation'), state: 'killed', reason: 'cancelled' });
+    const again = await m.codex.start({ prompt: JSON.stringify({ final: 'resumed' }), cwd, handoffFrom: 'source' });
+    assert.equal(m.codex.store.get(again.jobId).handoffFrom, 'source');
+    await until(() => m.codex.store.get(again.jobId).state === 'completed', 'again completed');
+  } finally {
+    await m.dispose();
+    f.cleanup();
+  }
+});
+
+test('a handoffFrom source that changes state while its worktree is created leaves no worktree behind', async () => {
+  const f = fixture();
+  const m = pair(f);
+  try {
+    await Promise.all([m.codex.initialize(), m.agy.initialize()]);
+    const cwd = await repo(f.home);
+    await runCommand('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-q', '-m', 'init'], cwd);
+    m.codex.store.create(meta(f.home, { id: 'source', connector: 'codex', state: 'completed', cwd }), 'p');
+    // Once the new worktree exists, report the source as resumed elsewhere (the re-check inside create()).
+    const store = m.agy.store as unknown as { get(id: string): ReturnType<typeof m.agy.store.get> };
+    const get = store.get.bind(store);
+    const worktrees = `${cwd}.worktrees`;
+    store.get = id => {
+      const job = get(id);
+      return id === 'source' && existsSync(worktrees) && readdirSync(worktrees).length ? { ...job, state: 'running' } : job;
+    };
+    await assert.rejects(() => m.agy.start({ prompt: 'continue', cwd, worktree: true, handoffFrom: 'source' }), /stopped, paused or failed|changed state/);
+    assert.deepEqual(existsSync(worktrees) ? readdirSync(worktrees) : [], []);
+    assert.equal(await runCommand('git', ['branch', '--list', 'agy/*'], cwd), '');
+    assert.deepEqual(m.agy.store.list().map(job => job.id), ['source']);
+  } finally {
+    await m.dispose();
+    f.cleanup();
+  }
+});

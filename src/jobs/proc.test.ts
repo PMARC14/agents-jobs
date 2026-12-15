@@ -1,8 +1,10 @@
-import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { fixture, until } from './test-helpers.js';
 import {
   startProcess,
@@ -18,6 +20,9 @@ import {
   killProcessGroup,
   processTreeAlive,
   closeGrace,
+  helperGroupDeps,
+  helperTimeouts,
+  terminateHelper,
   KILL_TIMEOUT_MS,
   liveIn,
   type GroupKillDeps,
@@ -530,4 +535,99 @@ test('an unidentified POSIX root holds its slot while its group exists and never
   assert.equal(await processTreeAlive({ pid: 77, startTime: '' }, [], deps(true)), true);
   assert.equal(await processTreeAlive({ pid: 77, startTime: '' }, [], deps(false)), false);
   assert.equal(await processTreeAlive({ pid: 77, startTime: 'other' }, [], deps(true)), false, 'an identified root that was replaced still frees the slot');
+});
+
+function captureSentinelTimers(t: { mock: { method: Function } }, sentinels: number[]) {
+  const realTimeout = globalThis.setTimeout;
+  const captured = new Map<number, () => void>();
+  t.mock.method(globalThis, 'setTimeout', (callback: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (typeof ms === 'number' && sentinels.includes(ms)) {
+      captured.set(ms, () => callback(...args));
+      return { unref() { return this; } } as unknown as NodeJS.Timeout;
+    }
+    return realTimeout(callback, ms, ...args);
+  });
+  return captured;
+}
+
+test('POSIX helper stop uses the group kill, escalates after the root exits and never signals a reused PID', async () => {
+  const savedDrain = helperTimeouts.pipeDrainMs;
+  helperTimeouts.pipeDrainMs = 0;
+  try {
+    const run = async (rootExited: boolean, pidReused: boolean) => {
+      const child = new EventEmitter() as ChildProcess;
+      Object.assign(child, {
+        pid: 77,
+        exitCode: rootExited ? 0 : null,
+        signalCode: null,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: () => true,
+      });
+      const signals: Array<NodeJS.Signals> = [];
+      let groupAlive = true;
+      const esrch = () => Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+      const kill = (pid: number, signal: NodeJS.Signals | 0) => {
+        if (pid === 77) {
+          if (!pidReused) throw esrch();
+          return;
+        }
+        if (!groupAlive) throw esrch();
+        if (signal === 0) return;
+        signals.push(signal);
+        // The root and its descendants ignore SIGTERM; SIGKILL empties the group.
+        if (signal === 'SIGKILL') groupAlive = false;
+      };
+      await terminateHelper(child, { ...helperGroupDeps(child, kill), graceMs: 20, killWaitMs: 200, pollMs: 5 });
+      assert.equal(child.stdout!.destroyed, true);
+      assert.equal(child.stderr!.destroyed, true);
+      assert.equal(child.stdin!.destroyed, true);
+      return signals;
+    };
+    assert.deepEqual(await run(false, false), ['SIGTERM', 'SIGKILL'], 'a live root: SIGTERM then SIGKILL to the group');
+    assert.deepEqual(await run(true, false), ['SIGTERM', 'SIGKILL'], 'an exited root: its surviving group is still escalated');
+    assert.deepEqual(await run(true, true), [], 'a reused PID is never signalled, but the pipes still drain');
+  } finally {
+    helperTimeouts.pipeDrainMs = savedDrain;
+  }
+});
+
+/** A SIGKILLed orphan stays a zombie until init reaps it; isAlive sees it until then. */
+async function untilDead(identity: Owner) {
+  await until(async () => !(await isAlive(identity)), `process ${identity.pid} gone`, 10000);
+}
+
+test('runCommandBuffer timeout kills a POSIX descendant holding stdout even if the root exits', { skip: process.platform === 'win32', timeout: 30000 }, async t => {
+  const f = fixture();
+  const saved = { ...helperTimeouts };
+  helperTimeouts.killGraceMs = 50;
+  helperTimeouts.pipeDrainMs = 50;
+  const timers = captureSentinelTimers(t, [54321]);
+  const pidFile = join(f.home, 'descendant.pid');
+  let descPid: number | undefined;
+  let descStartTime: string | undefined;
+  try {
+    const childCode = [
+      'const { spawn } = require("node:child_process");',
+      'const fs = require("node:fs");',
+      `const c = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);'], { stdio: ['ignore', 'inherit', 'inherit'] });`,
+      'setTimeout(() => process.exit(0), 20);',
+    ].join(' ');
+    const pending = runCommandBuffer(process.execPath, ['-e', childCode], f.home, 54321);
+    await until(() => existsSync(pidFile) && /^\d+$/.test(readFileSync(pidFile, 'utf8').trim()), 'descendant pid written');
+    descPid = Number(readFileSync(pidFile, 'utf8').trim());
+    descStartTime = await processStartTime(descPid);
+    assert.ok(descStartTime);
+
+    timers.get(54321)!();
+    await assert.rejects(pending, /timed out/);
+    await untilDead({ pid: descPid, startTime: descStartTime });
+  } finally {
+    Object.assign(helperTimeouts, saved);
+    if (descPid && descStartTime && await isAlive({ pid: descPid, startTime: descStartTime })) {
+      try { process.kill(descPid, 'SIGKILL'); } catch { /* Already gone. */ }
+    }
+    f.cleanup();
+  }
 });

@@ -190,11 +190,15 @@ test('the quota AGY_ERROR parses status RESOURCE_EXHAUSTED and error_code 429 in
   assert.ok(event.usageLimit.resetAt >= before + expectedSec * 1000);
   assert.ok(event.usageLimit.resetAt <= after + expectedSec * 1000);
 
-  // ISO timestamp format resets at exact time
+  // ISO timestamp format resets at exact time when in the future and falls back to 60s when past
   const isoLine =
     'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED: quota resets at 2026-11-04T23:00:00Z","status":"RESOURCE_EXHAUSTED","error_code":429}';
-  const isoEvent = connector.parse(isoLine, 'stderr');
+  const isoNow = Date.parse('2026-11-04T12:00:00Z');
+  const isoEvent = new AgyConnector({ now: () => isoNow }).parse(isoLine, 'stderr');
   assert.equal(isoEvent?.usageLimit?.resetAt, Date.parse('2026-11-04T23:00:00Z'));
+  const pastIsoNow = Date.parse('2026-11-05T00:00:00Z');
+  const pastIsoEvent = new AgyConnector({ now: () => pastIsoNow }).parse(isoLine, 'stderr');
+  assert.equal(pastIsoEvent?.usageLimit?.resetAt, pastIsoNow + 60000);
 
   // error_code 429 without RESOURCE_EXHAUSTED status also returns usageLimit
   const code429Line = 'AGY_ERROR: {"short_error":"Rate limit reached (code 429)","error_code":429}';

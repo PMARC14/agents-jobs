@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { usageReset, usageLimit } from './usage-reset.js';
+import { JobManager } from './manager.js';
+import { fixture, fakeConnector, until } from './test-helpers.js';
 
 test('shared quota reset parser accepts absolute and relative vendor formats', () => {
   const now = new Date('2026-10-31T12:00:00Z');
@@ -47,4 +51,43 @@ test('quota pause model scoping is shared by connectors', () => {
   assert.deepEqual(usageLimit('quota for model "fake-model" exhausted, retry after 90 seconds', now),
     { model: 'fake-model', resetAt: now.getTime() + 90000 });
   assert.deepEqual(usageLimit('quota exhausted', now), { model: undefined, resetAt: undefined });
+});
+
+test('past ISO quota resets fall back to one minute instead of triggering an immediate retry loop', async () => {
+  const now = new Date('2026-10-31T12:00:00Z');
+  assert.equal(usageReset('quota resets at 2026-10-31T10:00:00Z', now), now.getTime() + 60000);
+  assert.equal(usageReset('quota resets at 2026-10-31T12:00:00Z', now), now.getTime() + 60000);
+
+  const f = fixture();
+  const log = join(f.home, 'attempts.log');
+  const base = fakeConnector(f.script, 'codex');
+  const before = Date.now();
+  const manager = new JobManager(
+    {
+      ...base,
+      parse(line, stream) {
+        const parsed = base.parse(line, stream);
+        if (!parsed?.usageLimit) return parsed;
+        return { ...parsed, usageLimit: usageLimit('quota resets at 2020-01-01T00:00:00Z') };
+      },
+    },
+    f.config
+  );
+  try {
+    const started = await manager.start({
+      prompt: JSON.stringify({ limit: true, log }),
+      cwd: f.home,
+    });
+    await until(() => manager.store.get(started.jobId).state === 'paused', 'job paused');
+    const paused = manager.store.get(started.jobId);
+    assert.ok((paused.resetAt ?? 0) >= before + 60000, `expected 60s fallback, got ${paused.resetAt}`);
+
+    await (manager as unknown as { pump(): Promise<void> }).pump();
+    assert.equal(manager.store.get(started.jobId).state, 'paused');
+    assert.equal(manager.store.pauses().length, 1);
+    assert.equal(readFileSync(log, 'utf8').trim().split(/\r?\n/).length, 1);
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
 });

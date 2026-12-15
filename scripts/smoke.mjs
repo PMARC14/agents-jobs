@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
 } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -230,8 +231,25 @@ async function safeStopJob(client, jobId) {
   }
 }
 
-async function findRemainingProcesses(jobId, rootPid) {
-  if (process.platform !== 'win32') return [];
+export function remainingProcessesScript(jobId, rootPid, smokePid = process.pid) {
+  const psQuote = value => `'${String(value).replace(/'/g, "''")}'`;
+  return [
+    '$ErrorActionPreference = "Stop"',
+    `$jobId = ${psQuote(jobId)}`,
+    `$rootPid = ${Number.isInteger(rootPid) ? rootPid : -1}`,
+    '$selfPid = $PID',
+    `$smokePid = ${smokePid}`,
+    '@(Get-CimInstance Win32_Process | Where-Object {',
+    '  $_.ProcessId -ne $selfPid -and $_.ProcessId -ne $smokePid -and (',
+    '    ($rootPid -gt 0 -and $_.ParentProcessId -eq $rootPid) -or',
+    '    ($_.CommandLine -and $_.CommandLine.Contains($jobId))',
+    '  )',
+    '} | Select-Object ProcessId,Name,ParentProcessId) | ConvertTo-Json -Compress',
+  ].join('\n');
+}
+
+export async function findRemainingProcesses(jobId, rootPid, runPs) {
+  if (process.platform !== 'win32' && !runPs) return [];
   const ps = join(
     process.env.SystemRoot || 'C:\\Windows',
     'System32',
@@ -239,49 +257,57 @@ async function findRemainingProcesses(jobId, rootPid) {
     'v1.0',
     'powershell.exe'
   );
-  const script = [
-    '$ErrorActionPreference = "Stop"',
-    `$jobId = ${JSON.stringify(jobId)}`,
-    `$rootPid = ${Number.isInteger(rootPid) ? rootPid : -1}`,
-    '$selfPid = $PID',
-    `$smokePid = ${process.pid}`,
-    '@(Get-CimInstance Win32_Process | Where-Object {',
-    '  $_.ProcessId -ne $selfPid -and $_.ProcessId -ne $smokePid -and (',
-    '    ($rootPid -gt 0 -and $_.ParentProcessId -eq $rootPid) -or',
-    '    ($_.CommandLine -and $_.CommandLine.Contains($jobId))',
-    '  )',
-    '} | Select-Object ProcessId,Name,ParentProcessId) | ConvertTo-Json -Compress',
-  ].join('; ');
-  try {
-    const { stdout } = await execFileAsync(
-      ps,
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      { windowsHide: true, timeout: 10000 }
-    );
-    const trimmed = stdout.trim();
-    if (!trimmed || trimmed === 'null') return [];
-    const parsed = JSON.parse(trimmed);
-    return Array.isArray(parsed) ? parsed : [parsed];
-  } catch {
-    return [];
-  }
+  const script = remainingProcessesScript(jobId, rootPid);
+  const { stdout } = runPs
+    ? await runPs(script)
+    : await execFileAsync(
+        ps,
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        { windowsHide: true, timeout: 10000 }
+      );
+  const trimmed = stdout.trim();
+  if (!trimmed || trimmed === 'null') return [];
+  const parsed = JSON.parse(trimmed);
+  return Array.isArray(parsed) ? parsed : [parsed];
 }
 
-async function waitForTreeDead(home, jobId, preStopMeta) {
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
+export async function waitForTreeDead(home, jobId, preStopMeta, deps) {
+  const {
+    now = Date.now,
+    sleep: pause = sleep,
+    timeoutMs = 5000,
+    treeAlive = processTreeAlive,
+    findRemaining = findRemainingProcesses,
+  } = deps ?? {};
+  const deadline = now() + timeoutMs;
+  const probe = async () => {
     const postMeta = readJsonSafe(recordPath(home, jobId)) ?? preStopMeta;
-    const alive = await processTreeAlive(postMeta?.process, postMeta?.descendants ?? []);
-    const remaining = await findRemainingProcesses(jobId, postMeta?.process?.pid);
-    if (!alive && remaining.length === 0 && postMeta?.reserved !== true) {
-      return { dead: true };
+    const alive = await treeAlive(postMeta?.process, postMeta?.descendants ?? []);
+    const reserved = postMeta?.reserved === true;
+    try {
+      const remaining = await findRemaining(jobId, postMeta?.process?.pid);
+      return {
+        dead: !alive && !reserved && remaining.length === 0,
+        alive,
+        reserved,
+        remaining,
+      };
+    } catch (error) {
+      return {
+        dead: false,
+        alive,
+        reserved,
+        remaining: [],
+        probeError: error instanceof Error ? error.message : String(error),
+      };
     }
-    await sleep(200);
+  };
+  while (now() < deadline) {
+    const result = await probe();
+    if (result.dead) return result;
+    await pause(200);
   }
-  const postMeta = readJsonSafe(recordPath(home, jobId)) ?? preStopMeta;
-  const alive = await processTreeAlive(postMeta?.process, postMeta?.descendants ?? []);
-  const remaining = await findRemainingProcesses(jobId, postMeta?.process?.pid);
-  return { dead: !alive && remaining.length === 0, alive, remaining };
+  return probe();
 }
 
 function startBackgroundLaunch(client, toolName, args, timeoutMs, onJobId) {
@@ -571,7 +597,7 @@ async function checkStop(client, ctx, id, lightModel, report) {
     const cleanup = await waitForTreeDead(ctx.tempHome, jobId, startedMeta);
     if (!cleanup.dead) {
       throw new Error(
-        `lingering process after agent_stop (alive=${cleanup.alive}, remaining=${JSON.stringify(cleanup.remaining)})`
+        `lingering process after agent_stop (alive=${cleanup.alive}, reserved=${cleanup.reserved}, remaining=${JSON.stringify(cleanup.remaining)}${cleanup.probeError ? `, probeError=${cleanup.probeError}` : ''})`
       );
     }
     report(`${id}/stop`, 'PASS', `job ${jobId} pid=${startedMeta.process.pid} killed; no process left running`);
@@ -921,7 +947,17 @@ async function run() {
   }
 }
 
-run().catch(error => {
-  console.error(`[FAIL] smoke: ${error?.stack || error}`);
-  process.exitCode = 1;
-});
+const isMain = () => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+};
+
+if (isMain()) {
+  run().catch(error => {
+    console.error(`[FAIL] smoke: ${error?.stack || error}`);
+    process.exitCode = 1;
+  });
+}

@@ -137,6 +137,53 @@ export function runCommandSync(exe: string, args: string[], options: { cwd?: str
   }
 }
 
+/** POSIX helper stop timings (group grace, post-SIGKILL wait, pipe drain); tests shorten them. */
+export const helperTimeouts = { killGraceMs: 5000, killWaitMs: 2000, pipeDrainMs: 500 };
+
+const HELPER_ROOT = 'helper-handle';
+
+/**
+ * Group-kill identity for a helper's own child, with no start-time lookup (so no `ps` spawn).
+ * While the handle is unreaped, its PID and so its process group are ours. Once reaped, the group
+ * ID cannot be reused while any member remains, so a process now holding that PID means the
+ * group is gone and the PID was reused: killProcessGroup then refuses to signal.
+ */
+export function helperGroupDeps(
+  child: ChildProcess,
+  kill: GroupKillDeps['kill'] = (pid, signal) => process.kill(pid, signal)
+): GroupKillDeps {
+  return {
+    kill,
+    startTime: async pid => {
+      if (child.exitCode === null && child.signalCode === null) return HELPER_ROOT;
+      try {
+        kill(pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return undefined;
+      }
+      return 'reused';
+    },
+    graceMs: helperTimeouts.killGraceMs,
+    killWaitMs: helperTimeouts.killWaitMs,
+    pollMs: 50,
+  };
+}
+
+/**
+ * Stops a POSIX helper on timeout or abort with the job workers' group kill (SIGTERM, then
+ * SIGKILL, escalating even after the root exits), then destroys its pipes after a bounded drain:
+ * a descendant that left the group can still hold stdout, and close would never come.
+ */
+export async function terminateHelper(child: ChildProcess, deps = helperGroupDeps(child)): Promise<void> {
+  if (child.pid) {
+    await killProcessGroup({ pid: child.pid, startTime: HELPER_ROOT }, deps).catch(() => {
+      try { child.kill('SIGKILL'); } catch { /* Already gone. */ }
+    });
+  }
+  await new Promise(resolveDrain => setTimeout(resolveDrain, helperTimeouts.pipeDrainMs));
+  for (const stream of ['stdin', 'stdout', 'stderr'] as const) child[stream]?.destroy();
+}
+
 /** Raw stdout bytes; callers that need exact content (patches) must not go through a string. */
 export function runCommandBuffer(
   exe: string,
@@ -151,13 +198,25 @@ export function runCommandBuffer(
     const child = safeSpawn(exe, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }, process.platform === 'win32');
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
+    let settled = false;
+    let timedOut = false;
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
     const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error(`${exe} timed out`));
+      timedOut = true;
+      if (process.platform === 'win32') {
+        child.kill();
+        settle(() => reject(new Error(`${exe} timed out`)));
+        return;
+      }
+      void terminateHelper(child).then(() => settle(() => reject(new Error(`${exe} timed out`))));
     }, timeoutMs);
     child.on('error', error => {
-      clearTimeout(timer);
-      reject(error);
+      settle(() => reject(error));
     });
     child.stdout?.on('data', (data: Buffer) => {
       stdout.push(data);
@@ -166,14 +225,16 @@ export function runCommandBuffer(
       stderr.push(data);
     });
     child.on('close', code => {
-      clearTimeout(timer);
-      if (code === 0) resolveResult(Buffer.concat(stdout));
-      else
-        reject(
-          new Error(
-            `${exe} exited ${code}: ${Buffer.concat(stderr).toString('utf8') || Buffer.concat(stdout).toString('utf8')}`
-          )
-        );
+      settle(() => {
+        if (timedOut) reject(new Error(`${exe} timed out`));
+        else if (code === 0) resolveResult(Buffer.concat(stdout));
+        else
+          reject(
+            new Error(
+              `${exe} exited ${code}: ${Buffer.concat(stderr).toString('utf8') || Buffer.concat(stdout).toString('utf8')}`
+            )
+          );
+      });
     });
   });
 }

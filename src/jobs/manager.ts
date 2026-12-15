@@ -42,7 +42,7 @@ import {
   type RunningProcess,
   runCommand,
 } from './proc.js';
-import { createWorktree, collectWorktree, mainCheckoutState, diffMainCheckout, type MainCheckoutState } from './worktree.js';
+import { createWorktree, collectWorktree, discardWorktree, mainCheckoutState, diffMainCheckout, type MainCheckoutState } from './worktree.js';
 import { WakeHold } from './wakehold.js';
 import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
@@ -451,6 +451,7 @@ export class JobManager {
       throw new Error('Provide exactly one of prompt or promptFile');
     let prompt = options.prompt ?? readFileSync(options.promptFile!, 'utf8');
     let handoffFrom: string | undefined;
+    let initialHandoffState: JobState | undefined;
     let resumeSession = options.resumeSession;
     if (options.handoff && options.handoffFrom) throw new Error('Provide handoff or handoffFrom, not both');
     if (options.handoff) {
@@ -458,7 +459,8 @@ export class JobManager {
       handoffFrom = ORCHESTRATOR;
     } else if (options.handoffFrom && !followUpOf) {
       const from = this.store.get(options.handoffFrom);
-      if (!terminal(from) && from.state !== 'paused') throw new Error('handoffFrom must name a stopped, paused or failed job');
+      this.assertHandoffSource(from);
+      initialHandoffState = from.state;
       handoffFrom = from.id;
       if (from.connector === connector && from.sessionId) resumeSession ??= from.sessionId;
       else prompt = (await this.failoverText(from)) + prompt;
@@ -493,6 +495,7 @@ export class JobManager {
         approvals: effectiveApprovals(connector, options.mode ?? original?.mode ?? 'read', options.approvals ?? original?.approvals),
         approvalTimeoutMin: original?.approvalTimeoutMin ?? options.approvalTimeoutMin ?? 30,
       });
+      const handoffSourceId = !followUpOf ? options.handoffFrom : undefined;
       if (followUpOf) {
         if (original!.reason === 'superseded' && expiredQuestion(this.store.dir(original!.id)))
           throw new Error('This expired question already has a resumed job');
@@ -500,6 +503,11 @@ export class JobManager {
         // Checked before any worktree exists, so a rejected resume leaves nothing behind.
         if (original!.verifyCommand && !VERIFY_MODES.includes(options.mode ?? original!.mode))
           throw new Error(VERIFY_MODE_ERROR);
+      } else if (handoffSourceId) {
+        const from = this.store.get(handoffSourceId);
+        this.assertHandoffSource(from);
+        if (from.state !== initialHandoffState)
+          throw new Error('handoffFrom job changed state while preparing hand-off');
       }
       if (!internal.bypassLaunchCap) this.assertLaunchCap();
       const id = randomUUID();
@@ -590,11 +598,24 @@ export class JobManager {
           if (original.state === 'paused') this.supersede(original, id);
           this.supersedeQuotaPaused(original, id);
         } else {
+          const from = handoffSourceId ? this.store.get(handoffSourceId) : undefined;
+          if (from) {
+            this.assertHandoffSource(from);
+            if (from.state !== initialHandoffState)
+              throw new Error('handoffFrom job changed state while preparing hand-off');
+          }
           meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
           this.store.create(meta, prompt);
+          if (from?.state === 'paused') this.supersede(from, id);
         }
       };
-      create();
+      try {
+        create();
+      } catch (error) {
+        // The re-checks inside create() run after createWorktree: never leave that worktree behind.
+        if (worktree) await discardWorktree(worktree, this.config.home).catch(() => undefined);
+        throw error;
+      }
       // Promotion is asynchronous; returning queued also covers spawn-in-progress.
       void this.pump().catch(error => this.logger.warn('Job queue error', error));
       let schedule: ReturnType<typeof advisory> | undefined;
@@ -610,6 +631,20 @@ export class JobManager {
     } catch {
       return false;
     }
+  }
+
+  private assertHandoffSource(job: JobMeta): void {
+    // Two continuations of one source would resume the same native session twice.
+    if (job.reason === 'superseded')
+      throw new Error(`handoffFrom job was superseded by ${job.supersededBy ?? 'another job'}; hand off from that job instead`);
+    const continuation = this.store.list().find(other =>
+      other.id !== job.id && !terminal(other) && [other.handoffFrom, other.followUpOf, other.requeuedFrom].includes(job.id));
+    if (continuation)
+      throw new Error(`handoffFrom job already continues in ${continuation.id}; hand off from that job, or stop it first`);
+    if (!terminal(job) && job.state !== 'paused')
+      throw new Error('handoffFrom must name a stopped, paused or failed job');
+    if (job.reserved)
+      throw new Error('handoffFrom job process is still alive or cleaning up; wait until cleanup finishes');
   }
 
   private assertSendable(job: JobMeta): void {
@@ -1203,7 +1238,12 @@ export class JobManager {
         const replacements = new Map<string, string>();
         // list() is newest first; prefer the latest replacement when recovering old records.
         for (const job of jobs) {
-          for (const originalId of [job.requeuedFrom, job.followUpOf]) {
+          const handoff = handoffSource(job.handoffFrom);
+          for (const originalId of [
+            job.requeuedFrom,
+            job.followUpOf,
+            handoff?.kind === 'job' ? handoff.jobId : undefined,
+          ]) {
             if (originalId && !replacements.has(originalId))
               replacements.set(originalId, job.id);
           }

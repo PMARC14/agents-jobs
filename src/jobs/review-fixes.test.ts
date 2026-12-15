@@ -360,6 +360,8 @@ test('agyHooksPath honors AGY_HOOKS_CONFIG_PATH and AgyConnector.validateLaunch 
 
     assert.equal(agyHooksPath(), resolve(hooksFile));
     assert.equal(agyShimPath(), resolve(relShim));
+    writeFileSync(agyShimPath(), '// test shim\n');
+    if (process.platform === 'win32') writeFileSync(agyShimPath().replace(/\.mjs$/, '.cmd'), '@echo off\r\n');
 
     writeFileSync(
       hooksFile,

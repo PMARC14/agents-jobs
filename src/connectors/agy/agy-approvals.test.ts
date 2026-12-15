@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  copyFileSync,
+  chmodSync,
   existsSync,
   readFileSync,
   readdirSync,
@@ -21,6 +23,7 @@ import { JobStore } from '../../jobs/store.js';
 import { fixture, meta, until } from '../../jobs/test-helpers.js';
 import {
   agyHookCommand,
+  agyShimPath,
   AGY_HOOK_TIMEOUT_SEC,
   requireAgyHook,
 } from '../../hooks/agy-registration.js';
@@ -51,6 +54,10 @@ const outsideEdit = (home: string) =>
 function setup() {
   const f = fixture();
   const hooksConfigPath = join(f.home, 'hooks.json');
+  const shimPath = agyShimPath();
+  mkdirSync(dirname(shimPath), { recursive: true });
+  writeFileSync(shimPath, '// test shim\n');
+  if (process.platform === 'win32') writeFileSync(shimPath.replace(/\.mjs$/, '.cmd'), '@echo off\r\n');
   writeFileSync(
     hooksConfigPath,
     JSON.stringify({
@@ -943,3 +950,224 @@ test('read launches need the hook only when agy loads other MCP servers', () => 
     f.cleanup();
   }
 });
+
+test('read launches with user MCP servers fail before spawn if the hook shim or launcher is missing or not a file', async () => {
+  const f = fixture();
+  const prevShim = process.env.AGY_HOOKS_SHIM_PATH;
+  const shim = join(f.home, 'h1-shim', 'agy-pretool.mjs');
+  const launcher = shim.replace(/\.mjs$/, '.cmd');
+  const hooksConfigPath = join(f.home, 'hooks.json');
+  const mcpConfigPath = join(f.home, 'mcp.json');
+  const ranMarker = join(f.home, 'worker-ran');
+  process.env.AGY_HOOKS_SHIM_PATH = shim;
+  try {
+    mkdirSync(dirname(shim), { recursive: true });
+    writeFileSync(shim, '// shim\n');
+    if (process.platform === 'win32') writeFileSync(launcher, '@echo off\r\n');
+    writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { agents: {}, docs: {} } }));
+    writeFileSync(
+      hooksConfigPath,
+      JSON.stringify({
+        'agents-jobs-approvals': {
+          enabled: true,
+          PreToolUse: [
+            { matcher: '*', hooks: [{ type: 'command', command: agyHookCommand(hooksConfigPath), timeout: AGY_HOOK_TIMEOUT_SEC }] },
+          ],
+        },
+      })
+    );
+
+    const agy = new AgyConnector({ hooksConfigPath, mcpConfigPath });
+    agy.detect = async () => ({ available: true, exe: process.execPath });
+    const realBuild = agy.build.bind(agy);
+    agy.build = job => ({
+      ...realBuild(job),
+      exe: process.execPath,
+      args: [f.script, ranMarker],
+    });
+    writeFileSync(
+      f.script,
+      `require('node:fs').writeFileSync(process.argv[2], 'ran'); console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }));`
+    );
+
+    // Deleting the shim refuses launch at validation time.
+    unlinkSync(shim);
+    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+
+    // A directory in place of the shim also fails.
+    mkdirSync(shim);
+    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+    rmdirSync(shim);
+    writeFileSync(shim, '// shim\n');
+
+    if (process.platform === 'win32') {
+      unlinkSync(launcher);
+      assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+      writeFileSync(launcher, '@echo off\r\n');
+    }
+
+    // Deleting the shim after queuing refuses before spawn in launch().
+    const manager = new JobManager(agy, f.config);
+    try {
+      await manager.initialize();
+      const job = meta(f.home, { id: 'queued-read', connector: 'agy', mode: 'read', approvals: 'never', state: 'queued' });
+      manager.store.create(job, 'inspect');
+      unlinkSync(shim);
+      await (manager as unknown as { pump(): Promise<void> }).pump();
+      const saved = manager.store.get(job.id);
+      assert.equal(saved.state, 'failed');
+      assert.equal(saved.reason, 'spawn_error');
+      assert.match(saved.error ?? '', /install-agy-hooks.sh/);
+      assert.equal(existsSync(ranMarker), false);
+    } finally {
+      await manager.dispose();
+    }
+  } finally {
+    if (prevShim === undefined) delete process.env.AGY_HOOKS_SHIM_PATH;
+    else process.env.AGY_HOOKS_SHIM_PATH = prevShim;
+    f.cleanup();
+  }
+});
+
+test('POSIX hook validation accepts fnm and nvm Node aliases and rejects wrong shims or unrelated executables', () => {
+  const f = fixture();
+  const prevShim = process.env.AGY_HOOKS_SHIM_PATH;
+  const quote = (value: string) => `'${value.replace(/'/g, `'"'"'`)}'`;
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const junctions: string[] = [];
+  try {
+    const fnmDir = join(f.home, 'fnm');
+    const v15Bin = join(fnmDir, 'node-versions', 'v26.15.0', 'installation', 'bin');
+    const v14Bin = join(fnmDir, 'node-versions', 'v26.14.0', 'installation', 'bin');
+    const otherDir = join(f.home, 'other');
+    const shimDir = join(f.home, "it's a shim");
+    const shim = join(shimDir, 'agy-pretool.mjs');
+    const wrongShim = join(otherDir, 'agy-pretool.mjs');
+    mkdirSync(v15Bin, { recursive: true });
+    mkdirSync(v14Bin, { recursive: true });
+    mkdirSync(join(fnmDir, 'aliases'), { recursive: true });
+    mkdirSync(otherDir, { recursive: true });
+    mkdirSync(shimDir, { recursive: true });
+
+    const v15Node = join(v15Bin, 'node');
+    const v14Node = join(v14Bin, 'node');
+    const otherNode = join(otherDir, 'node');
+    for (const file of [v15Node, v14Node, otherNode]) writeFileSync(file, '#!/bin/sh\n', { mode: 0o755 });
+    writeFileSync(shim, '// shim\n');
+    writeFileSync(wrongShim, '// wrong\n');
+
+    const aliasInstall = join(fnmDir, 'aliases', 'default');
+    symlinkSync(join(fnmDir, 'node-versions', 'v26.15.0', 'installation'), aliasInstall, linkType);
+    junctions.push(aliasInstall);
+    const aliasNode = join(aliasInstall, 'bin', 'node');
+
+    process.env.AGY_HOOKS_SHIM_PATH = shim;
+    const hooksConfigPath = join(f.home, 'hooks.json');
+    const writeConfig = (command: string) =>
+      writeFileSync(
+        hooksConfigPath,
+        JSON.stringify({
+          'agents-jobs-approvals': {
+            enabled: true,
+            PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command, timeout: AGY_HOOK_TIMEOUT_SEC }] }],
+          },
+        })
+      );
+
+    writeConfig(`${quote(aliasNode)} ${quote(shim)}`);
+    // Same Node via aliases/default vs version dir passes (realpath matches).
+    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: v15Node, env: {} });
+    // Different Node version or non-fnm execPath still accepts a valid fnm alias under FNM_DIR.
+    const noHome = join(f.home, 'no-home');
+    const fnmEnv = { HOME: noHome, FNM_DIR: fnmDir };
+    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: v14Node, env: fnmEnv });
+    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: fnmEnv });
+    // The same layout outside every fnm root is not a managed Node.
+    assert.throws(
+      () => requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: noHome } }),
+      /install-agy-hooks.sh/
+    );
+
+    // nvm alias/current path also passes when pointing to an nvm Node version.
+    const nvmVerBin = join(f.home, '.nvm', 'versions', 'node', 'v26.15.0', 'bin');
+    mkdirSync(nvmVerBin, { recursive: true });
+    writeFileSync(join(nvmVerBin, 'node'), '#!/bin/sh\n', { mode: 0o755 });
+    const nvmCurrent = join(f.home, '.nvm', 'current');
+    symlinkSync(join(f.home, '.nvm', 'versions', 'node', 'v26.15.0'), nvmCurrent, linkType);
+    junctions.push(nvmCurrent);
+    writeConfig(`${quote(join(nvmCurrent, 'bin', 'node'))} ${quote(shim)}`);
+    // The default nvm root is ~/.nvm; NVM_DIR names another.
+    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: f.home } });
+    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: noHome, NVM_DIR: join(f.home, '.nvm') } });
+    assert.throws(
+      () => requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: noHome, NVM_DIR: otherDir } }),
+      /install-agy-hooks.sh/
+    );
+
+    // Unrelated Node binary with a different realpath is rejected.
+    writeConfig(`${quote(otherNode)} ${quote(shim)}`);
+    assert.throws(
+      () => requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: v15Node, env: {} }),
+      /install-agy-hooks.sh/
+    );
+    // Wrong shim path is rejected even with a valid Node alias.
+    writeConfig(`${quote(aliasNode)} ${quote(wrongShim)}`);
+    assert.throws(
+      () => requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: v15Node, env: {} }),
+      /install-agy-hooks.sh/
+    );
+    // Shell metacharacters / extra args are rejected.
+    writeConfig(`${quote(aliasNode)} ${quote(shim)}; echo injected`);
+    assert.throws(
+      () => requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: v15Node, env: {} }),
+      /install-agy-hooks.sh/
+    );
+  } finally {
+    for (const j of junctions) {
+      try { rmdirSync(j); } catch { /* ignore */ }
+    }
+    if (prevShim === undefined) delete process.env.AGY_HOOKS_SHIM_PATH;
+    else process.env.AGY_HOOKS_SHIM_PATH = prevShim;
+    f.cleanup();
+  }
+});
+
+if (process.platform !== 'win32') {
+  test('POSIX hook installer registers fnm aliases/default/bin/node and requireAgyHook accepts it from the version dir', () => {
+    const f = fixture();
+    const prevShim = process.env.AGY_HOOKS_SHIM_PATH;
+    try {
+      const fnmDir = join(f.home, 'fnm');
+      const versionBin = join(fnmDir, 'node-versions', 'v99.0.0', 'installation', 'bin');
+      const aliasDir = join(fnmDir, 'aliases', 'default');
+      const shim = join(f.home, 'shim', 'agy-pretool.mjs');
+      const config = join(f.home, 'hooks.json');
+      mkdirSync(versionBin, { recursive: true });
+      mkdirSync(join(fnmDir, 'aliases'), { recursive: true });
+      const versionNode = join(versionBin, 'node');
+      copyFileSync(process.execPath, versionNode);
+      chmodSync(versionNode, 0o755);
+      symlinkSync(join(fnmDir, 'node-versions', 'v99.0.0', 'installation'), aliasDir);
+      process.env.AGY_HOOKS_SHIM_PATH = shim;
+      const result = spawn.sync(bash, [installer], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${versionBin}:${process.env.PATH ?? ''}`,
+          FNM_DIR: fnmDir,
+          AGY_HOOKS_CONFIG_PATH: config,
+          AGY_HOOKS_SHIM_PATH: shim,
+          AGENTS_JOBS_AGY_HOOK_TIMEOUT_SEC: '86400',
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const command: string = JSON.parse(readFileSync(config, 'utf8'))['agents-jobs-approvals'].PreToolUse[0].hooks[0].command;
+      assert.ok(command.includes(join(aliasDir, 'bin', 'node')), command);
+      requireAgyHook(config, 1440, { platform: process.platform, execPath: versionNode, env: {} });
+    } finally {
+      if (prevShim === undefined) delete process.env.AGY_HOOKS_SHIM_PATH;
+      else process.env.AGY_HOOKS_SHIM_PATH = prevShim;
+      f.cleanup();
+    }
+  });
+}

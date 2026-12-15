@@ -10,7 +10,8 @@ export function usageReset(message: string, now = new Date()): number | undefine
   const iso = /reset(?:s|ting)?(?:\s+at|\s+on|:)?\s*"?(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)/i.exec(message);
   if (iso) {
     const timestamp = Date.parse(iso[1]);
-    if (!Number.isNaN(timestamp)) return timestamp;
+    // A stated reset that has passed retries soon; a still-exhausted quota records a fresh message.
+    if (!Number.isNaN(timestamp)) return timestamp > now.getTime() ? timestamp : now.getTime() + 60000;
   }
   const delay = /retry[_ ]?(?:delay|after)"?[:\s]+"?(\d+(?:\.\d+)?)\s*s/i.exec(message);
   if (delay) return now.getTime() + Number(delay[1]) * 1000;
