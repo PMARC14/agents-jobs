@@ -13,9 +13,13 @@ export const ORCHESTRATOR = 'orchestrator';
  * claude connector existed hold the literal `claude` for a Claude Code hand-off; that is never a job ID,
  * so it is read as the orchestrator, not as the claude connector.
  */
-export function handoffSource(handoffFrom?: string): { kind: 'orchestrator' } | { kind: 'job'; jobId: string } | undefined {
+export function handoffSource(
+  handoffFrom?: string
+): { kind: 'orchestrator' } | { kind: 'job'; jobId: string } | undefined {
   if (!handoffFrom) return undefined;
-  return handoffFrom === ORCHESTRATOR || handoffFrom === 'claude' ? { kind: 'orchestrator' } : { kind: 'job', jobId: handoffFrom };
+  return handoffFrom === ORCHESTRATOR || handoffFrom === 'claude'
+    ? { kind: 'orchestrator' }
+    : { kind: 'job', jobId: handoffFrom };
 }
 
 export const FAILOVER_LIMIT = 4096;
@@ -47,9 +51,12 @@ export async function changedFiles(
         job.worktree.baseSha,
         'HEAD'
       );
-      for (const line of committed.split(/\r?\n/)) if (line.trim()) files.add(line.trim().replace(/\s+/g, ' '));
+      for (const line of committed.split(/\r?\n/))
+        if (line.trim()) files.add(line.trim().replace(/\s+/g, ' '));
     }
-  } catch { /* Not a repository, or git unavailable: no file list. */ }
+  } catch {
+    /* Not a repository, or git unavailable: no file list. */
+  }
   return [...files];
 }
 
@@ -122,17 +129,26 @@ export function stripHandoff(prompt: string): string {
 
 export function validateTranscript(path: string): void {
   let stat;
-  try { stat = statSync(path); } catch { throw new Error(`handoff.transcriptPath does not exist: ${path}`); }
+  try {
+    stat = statSync(path);
+  } catch {
+    throw new Error(`handoff.transcriptPath does not exist: ${path}`);
+  }
   if (!stat.isFile()) throw new Error(`handoff.transcriptPath is not a file: ${path}`);
 }
 
 /** Section prepended to a worker prompt for an orchestrator hand-off. The transcript is referenced, never copied. */
-export function orchestratorToWorkerHandoff(handoff: { summary: string; transcriptPath?: string }): string {
+export function orchestratorToWorkerHandoff(handoff: {
+  summary: string;
+  transcriptPath?: string;
+}): string {
   if (handoff.transcriptPath) validateTranscript(handoff.transcriptPath);
   return [
     '## Hand-off from the orchestrator',
     handoff.summary.trim(),
-    ...(handoff.transcriptPath ? ['', `Read the transcript at ${handoff.transcriptPath} for detail; it is read-only.`] : []),
+    ...(handoff.transcriptPath
+      ? ['', `Read the transcript at ${handoff.transcriptPath} for detail; it is read-only.`]
+      : []),
     '',
     '## Task',
     '',
@@ -140,13 +156,17 @@ export function orchestratorToWorkerHandoff(handoff: { summary: string; transcri
 }
 
 /** Compact hand-off for the orchestrator to continue a worker's job; about 2 KB at most. */
-export function workerToOrchestratorHandoff(input: JobHandoffInput & { question?: string }): string {
+export function workerToOrchestratorHandoff(
+  input: JobHandoffInput & { question?: string }
+): string {
   const { job } = input;
   const open = [
     input.question ? `Waiting on: ${clip(input.question, 300)}` : '',
     job.pendingApproval ? `Approval pending: ${clip(job.pendingApproval.summary, 200)}` : '',
     job.error ? `Error: ${clip(job.error, 300)}` : '',
-    job.worktreeEscape ? `Main checkout changed during this worktree job (may be unrelated): ${job.worktreeEscape.changed.slice(0, 3).join(', ')}` : '',
+    job.worktreeEscape
+      ? `Main checkout changed during this worktree job (may be unrelated): ${job.worktreeEscape.changed.slice(0, 3).join(', ')}`
+      : '',
   ].filter(Boolean);
   const text = [
     `Hand-off from ${job.connector} job ${job.id}${job.model ? ` (${job.model})` : ''}`,

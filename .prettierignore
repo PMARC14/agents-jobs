@@ -33,3 +33,5 @@ coverage/
 *.tmp
 *.temp
 .cache/
+# Test fixtures mirror captured CLI output byte for byte
+src/**/fixtures/

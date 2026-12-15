@@ -14,7 +14,10 @@ test('every registered tool is named in the README and the server reference', ()
   const readme = readFileSync(resolve('README.md'), 'utf8');
   const docs = readFileSync(resolve('docs/agents-jobs.md'), 'utf8');
   const names = toolRegistry.map(tool => tool.name);
-  assert.ok(names.includes('agent_status') && names.includes('health'), 'the registry is populated');
+  assert.ok(
+    names.includes('agent_status') && names.includes('health'),
+    'the registry is populated'
+  );
   for (const name of names) {
     assert.ok(readme.includes(`\`${name}\``), `README.md does not name ${name}`);
     // The reference writes per-connector tools as `<p>_agent` and `<p>_usage`.

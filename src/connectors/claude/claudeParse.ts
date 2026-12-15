@@ -26,7 +26,9 @@ export interface ClaudeUsageWindows {
 const USAGE_LIMIT_TEXT = /usage limit|rate limit|hit your (?:\w+ )?limit/i;
 
 const record = (value: unknown): Record<string, any> | undefined =>
-  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, any>) : undefined;
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, any>)
+    : undefined;
 
 /** Reads `rate_limit_info`, keeping only well-formed windows. `overageStatus` is deliberately ignored. */
 function readRateLimitInfo(raw: unknown): RateLimitInfo | undefined {
@@ -39,7 +41,8 @@ function readRateLimitInfo(raw: unknown): RateLimitInfo | undefined {
     const kept: Record<string, RateLimitWindow> = {};
     for (const [name, value] of Object.entries(windows)) {
       const window = record(value);
-      if (!window || !Number.isFinite(window.utilization) || !Number.isFinite(window.resetsAt)) continue;
+      if (!window || !Number.isFinite(window.utilization) || !Number.isFinite(window.resetsAt))
+        continue;
       kept[name] = {
         utilization: window.utilization,
         resetsAt: window.resetsAt,
@@ -56,7 +59,11 @@ function rejectedLimit(info: RateLimitInfo): { resetAt?: number } | undefined {
   const windows = Object.values(info.unifiedWindows ?? {});
   const rejected = windows.filter(window => window.status === 'rejected');
   if (info.status !== 'rejected' && !rejected.length) return undefined;
-  const resets = rejected.length ? rejected.map(window => window.resetsAt) : info.resetsAt === undefined ? [] : [info.resetsAt];
+  const resets = rejected.length
+    ? rejected.map(window => window.resetsAt)
+    : info.resetsAt === undefined
+      ? []
+      : [info.resetsAt];
   return resets.length ? { resetAt: Math.max(...resets) * 1000 } : {};
 }
 
@@ -65,7 +72,9 @@ export function isClaudeNoise(line: string): boolean {
   if (!line.includes('"type"')) return false;
   try {
     const data = JSON.parse(line);
-    return data?.type === 'rate_limit_event' || (data?.type === 'system' && data.subtype !== 'init');
+    return (
+      data?.type === 'rate_limit_event' || (data?.type === 'system' && data.subtype !== 'init')
+    );
   } catch {
     return false;
   }
@@ -112,7 +121,9 @@ export function parseClaudeLine(
   if (!data || typeof data.type !== 'string') return null;
 
   if (data.type === 'system') {
-    return data.subtype === 'init' && typeof data.session_id === 'string' ? { sessionId: data.session_id } : null;
+    return data.subtype === 'init' && typeof data.session_id === 'string'
+      ? { sessionId: data.session_id }
+      : null;
   }
 
   if (data.type === 'assistant') {
@@ -139,8 +150,11 @@ export function parseClaudeLine(
     const text = typeof data.result === 'string' ? data.result : '';
     const sessionId = typeof data.session_id === 'string' ? data.session_id : undefined;
     if (data.is_error === true) {
-      const message = text || (typeof data.subtype === 'string' ? `claude ${data.subtype}` : 'claude failed');
-      return USAGE_LIMIT_TEXT.test(message) ? { error: message, usageLimit: limitOf(message) } : { error: message };
+      const message =
+        text || (typeof data.subtype === 'string' ? `claude ${data.subtype}` : 'claude failed');
+      return USAGE_LIMIT_TEXT.test(message)
+        ? { error: message, usageLimit: limitOf(message) }
+        : { error: message };
     }
     // A model answer may discuss rate limits, so a success only counts when the whole text is the CLI's limit notice.
     if (LIMIT_NOTICE.test(text.trim())) return { error: text.trim(), usageLimit: limitOf(text) };
@@ -153,7 +167,12 @@ export function parseClaudeLine(
 export function rateLimitToParsed(info: RateLimitInfo, nowMs: number): ClaudeUsageWindows {
   const windowOf = (raw: RateLimitWindow | undefined, minutes: number): UsageWindow | undefined =>
     raw
-      ? usageWindow(Math.max(0, Math.min(100, Math.round(raw.utilization * 100))), raw.resetsAt, nowMs, minutes)
+      ? usageWindow(
+          Math.max(0, Math.min(100, Math.round(raw.utilization * 100))),
+          raw.resetsAt,
+          nowMs,
+          minutes
+        )
       : undefined;
   const fiveHour = windowOf(info.unifiedWindows?.five_hour, 300);
   const weekly = windowOf(info.unifiedWindows?.seven_day, 10080);
@@ -170,7 +189,10 @@ const RESET_WHEN =
   /^(?:([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\b\s*(?:\(([^)]+)\))?/i;
 
 /** Wall-clock parts of an instant in a time zone (the system zone when `zone` is undefined). */
-function zoneParts(ms: number, zone?: string): { year: number; month: number; day: number; hour: number; minute: number } {
+function zoneParts(
+  ms: number,
+  zone?: string
+): { year: number; month: number; day: number; hour: number; minute: number } {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: zone,
     hourCycle: 'h23',
@@ -181,16 +203,31 @@ function zoneParts(ms: number, zone?: string): { year: number; month: number; da
     minute: 'numeric',
   }).formatToParts(ms);
   const get = (type: string) => Number(parts.find(part => part.type === type)?.value);
-  return { year: get('year'), month: get('month'), day: get('day'), hour: get('hour'), minute: get('minute') };
+  return {
+    year: get('year'),
+    month: get('month'),
+    day: get('day'),
+    hour: get('hour'),
+    minute: get('minute'),
+  };
 }
 
 /** Epoch ms of a wall-clock time in a zone; the offset is looked up at the guess and re-checked once. */
-function zonedTime(year: number, month: number, day: number, hour: number, minute: number, zone?: string): number {
+function zonedTime(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  zone?: string
+): number {
   const wall = Date.UTC(year, month - 1, day, hour, minute);
   if (!zone) return new Date(year, month - 1, day, hour, minute).getTime();
   const offsetAt = (instant: number) => {
     const p = zoneParts(instant, zone);
-    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - Math.floor(instant / 60000) * 60000;
+    return (
+      Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - Math.floor(instant / 60000) * 60000
+    );
   };
   const first = wall - offsetAt(wall);
   return wall - offsetAt(first);
@@ -214,10 +251,12 @@ function resetSeconds(text: string, now: Date): number | undefined {
       if (month < 1 || day < 1 || day > 31) return undefined;
       result = zonedTime(current.year, month, day, hour, minute, zone);
       // A date months behind "now" means the next year (late December reading an early January reset).
-      if (result < now.getTime() - 24 * 3600 * 1000) result = zonedTime(current.year + 1, month, day, hour, minute, zone);
+      if (result < now.getTime() - 24 * 3600 * 1000)
+        result = zonedTime(current.year + 1, month, day, hour, minute, zone);
     } else {
       result = zonedTime(current.year, current.month, current.day, hour, minute, zone);
-      if (result < now.getTime()) result = zonedTime(current.year, current.month, current.day + 1, hour, minute, zone);
+      if (result < now.getTime())
+        result = zonedTime(current.year, current.month, current.day + 1, hour, minute, zone);
     }
     return Number.isFinite(result) ? Math.floor(result / 1000) : undefined;
   } catch {
@@ -228,10 +267,15 @@ function resetSeconds(text: string, now: Date): number | undefined {
 /** Reads the session and weekly lines of the `/usage` text; a missing or unreadable line is skipped. */
 export function parseClaudeUsageText(text: string, now: Date): ClaudeUsageWindows {
   const windowFor = (label: RegExp, minutes: number): UsageWindow | undefined => {
-    const match = new RegExp(`^\\s*${label.source}:\\s*(\\d+(?:\\.\\d+)?)\\s*%\\s*used\\s*[·•|-]?\\s*resets\\s+(.+?)\\s*$`, 'im').exec(text);
+    const match = new RegExp(
+      `^\\s*${label.source}:\\s*(\\d+(?:\\.\\d+)?)\\s*%\\s*used\\s*[·•|-]?\\s*resets\\s+(.+?)\\s*$`,
+      'im'
+    ).exec(text);
     if (!match) return undefined;
     const resetsAt = resetSeconds(match[2], now);
-    return resetsAt === undefined ? undefined : usageWindow(Number(match[1]), resetsAt, now.getTime(), minutes);
+    return resetsAt === undefined
+      ? undefined
+      : usageWindow(Number(match[1]), resetsAt, now.getTime(), minutes);
   };
   const fiveHour = windowFor(/Current session/, 300);
   const weekly = windowFor(/Current week \(all models\)/, 10080);

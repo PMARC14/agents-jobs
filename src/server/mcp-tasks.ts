@@ -1,4 +1,12 @@
-import { existsSync, linkSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  linkSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -93,8 +101,7 @@ export class TaskStdioTransport extends StdioServerTransport {
         if (result.task) {
           const { task, ...context } = result;
           result = { ...context, ...modernTask(task) };
-        }
-        else if (
+        } else if (
           result.resultType !== 'task' &&
           !['server/discover', 'tasks/get', 'tasks/cancel', 'tasks/list'].includes(request.method)
         ) {
@@ -153,7 +160,9 @@ export function registerMcpTasks(
   const managerFor = (connector: string) => {
     const manager = Object.values(table).find(manager => manager.connector.id === connector);
     if (!manager)
-      throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${connector}`, { reason: 'unknown_connector' });
+      throw new McpError(ErrorCode.InvalidParams, `Unknown connector: ${connector}`, {
+        reason: 'unknown_connector',
+      });
     return manager;
   };
   const directory = join(Object.values(table)[0].store.home, 'tasks');
@@ -165,7 +174,15 @@ export function registerMcpTasks(
   const unsaved = new Set<string>();
   const watches = new Map<
     string,
-    { controller: AbortController; done: Promise<void>; ready: Promise<void>; sample?: () => void; cancelling: boolean; completing: boolean; release: () => void }
+    {
+      controller: AbortController;
+      done: Promise<void>;
+      ready: Promise<void>;
+      sample?: () => void;
+      cancelling: boolean;
+      completing: boolean;
+      release: () => void;
+    }
   >();
   let closed = false;
   const path = (id: string) => {
@@ -208,7 +225,9 @@ export function registerMcpTasks(
     unsaved.delete(record.taskId);
     records.delete(record.taskId);
   };
-  const claimTerminal = (candidate: EventTask): { won: true } | { won: false; winner?: EventTask } => {
+  const claimTerminal = (
+    candidate: EventTask
+  ): { won: true } | { won: false; winner?: EventTask } => {
     const marker = terminalPath(candidate.taskId);
     mkdirPrivate(directory);
     const temp = join(directory, `${candidate.taskId}.${randomUUID()}.tmp`);
@@ -238,7 +257,11 @@ export function registerMcpTasks(
    * Exactly one server's terminal record wins; any loser adopts the winner's record without writing.
    * Returns whether this call wrote a new terminal result.
    */
-  const settle = (record: EventTask, next: Partial<EventTask> = {}, throwOnWriteError = false): boolean => {
+  const settle = (
+    record: EventTask,
+    next: Partial<EventTask> = {},
+    throwOnWriteError = false
+  ): boolean => {
     let disk: EventTask;
     try {
       disk = read(record.taskId);
@@ -297,7 +320,13 @@ export function registerMcpTasks(
       // An unreadable marker is ignored by read(), so the task json stays authoritative: write it
       // directly, but only once the marker is old enough that it is not a winner mid-write (the wx
       // fallback creates it before its content lands) or a briefly locked file. Retry until then.
-      const markerAge = (() => { try { return Date.now() - statSync(terminalPath(record.taskId)).mtimeMs; } catch { return undefined; } })();
+      const markerAge = (() => {
+        try {
+          return Date.now() - statSync(terminalPath(record.taskId)).mtimeMs;
+        } catch {
+          return undefined;
+        }
+      })();
       if (markerAge !== undefined && markerAge < UNREADABLE_MARKER_GRACE_MS) {
         Object.assign(record, next);
         keep(record);
@@ -397,7 +426,17 @@ export function registerMcpTasks(
     if (active || record.status !== 'working' || closed) return active;
     const controller = new AbortController();
     let ready!: () => void;
-    const entry = { controller, done: Promise.resolve(), ready: new Promise<void>(resolve => { ready = resolve; }), sample: undefined as (() => void) | undefined, cancelling: false, completing: false, release: () => {} };
+    const entry = {
+      controller,
+      done: Promise.resolve(),
+      ready: new Promise<void>(resolve => {
+        ready = resolve;
+      }),
+      sample: undefined as (() => void) | undefined,
+      cancelling: false,
+      completing: false,
+      release: () => {},
+    };
     entry.release = () => {
       if (watches.get(record.taskId) !== entry) return;
       watches.delete(record.taskId);
@@ -414,8 +453,13 @@ export function registerMcpTasks(
     poll.unref();
     entry.done = watchJob(manager, record.jobId, undefined, {
       unlimited: true,
-      onEvent() { entry.completing = true; },
-      onReady(sample) { entry.sample = sample; ready(); },
+      onEvent() {
+        entry.completing = true;
+      },
+      onReady(sample) {
+        entry.sample = sample;
+        ready();
+      },
       untilNextEvent: record.answered,
       signal: controller.signal,
       markCollected: record.follow,
@@ -432,24 +476,42 @@ export function registerMcpTasks(
         notify(record);
       },
     })
-      .then(result => {
-        const { advisory: _advisory, ...context } = record.context;
-        settle(record, {
-          result: {
-            content: [{ type: 'text', text: JSON.stringify({ ...context, ...result, warning: [context.warning, result.warning].filter(Boolean).join(' ') || undefined }) }],
-            isError: false,
-          },
-          status: entry.cancelling && stopsWorker(record) ? 'cancelled' : 'completed',
-          statusMessage: `${record.jobId}: ${result.event ?? 'already delivered'}`,
-          updatedAt: Date.now(),
-        });
-        notify(record);
-      }, error => {
-        if (controller.signal.aborted) return; // Reconnect can resume a pending observation.
-        const message = error instanceof Error ? error.message : String(error);
-        settle(record, { status: 'failed', error: message, statusMessage: `${record.jobId}: ${message}`, updatedAt: Date.now() });
-        notify(record);
-      })
+      .then(
+        result => {
+          const { advisory: _advisory, ...context } = record.context;
+          settle(record, {
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ...context,
+                    ...result,
+                    warning:
+                      [context.warning, result.warning].filter(Boolean).join(' ') || undefined,
+                  }),
+                },
+              ],
+              isError: false,
+            },
+            status: entry.cancelling && stopsWorker(record) ? 'cancelled' : 'completed',
+            statusMessage: `${record.jobId}: ${result.event ?? 'already delivered'}`,
+            updatedAt: Date.now(),
+          });
+          notify(record);
+        },
+        error => {
+          if (controller.signal.aborted) return; // Reconnect can resume a pending observation.
+          const message = error instanceof Error ? error.message : String(error);
+          settle(record, {
+            status: 'failed',
+            error: message,
+            statusMessage: `${record.jobId}: ${message}`,
+            updatedAt: Date.now(),
+          });
+          notify(record);
+        }
+      )
       .catch(error => trafficLog.error('tasks/watch', error))
       .finally(() => {
         ready();
@@ -552,11 +614,18 @@ export function registerMcpTasks(
         active.controller.abort();
         await active.done;
         // Preserve an already-terminal task (for example, a watch that claimed an event before abort).
-        if (settle(record, {
-          status: 'cancelled',
-          statusMessage: `${record.jobId}: watch cancelled`,
-          updatedAt: Date.now(),
-        }, true)) notify(record);
+        if (
+          settle(
+            record,
+            {
+              status: 'cancelled',
+              statusMessage: `${record.jobId}: watch cancelled`,
+              updatedAt: Date.now(),
+            },
+            true
+          )
+        )
+          notify(record);
         return observer(request.params) ? projection(record) : base(record);
       } finally {
         active.release();
@@ -602,7 +671,9 @@ export function registerMcpTasks(
       const requestModern = observer({ _meta: requestMeta });
       const callPrefix = Object.keys(table).find(id => name === `${id}_agent`);
       if (!registry.some(tool => tool.name === name))
-        throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`, { reason: 'unknown_tool' });
+        throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`, {
+          reason: 'unknown_tool',
+        });
       if (!supportsTask(prefix, name))
         throw new McpError(ErrorCode.InvalidParams, `Tool ${name} does not support tasks`);
       let manager = table[callPrefix ?? Object.keys(table)[0]];
@@ -611,8 +682,15 @@ export function registerMcpTasks(
         manager = managerFor(manager.store.get(String(args.jobId)).connector);
       }
       const tool = registry.find(tool => tool.name === name)!;
-      try { tool.checkArgs?.(args); }
-      catch (error) { throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for ${name}: ${error instanceof Error ? error.message : String(error)}`, { reason: 'invalid_arguments' }); }
+      try {
+        tool.checkArgs?.(args);
+      } catch (error) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          `Invalid arguments for ${name}: ${error instanceof Error ? error.message : String(error)}`,
+          { reason: 'invalid_arguments' }
+        );
+      }
       const parsed = tool.zodSchema.safeParse(args);
       if (!parsed.success)
         throw new McpError(
@@ -622,12 +700,9 @@ export function registerMcpTasks(
         );
       await manager.initialize?.();
       const validated = parsed.data;
-      const before =
-        name === 'agent_answer' ? manager.store.get(validated.jobId) : undefined;
+      const before = name === 'agent_answer' ? manager.store.get(validated.jobId) : undefined;
       const context =
-        name === 'agent_follow'
-          ? {}
-          : JSON.parse((await startTool(name, validated)) as string);
+        name === 'agent_follow' ? {} : JSON.parse((await startTool(name, validated)) as string);
       const acknowledgement =
         name === 'agent_message' &&
         context.delivered !== 'resumed' &&
@@ -637,7 +712,12 @@ export function registerMcpTasks(
       manager = managerFor(job.connector);
       const taskId =
         // A replay shares the original's job; concurrent servers could both pick the job id, so it never gets it.
-        context.reused === true || acknowledgement || name === 'agent_answer' || existsSync(path(jobId)) ? randomUUID() : jobId;
+        context.reused === true ||
+        acknowledgement ||
+        name === 'agent_answer' ||
+        existsSync(path(jobId))
+          ? randomUUID()
+          : jobId;
       const record: EventTask = {
         taskId,
         jobId,
@@ -646,8 +726,17 @@ export function registerMcpTasks(
         updatedAt: Date.now(),
         modern: requestModern,
         status: acknowledgement ? 'completed' : 'working',
-        statusMessage: acknowledgement ? `${jobId}: message ${context.delivered}` : progressMessage(manager, job),
-        ...(acknowledgement ? { result: { content: [{ type: 'text' as const, text: JSON.stringify(context) }], isError: false } } : {}),
+        statusMessage: acknowledgement
+          ? `${jobId}: message ${context.delivered}`
+          : progressMessage(manager, job),
+        ...(acknowledgement
+          ? {
+              result: {
+                content: [{ type: 'text' as const, text: JSON.stringify(context) }],
+                isError: false,
+              },
+            }
+          : {}),
         answered: answeredInput(name, validated, context, before),
         context,
         follow: name === 'agent_follow',
@@ -664,7 +753,13 @@ export function registerMcpTasks(
       const marker = join(manager.store.dir(jobId), 'mcp-task.json');
       if (!existsSync(marker)) atomicWrite(marker, '{}');
       await refresh(record);
-      return { task: base(record), _meta: agentMeta(record, job), ...(context.advisory ? { advisory: context.advisory } : {}), ...(context.capabilities ? { capabilities: context.capabilities } : {}), ...(context.warning ? { warning: context.warning } : {}) };
+      return {
+        task: base(record),
+        _meta: agentMeta(record, job),
+        ...(context.advisory ? { advisory: context.advisory } : {}),
+        ...(context.capabilities ? { capabilities: context.capabilities } : {}),
+        ...(context.warning ? { warning: context.warning } : {}),
+      };
     },
     /** Number of task records held in memory (active observations and unwritten results); a test seam. */
     cachedTasks: () => records.size,

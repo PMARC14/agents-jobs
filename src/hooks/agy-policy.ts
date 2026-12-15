@@ -22,8 +22,11 @@ function canonical(path: string): string {
       // A dangling symlink: canonicalize its target, since a write would create it there.
       let target: string | undefined;
       try {
-        if (lstatSync(ancestor).isSymbolicLink()) target = resolve(dirname(ancestor), readlinkSync(ancestor));
-      } catch { /* not a link: walk up */ }
+        if (lstatSync(ancestor).isSymbolicLink())
+          target = resolve(dirname(ancestor), readlinkSync(ancestor));
+      } catch {
+        /* not a link: walk up */
+      }
       if (target) {
         if (++links > 40) throw error;
         ancestor = target;
@@ -49,14 +52,19 @@ function isAgentsMcpCall(name: string, args: Record<string, unknown>): boolean {
 export function isOtherMcpCall(name: string, args: Record<string, unknown>): boolean {
   if (name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource')
     return (args.ServerName ?? args.serverName) !== 'agent_bridge';
-  return /^mcp_{1,2}/i.test(name) && !/^mcp_{1,2}agent_bridge_{1,2}(?:ask_orchestrator|report_progress|search_files)$/i.test(name);
+  return (
+    /^mcp_{1,2}/i.test(name) &&
+    !/^mcp_{1,2}agent_bridge_{1,2}(?:ask_orchestrator|report_progress|search_files)$/i.test(name)
+  );
 }
 
-const READ_TOOLS = /^(?:read_file|view_file|sed_file|list_dir|find_by_name|grep_search|finish|wait|wait_5_seconds|command_status)$/;
+const READ_TOOLS =
+  /^(?:read_file|view_file|sed_file|list_dir|find_by_name|grep_search|finish|wait|wait_5_seconds|command_status)$/;
 const BRIDGE_TOOLS = ['ask_orchestrator', 'report_progress', 'search_files'];
 
 function isBridgeCall(name: string, args: Record<string, unknown>): boolean {
-  if (name === 'call_mcp_tool') return args.ServerName === 'agent_bridge' && BRIDGE_TOOLS.includes(String(args.ToolName));
+  if (name === 'call_mcp_tool')
+    return args.ServerName === 'agent_bridge' && BRIDGE_TOOLS.includes(String(args.ToolName));
   return new RegExp(`^mcp_{1,2}agent_bridge_{1,2}(?:${BRIDGE_TOOLS.join('|')})$`, 'i').test(name);
 }
 
@@ -64,7 +72,11 @@ function isBridgeCall(name: string, args: Record<string, unknown>): boolean {
 export function isReadModeForbidden(name: string, args: Record<string, unknown>): boolean {
   if (READ_TOOLS.test(name) || isBridgeCall(name, args)) return false;
   const command = args.CommandLine ?? args.command;
-  return !(name === 'run_command' && typeof command === 'string' && READ_ONLY_COMMANDS.includes(`command(${command})`));
+  return !(
+    name === 'run_command' &&
+    typeof command === 'string' &&
+    READ_ONLY_COMMANDS.includes(`command(${command})`)
+  );
 }
 
 export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {
@@ -87,8 +99,7 @@ export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {
   // Orchestrator MCP calls always require explicit approval in every mode, including full.
   if (isAgentsMcpCall(name, args)) return { allowed: false, kind, summary };
   if (job.mode === 'full') return { allowed: true, kind, summary };
-  if (READ_TOOLS.test(name))
-    return { allowed: true, kind, summary };
+  if (READ_TOOLS.test(name)) return { allowed: true, kind, summary };
   // The bridge is part of the job control plane, including in read mode.
   if (
     name === 'call_mcp_tool' &&

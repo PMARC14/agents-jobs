@@ -14,9 +14,15 @@ test('a job paused by a usage limit says until when and how to override', async 
   const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
     await manager.initialize();
-    await until(() => store.get('queued').state === 'paused', 'queued job pauses behind the saved pause');
+    await until(
+      () => store.get('queued').state === 'paused',
+      'queued job pauses behind the saved pause'
+    );
     const note = pauseNote(store.get('queued'))!;
-    assert.match(note, /Paused by a usage limit until .*re-checked every 5 minutes; agent_retry starts it now\./);
+    assert.match(
+      note,
+      /Paused by a usage limit until .*re-checked every 5 minutes; agent_retry starts it now\./
+    );
     assert.ok(note.includes(new Date(resetAt).toLocaleString()));
     assert.equal(((await manager.status('queued')) as any).pauseNote, note);
     assert.equal((await manager.result('queued')).pauseNote, note);
@@ -25,5 +31,8 @@ test('a job paused by a usage limit says until when and how to override', async 
     assert.equal(pauseNote({ state: 'running' }), undefined);
     // A collected pause never retries, so it promises no re-check.
     assert.equal(pauseNote({ ...store.get('queued'), pauseCleared: true }), undefined);
-  } finally { await manager.dispose(); f.cleanup(); }
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
 });

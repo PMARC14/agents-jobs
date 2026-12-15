@@ -145,7 +145,12 @@ test('message steering returns immediately through both task and non-task dispat
       message: 'continue',
     });
     assert.equal(promoted.task.status, 'completed');
-    const saved = JSON.parse((await import('node:fs')).readFileSync(join(f.home, 'tasks', `${promoted.task.taskId}.json`), 'utf8'));
+    const saved = JSON.parse(
+      (await import('node:fs')).readFileSync(
+        join(f.home, 'tasks', `${promoted.task.taskId}.json`),
+        'utf8'
+      )
+    );
     assert.deepEqual(JSON.parse(saved.result.content[0].text), {
       jobId: job.id,
       delivered: 'mid-turn',

@@ -10,13 +10,32 @@ import type { UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { workerEnv } from '../../jobs/worker-env.js';
 import { executeCommand } from '../../server/commandExecutor.js';
 import { BRIDGE_PREAMBLE } from '../codex/codexBridge.js';
-import { buildClaudeArgs, bridgeMcpConfig, claudeUserLine, createClaudeStdinPlan } from './claudeCommandBuilder.js';
+import {
+  buildClaudeArgs,
+  bridgeMcpConfig,
+  claudeUserLine,
+  createClaudeStdinPlan,
+} from './claudeCommandBuilder.js';
 import { isClaudeNoise, parseClaudeLine } from './claudeParse.js';
-import { claudeUsageEnv, getClaudeUsage, homeOf, recordRateLimit, type UsageRunner } from './claudeUsage.js';
-import { CLAUDE_ENV_PASSTHROUGH, CLAUDE_EXE, DEFAULT_MODEL, FOREIGN_MODEL_PATTERN, MODEL_ALIASES, MODEL_PATTERN } from './constants.js';
+import {
+  claudeUsageEnv,
+  getClaudeUsage,
+  homeOf,
+  recordRateLimit,
+  type UsageRunner,
+} from './claudeUsage.js';
+import {
+  CLAUDE_ENV_PASSTHROUGH,
+  CLAUDE_EXE,
+  DEFAULT_MODEL,
+  FOREIGN_MODEL_PATTERN,
+  MODEL_ALIASES,
+  MODEL_PATTERN,
+} from './constants.js';
 
 /** Probe text from a signed-out CLI. Narrow on purpose: an unrelated failure must not read as signed out. */
-const UNAUTHENTICATED = /\bnot logged in\b|\bnot signed in\b|\binvalid api key\b|\bplease run \/login\b/i;
+const UNAUTHENTICATED =
+  /\bnot logged in\b|\bnot signed in\b|\binvalid api key\b|\bplease run \/login\b/i;
 export const isClaudeUnauthenticated = (text: string): boolean => UNAUTHENTICATED.test(text);
 
 export interface ClaudeConnectorOptions {
@@ -31,7 +50,8 @@ export interface ClaudeConnectorOptions {
 export class ClaudeConnector implements Connector {
   readonly id = 'claude';
   readonly label = 'Claude';
-  readonly loginHint = 'Run `claude` once interactively and sign in with /login, then call health again.';
+  readonly loginHint =
+    'Run `claude` once interactively and sign in with /login, then call health again.';
   readonly usagePools = { claude: { cache: 'claude', models: ['*'], windows: ['5h', 'weekly'] } };
   /** An exit 0 without a `result` event is a truncated run, not a completion. */
   readonly requiresResult = true;
@@ -59,7 +79,8 @@ export class ClaudeConnector implements Connector {
     this.now = options.now ?? Date.now;
     this.usageCache = options.usageCache ?? {};
     this.bridgeEntry =
-      options.bridgeEntry ?? fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url));
+      options.bridgeEntry ??
+      fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url));
   }
 
   normalizeOptions({ model = this.defaultModel, effort }: Pick<JobSpec, 'model' | 'effort'>) {
@@ -69,7 +90,9 @@ export class ClaudeConnector implements Connector {
         `claude does not support model: ${model}. Use an alias such as ${MODEL_ALIASES.join(', ')} (optionally with a suffix like [1m]) or a full model ID.`
       );
     if (FOREIGN_MODEL_PATTERN.test(model))
-      throw new Error(`claude cannot run ${model}; omit model or use opus/sonnet/haiku or a claude-* id`);
+      throw new Error(
+        `claude cannot run ${model}; omit model or use opus/sonnet/haiku or a claude-* id`
+      );
     if (effort === 'ultra') throw new Error('claude does not support effort: ultra');
     return { model, effort };
   }
@@ -80,7 +103,10 @@ export class ClaudeConnector implements Connector {
   }
 
   validateLaunch(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'>) {
-    if (job.approvals === 'on-request' && !(Number.isFinite(job.approvalTimeoutMin ?? 30) && (job.approvalTimeoutMin ?? 30) > 0))
+    if (
+      job.approvals === 'on-request' &&
+      !(Number.isFinite(job.approvalTimeoutMin ?? 30) && (job.approvalTimeoutMin ?? 30) > 0)
+    )
       throw new Error('approvalTimeoutMin must be a positive number of minutes');
   }
 
@@ -89,14 +115,22 @@ export class ClaudeConnector implements Connector {
   }
 
   activity(event: unknown): string | undefined {
-    const data = event as { type?: unknown; subtype?: unknown; result?: unknown; message?: { content?: unknown } } | null;
+    const data = event as {
+      type?: unknown;
+      subtype?: unknown;
+      result?: unknown;
+      message?: { content?: unknown };
+    } | null;
     if (data?.type === 'system' && data.subtype === 'thinking_tokens') return 'thinking';
-    if (data?.type === 'result' && typeof data.result === 'string') return data.result.trim() || undefined;
+    if (data?.type === 'result' && typeof data.result === 'string')
+      return data.result.trim() || undefined;
     const content = data?.message?.content;
     if (data?.type !== 'assistant' || !Array.isArray(content)) return undefined;
     for (const block of content) {
-      if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) return block.text;
-      if (block?.type === 'tool_use' && typeof block.name === 'string') return `tool: ${block.name}`;
+      if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim())
+        return block.text;
+      if (block?.type === 'tool_use' && typeof block.name === 'string')
+        return `tool: ${block.name}`;
       if (block?.type === 'thinking') return 'thinking';
     }
   }
@@ -126,7 +160,12 @@ export class ClaudeConnector implements Connector {
     return {
       available,
       ok: snapshot?.ok ?? false,
-      ...(snapshot ? { takenAt: Math.floor(snapshot.takenAt / 1000), snapshotAgeSec: Math.max(0, Math.round((now - snapshot.takenAt) / 1000)) } : {}),
+      ...(snapshot
+        ? {
+            takenAt: Math.floor(snapshot.takenAt / 1000),
+            snapshotAgeSec: Math.max(0, Math.round((now - snapshot.takenAt) / 1000)),
+          }
+        : {}),
       ...(fiveHour ? { fiveHour } : {}),
       ...(weekly ? { weekly } : {}),
       ...(available
@@ -144,7 +183,10 @@ export class ClaudeConnector implements Connector {
     let version = this.cachedVersion;
     if (!version || now - this.versionTimestamp >= startupUsageIntervals().intervalMs) {
       try {
-        version = (await this.executeCmd(CLAUDE_EXE, ['--version'], undefined, 5000, claudeUsageEnv())).trim() || undefined;
+        version =
+          (
+            await this.executeCmd(CLAUDE_EXE, ['--version'], undefined, 5000, claudeUsageEnv())
+          ).trim() || undefined;
         if (version) {
           this.cachedVersion = version;
           this.versionTimestamp = now;
@@ -157,10 +199,15 @@ export class ClaudeConnector implements Connector {
       return {
         available: false,
         state: 'cli_missing',
-        reason: 'Claude Code CLI not found or not runnable - install `claude` and run it once interactively to sign in',
+        reason:
+          'Claude Code CLI not found or not runnable - install `claude` and run it once interactively to sign in',
       };
     const usage = await this.snapshot(options?.explicit);
-    if (usage && !usage.ok && isClaudeUnauthenticated(typeof usage.raw === 'string' ? usage.raw : ''))
+    if (
+      usage &&
+      !usage.ok &&
+      isClaudeUnauthenticated(typeof usage.raw === 'string' ? usage.raw : '')
+    )
       return {
         available: false,
         state: 'needs_login',
@@ -197,7 +244,13 @@ export class ClaudeConnector implements Connector {
     mkdirPrivate(dirname(mcpConfigPath));
     atomicWrite(
       mcpConfigPath,
-      bridgeMcpConfig({ nodePath: process.execPath, bridgeEntry: this.bridgeEntry, home, jobId: job.id, approvals: job.approvals === 'on-request' })
+      bridgeMcpConfig({
+        nodePath: process.execPath,
+        bridgeEntry: this.bridgeEntry,
+        home,
+        jobId: job.id,
+        approvals: job.approvals === 'on-request',
+      })
     );
     return {
       exe: CLAUDE_EXE,
@@ -213,7 +266,12 @@ export class ClaudeConnector implements Connector {
       stdin: claudeUserLine(`${BRIDGE_PREAMBLE}\n\n${job.prompt}`),
       stdinPlan: createClaudeStdinPlan(),
       // MCP_TOOL_TIMEOUT outlasts the longest bridge wait (ask_orchestrator allows 24 hours).
-      env: workerEnv(process.env, { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: home, MCP_TOOL_TIMEOUT: '90000000' }, undefined, CLAUDE_ENV_PASSTHROUGH),
+      env: workerEnv(
+        process.env,
+        { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: home, MCP_TOOL_TIMEOUT: '90000000' },
+        undefined,
+        CLAUDE_ENV_PASSTHROUGH
+      ),
     };
   }
 
@@ -237,10 +295,17 @@ export class ClaudeConnector implements Connector {
   /** Latest future reset (epoch ms) among cached windows at 100% used, or undefined. */
   private exhaustedReset(): number | undefined {
     try {
-      const cached = JSON.parse(readFileSync(join(homeOf(this.usageCache), 'cache', 'claude-usage.json'), 'utf8'));
+      const cached = JSON.parse(
+        readFileSync(join(homeOf(this.usageCache), 'cache', 'claude-usage.json'), 'utf8')
+      );
       const now = this.now();
       const resets = [cached?.parsed?.fiveHour, cached?.parsed?.weekly]
-        .filter(window => Number.isFinite(window?.usedPercent) && window.usedPercent >= 100 && Number.isFinite(window?.resetsAt))
+        .filter(
+          window =>
+            Number.isFinite(window?.usedPercent) &&
+            window.usedPercent >= 100 &&
+            Number.isFinite(window?.resetsAt)
+        )
         .map(window => window.resetsAt * 1000)
         .filter(reset => reset > now);
       return resets.length ? Math.max(...resets) : undefined;

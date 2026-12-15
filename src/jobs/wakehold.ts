@@ -13,8 +13,13 @@ export interface WakeHoldCommand {
 }
 
 /** The inhibitor for a non-Windows platform: `caffeinate` on macOS, `systemd-inhibit` elsewhere (no hold without systemd). */
-export function unixWakeHoldCommand(platform: NodeJS.Platform, pid: number, execPath: string): WakeHoldCommand {
-  if (platform === 'darwin') return { exe: 'caffeinate', args: ['-i', '-w', String(pid)], stop: 'kill' };
+export function unixWakeHoldCommand(
+  platform: NodeJS.Platform,
+  pid: number,
+  execPath: string
+): WakeHoldCommand {
+  if (platform === 'darwin')
+    return { exe: 'caffeinate', args: ['-i', '-w', String(pid)], stop: 'kill' };
   return {
     exe: 'systemd-inhibit',
     args: [
@@ -81,7 +86,11 @@ export class WakeHold {
         const script = `$ErrorActionPreference='Stop'; Add-Type -Namespace AgentsJobs -Name Wake -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);'; if ([AgentsJobs.Wake]::SetThreadExecutionState([uint32]${flags}) -eq 0) { throw 'SetThreadExecutionState failed' }; while ([Console]::In.Read() -ne -1) { }; [void][AgentsJobs.Wake]::SetThreadExecutionState([uint32]2147483648)`;
         args = ['-NoProfile', '-NonInteractive', '-Command', script];
       } else {
-        ({ exe, args, stop: stopBy } = unixWakeHoldCommand(this.platform, this.pid, process.execPath));
+        ({
+          exe,
+          args,
+          stop: stopBy,
+        } = unixWakeHoldCommand(this.platform, this.pid, process.execPath));
       }
       if (generation !== this.generation) return;
       const child = this.spawn(exe, args, { stdio: ['pipe', 'ignore', 'pipe'] });

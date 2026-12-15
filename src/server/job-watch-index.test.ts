@@ -131,13 +131,9 @@ test('index dispatch sends watch state changes immediately and keeps other tools
   try {
     const jobId = await s.startJob(10, s.gate);
     const progress: { progress: number; message?: string }[] = [];
-    const pending = s.client.callTool(
-      { name: 'agent_follow', arguments: { jobId } },
-      undefined,
-      {
-        onprogress: event => progress.push(event),
-      }
-    );
+    const pending = s.client.callTool({ name: 'agent_follow', arguments: { jobId } }, undefined, {
+      onprogress: event => progress.push(event),
+    });
     await until(() => progress.length > 0);
     assert.equal(s.store.get(jobId).state, 'running', 'progress arrives before the job stops');
     writeFileSync(s.gate, '');
@@ -169,14 +165,10 @@ test('index dispatch forwards request cancellation and sends no watch progress w
   const controller = new AbortController();
   try {
     const jobId = await s.startJob(10, s.gate);
-    const pending = s.client.callTool(
-      { name: 'agent_follow', arguments: { jobId } },
-      undefined,
-      {
-        signal: controller.signal,
-        onprogress: () => {},
-      }
-    );
+    const pending = s.client.callTool({ name: 'agent_follow', arguments: { jobId } }, undefined, {
+      signal: controller.signal,
+      onprogress: () => {},
+    });
     const rejected = assert.rejects(pending);
     await until(() => s.listeners() === 1);
     controller.abort();
@@ -207,13 +199,9 @@ test('stdio EOF aborts the index watch while its real fake worker runs to comple
   const s = await setup();
   try {
     const jobId = await s.startJob(10, s.gate);
-    const pending = s.client.callTool(
-      { name: 'agent_follow', arguments: { jobId } },
-      undefined,
-      {
-        onprogress: () => {},
-      }
-    );
+    const pending = s.client.callTool({ name: 'agent_follow', arguments: { jobId } }, undefined, {
+      onprogress: () => {},
+    });
     const rejected = assert.rejects(pending);
     await until(() => s.listeners() === 1);
     await s.client.close();

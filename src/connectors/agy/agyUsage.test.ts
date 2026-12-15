@@ -1,9 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  readdirSync,
+  existsSync,
+  rmSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { agyUsageEnv, computeAgyUsage, fetchAgyQuota, getAgyUsage, parseAgyQuota } from './agyUsage.js';
+import {
+  agyUsageEnv,
+  computeAgyUsage,
+  fetchAgyQuota,
+  getAgyUsage,
+  parseAgyQuota,
+} from './agyUsage.js';
 
 const NOW = Date.parse('2026-10-31T18:00:00Z');
 const bucket = (id: string, window: string, remaining: number, reset: string) => ({

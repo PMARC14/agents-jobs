@@ -30,10 +30,19 @@ import {
 import { classifyAgyCall } from '../../hooks/agy-policy.js';
 import { registerMcpTasks } from '../../server/mcp-tasks.js';
 import { registerJobTools, type JobTool } from '../../jobs/tools.js';
-import { answerApproval, hookAcknowledged, readApproval, sampleApproval } from '../../jobs/approvals.js';
+import {
+  answerApproval,
+  hookAcknowledged,
+  readApproval,
+  sampleApproval,
+} from '../../jobs/approvals.js';
 
 // The registered hook command points at a stable shim; tests keep it under the test home, never ~/.agents-jobs.
-process.env.AGY_HOOKS_SHIM_PATH = join(process.env.AGENTS_JOBS_TEST_HOME ?? tmpdir(), 'shim', 'agy-pretool.mjs');
+process.env.AGY_HOOKS_SHIM_PATH = join(
+  process.env.AGENTS_JOBS_TEST_HOME ?? tmpdir(),
+  'shim',
+  'agy-pretool.mjs'
+);
 const entry = fileURLToPath(new URL('../../index.js', import.meta.url));
 const hookInput = readFileSync(
   resolve('src/connectors/agy/fixtures/pretool-run-command.json'),
@@ -49,7 +58,9 @@ const bash =
 
 // Write and trusted jobs run commands unprompted, so the approval flow is driven by an edit outside the job folder.
 const outsideEdit = (home: string) =>
-  JSON.stringify({ toolCall: { name: 'edit_file', args: { Path: join(home, '..', 'outside.txt') } } });
+  JSON.stringify({
+    toolCall: { name: 'edit_file', args: { Path: join(home, '..', 'outside.txt') } },
+  });
 
 function setup() {
   const f = fixture();
@@ -57,7 +68,8 @@ function setup() {
   const shimPath = agyShimPath();
   mkdirSync(dirname(shimPath), { recursive: true });
   writeFileSync(shimPath, '// test shim\n');
-  if (process.platform === 'win32') writeFileSync(shimPath.replace(/\.mjs$/, '.cmd'), '@echo off\r\n');
+  if (process.platform === 'win32')
+    writeFileSync(shimPath.replace(/\.mjs$/, '.cmd'), '@echo off\r\n');
   writeFileSync(
     hooksConfigPath,
     JSON.stringify({
@@ -66,7 +78,13 @@ function setup() {
         PreToolUse: [
           {
             matcher: '*',
-            hooks: [{ type: 'command', command: agyHookCommand(hooksConfigPath), timeout: AGY_HOOK_TIMEOUT_SEC }],
+            hooks: [
+              {
+                type: 'command',
+                command: agyHookCommand(hooksConfigPath),
+                timeout: AGY_HOOK_TIMEOUT_SEC,
+              },
+            ],
           },
         ],
       },
@@ -187,17 +205,27 @@ test('hook installer removes legacy hook entry on install and uninstall', () => 
     spawn.sync(bash, [installer, ...args], {
       encoding: 'utf8',
       windowsHide: true,
-      env: { ...process.env, AGY_HOOKS_CONFIG_PATH: config, AGENTS_JOBS_AGY_HOOK_TIMEOUT_SEC: '86400' },
+      env: {
+        ...process.env,
+        AGY_HOOKS_CONFIG_PATH: config,
+        AGENTS_JOBS_AGY_HOOK_TIMEOUT_SEC: '86400',
+      },
     });
   try {
-    writeFileSync(config, JSON.stringify({ other: { enabled: false }, [legacyKey]: { enabled: true, PreToolUse: [] } }));
+    writeFileSync(
+      config,
+      JSON.stringify({ other: { enabled: false }, [legacyKey]: { enabled: true, PreToolUse: [] } })
+    );
     assert.equal(run().status, 0);
     const installed = JSON.parse(readFileSync(config, 'utf8'));
     assert.equal(Object.hasOwn(installed, legacyKey), false);
     assert.equal(Object.hasOwn(installed, 'agents-jobs-approvals'), true);
     assert.deepEqual(installed.other, { enabled: false });
     // Even if only the legacy entry exists, --uninstall removes it.
-    writeFileSync(config, JSON.stringify({ other: { enabled: false }, [legacyKey]: { enabled: true, PreToolUse: [] } }));
+    writeFileSync(
+      config,
+      JSON.stringify({ other: { enabled: false }, [legacyKey]: { enabled: true, PreToolUse: [] } })
+    );
     assert.equal(run('--uninstall').status, 0);
     assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')), { other: { enabled: false } });
   } finally {
@@ -208,7 +236,12 @@ test('hook installer removes legacy hook entry on install and uninstall', () => 
 test('on-request requires an enabled, current hook with enough timeout; never requires no registration', async () => {
   const f = setup();
   try {
-    const launch = { prompt: 'fake', cwd: f.home, mode: 'write' as const, approvals: 'on-request' as const };
+    const launch = {
+      prompt: 'fake',
+      cwd: f.home,
+      mode: 'write' as const,
+      approvals: 'on-request' as const,
+    };
     for (const config of [
       {},
       { 'agents-jobs-approvals': { enabled: false, PreToolUse: [] } },
@@ -266,7 +299,12 @@ test('hook returns an immediate no-op without either job environment variable an
 test('real hook hard-denies commands and edits for read jobs even with on-request approvals', () => {
   const f = fixture();
   const store = new JobStore(f.home);
-  const job = meta(f.home, { connector: 'agy', mode: 'read', approvals: 'on-request', state: 'running' });
+  const job = meta(f.home, {
+    connector: 'agy',
+    mode: 'read',
+    approvals: 'on-request',
+    state: 'running',
+  });
   store.create(job, 'fake');
   try {
     const run = (toolCall: object) =>
@@ -288,8 +326,18 @@ test('real hook hard-denies commands and edits for read jobs even with on-reques
       assert.equal(JSON.parse(result.stdout).decision, 'deny');
     }
     assert.equal(readdirSync(store.dir(job.id)).includes('approval.json'), false);
-    assert.deepEqual(JSON.parse(run({ name: 'view_file', args: { Path: 'x' } }).stdout), { decision: 'allow' });
-    assert.deepEqual(JSON.parse(run({ name: 'call_mcp_tool', args: { ServerName: 'agent_bridge', ToolName: 'report_progress' } }).stdout), { decision: 'allow' });
+    assert.deepEqual(JSON.parse(run({ name: 'view_file', args: { Path: 'x' } }).stdout), {
+      decision: 'allow',
+    });
+    assert.deepEqual(
+      JSON.parse(
+        run({
+          name: 'call_mcp_tool',
+          args: { ServerName: 'agent_bridge', ToolName: 'report_progress' },
+        }).stdout
+      ),
+      { decision: 'allow' }
+    );
   } finally {
     f.cleanup();
   }
@@ -376,7 +424,11 @@ for (const decision of ['accept', 'acceptForSession', 'decline', 'cancel', 'time
         final = await f.manager.result(event.jobId);
         assert.equal(final.reason, 'approval_timeout');
       } else {
-        const answered = await tasks.call('agent_answer', { jobId: event.jobId, decision, approvalId: event.pendingApproval.id });
+        const answered = await tasks.call('agent_answer', {
+          jobId: event.jobId,
+          decision,
+          approvalId: event.pendingApproval.id,
+        });
         final = await taskResult(answered);
         assert.equal(final.event, 'stopped');
       }
@@ -547,7 +599,12 @@ test('on-request session permissions allow commands and edits so hook deny remai
 
 // A fake agy that starts tool steps, each optionally followed (after hookDelayMs) by one real hook call
 // carrying that step's conversation ID and index, then ends the job after endMs.
-interface FakeStep { idx: number; hookDelayMs?: number; hookStepIdx?: number; finalState?: string }
+interface FakeStep {
+  idx: number;
+  hookDelayMs?: number;
+  hookStepIdx?: number;
+  finalState?: string;
+}
 function toolFake(script: string, steps: FakeStep[], endMs = 3500) {
   writeFileSync(
     script,
@@ -581,17 +638,33 @@ async function runToolFake(steps: FakeStep[], endMs?: number) {
   const f = setup();
   try {
     toolFake(f.script, steps, endMs);
-    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, mode: 'write', approvals: 'on-request' });
-    await until(() => ['failed', 'completed'].includes(f.manager.store.get(jobId).state), 'job ends', 20000);
+    const { jobId } = await f.manager.start({
+      prompt: 'fake',
+      cwd: f.home,
+      mode: 'write',
+      approvals: 'on-request',
+    });
+    await until(
+      () => ['failed', 'completed'].includes(f.manager.store.get(jobId).state),
+      'job ends',
+      20000
+    );
     const marker = join(f.manager.store.dir(jobId), 'hook-seen');
-    const lines = existsSync(marker) ? readFileSync(marker, 'utf8').split('\n').filter(Boolean) : [];
+    const lines = existsSync(marker)
+      ? readFileSync(marker, 'utf8').split('\n').filter(Boolean)
+      : [];
     return { job: f.manager.store.get(jobId), lines };
   } finally {
     await f.cleanup();
   }
 }
 
-function assertFailsClosed(job: { state: string; reason?: string; failureReason?: string; error?: string }) {
+function assertFailsClosed(job: {
+  state: string;
+  reason?: string;
+  failureReason?: string;
+  error?: string;
+}) {
   assert.equal(job.state, 'failed');
   assert.equal(job.reason, 'approval_hook_inactive');
   assert.equal(job.failureReason, 'approval_hook_inactive');
@@ -605,7 +678,10 @@ test('on-request agy job detects a missing hook when a tool step has no hook cal
 });
 
 test('on-request agy job passes when every tool step is acknowledged, whenever its hook call lands', async () => {
-  const { job, lines } = await runToolFake([{ idx: 2, hookDelayMs: 0 }, { idx: 4, hookDelayMs: 1000 }]);
+  const { job, lines } = await runToolFake([
+    { idx: 2, hookDelayMs: 0 },
+    { idx: 4, hookDelayMs: 1000 },
+  ]);
   assert.equal(job.state, 'completed');
   assert.equal(job.reason, undefined);
   assert.deepEqual([...lines].sort(), ['conv-1:2', 'conv-1:4']);
@@ -623,20 +699,46 @@ test('a step cancelled before its hook runs does not fail the job', async () => 
 });
 
 test('hook acknowledgement separates proven missing from unreadable', () => {
-  const locked = () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); };
-  assert.equal(hookAcknowledged('x', 'a:1', () => 'a:1\n'), true);
-  assert.equal(hookAcknowledged('x', 'a:2', () => 'a:1\n'), false);
-  assert.equal(hookAcknowledged('x', 'a:1', () => { throw Object.assign(new Error('gone'), { code: 'ENOENT' }); }), false);
+  const locked = () => {
+    throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+  };
+  assert.equal(
+    hookAcknowledged('x', 'a:1', () => 'a:1\n'),
+    true
+  );
+  assert.equal(
+    hookAcknowledged('x', 'a:2', () => 'a:1\n'),
+    false
+  );
+  assert.equal(
+    hookAcknowledged('x', 'a:1', () => {
+      throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    }),
+    false
+  );
   assert.equal(hookAcknowledged('x', 'a:1', locked), undefined);
   let first = true;
-  assert.equal(hookAcknowledged('x', 'a:1', () => { if (first) { first = false; locked(); } return 'a:1\n'; }), true);
+  assert.equal(
+    hookAcknowledged('x', 'a:1', () => {
+      if (first) {
+        first = false;
+        locked();
+      }
+      return 'a:1\n';
+    }),
+    true
+  );
 });
 
 test('cancelling a job in the middle of a step is not reported as a missing hook', async () => {
   const f = setup();
   try {
     toolFake(f.script, [{ idx: 2, finalState: 'ACTIVE' }], 30000);
-    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, approvals: 'on-request' });
+    const { jobId } = await f.manager.start({
+      prompt: 'fake',
+      cwd: f.home,
+      approvals: 'on-request',
+    });
     await until(() => f.manager.store.get(jobId).state === 'running', 'running', 15000);
     await new Promise(done => setTimeout(done, 800));
     await f.manager.cancel(jobId);
@@ -668,7 +770,12 @@ test('a read job with on-request is recorded as never: no approvals and no hook 
   const f = setup();
   try {
     toolFake(f.script, [{ idx: 2 }]);
-    const { jobId } = await f.manager.start({ prompt: 'fake', cwd: f.home, mode: 'read', approvals: 'on-request' });
+    const { jobId } = await f.manager.start({
+      prompt: 'fake',
+      cwd: f.home,
+      mode: 'read',
+      approvals: 'on-request',
+    });
     await until(() => f.manager.store.get(jobId).state === 'completed', 'completed', 15000);
     const job = f.manager.store.get(jobId);
     assert.equal(job.approvals, 'never');
@@ -700,8 +807,8 @@ function runHook(env: NodeJS.ProcessEnv, input: string | Buffer) {
   child.stdout!.on('data', data => (output += data));
   child.stdin!.on('error', error => (writeError = error));
   child.stdin!.end(input);
-  const done = new Promise<{ code: number | null; output: string; writeError: unknown }>(resolveResult =>
-    child.on('close', code => resolveResult({ code, output, writeError }))
+  const done = new Promise<{ code: number | null; output: string; writeError: unknown }>(
+    resolveResult => child.on('close', code => resolveResult({ code, output, writeError }))
   );
   return { child, done };
 }
@@ -709,7 +816,10 @@ function runHook(env: NodeJS.ProcessEnv, input: string | Buffer) {
 test('hook no-op paths drain a large stdin payload instead of exiting early', async () => {
   const f = fixture();
   const store = new JobStore(f.home);
-  store.create(meta(f.home, { connector: 'agy', mode: 'write', approvals: 'never', state: 'running' }), 'fake');
+  store.create(
+    meta(f.home, { connector: 'agy', mode: 'write', approvals: 'never', state: 'running' }),
+    'fake'
+  );
   try {
     const big = Buffer.alloc(8 * 1024 * 1024, 'a');
     const env = { AGENT_JOB_ID: 'test-job', AGENTS_JOBS_HOME: f.home };
@@ -734,7 +844,9 @@ test('hook retries an unreadable meta.json, then denies an identified job; an ab
   const marker = join(store.dir(job.id), 'hook-seen');
   const good = readFileSync(metaPath, 'utf8');
   const env = { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home };
-  const input = JSON.stringify({ toolCall: { name: 'view_file', args: { AbsolutePath: join(f.home, 'x') } } });
+  const input = JSON.stringify({
+    toolCall: { name: 'view_file', args: { AbsolutePath: join(f.home, 'x') } },
+  });
   try {
     // Transient: a partial write that is repaired within the retry window.
     writeFileSync(metaPath, '{"id":');
@@ -759,7 +871,13 @@ test('hook retries an unreadable meta.json, then denies an identified job; an ab
 test('approval deadline starts after the lock is held, and a job that stops denies its pending approval', async () => {
   const f = fixture();
   const store = new JobStore(f.home);
-  const job = meta(f.home, { connector: 'agy', approvals: 'on-request', mode: 'write', state: 'running', approvalTimeoutMin: 0.05 });
+  const job = meta(f.home, {
+    connector: 'agy',
+    approvals: 'on-request',
+    mode: 'write',
+    state: 'running',
+    approvalTimeoutMin: 0.05,
+  });
   store.create(job, 'fake');
   const env = { AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: f.home };
   const dir = store.dir(job.id);
@@ -774,7 +892,10 @@ test('approval deadline starts after the lock is held, and a job that stops deni
     await new Promise(resolveResult => setTimeout(resolveResult, 1500));
     answerApproval(dir, firstId, 'accept');
     assert.equal(JSON.parse((await first.done).output).decision, 'allow');
-    await until(() => readApproval(dir)?.id !== undefined && readApproval(dir)!.id !== firstId, 'second approval');
+    await until(
+      () => readApproval(dir)?.id !== undefined && readApproval(dir)!.id !== firstId,
+      'second approval'
+    );
     // It queued for 1.5 s but still gets its full 3 s.
     assert.ok(readApproval(dir)!.timeoutMs >= 2500, String(readApproval(dir)!.timeoutMs));
     // The job stops while the approval is pending: the hook denies instead of waiting out the timeout.
@@ -807,8 +928,14 @@ test('policy marks agents MCP calls for approval in every mode, including full',
   try {
     const job = { ...meta(f.home, { connector: 'agy', approvals: 'on-request' }), prompt: 'fake' };
     const calls = [
-      { name: 'call_mcp_tool', args: { ServerName: 'agents', ToolName: 'agy_agent', Arguments: {} } },
-      { name: 'call_mcp_tool', args: { serverName: 'agents', toolName: 'codex_agent', arguments: {} } },
+      {
+        name: 'call_mcp_tool',
+        args: { ServerName: 'agents', ToolName: 'agy_agent', Arguments: {} },
+      },
+      {
+        name: 'call_mcp_tool',
+        args: { serverName: 'agents', toolName: 'codex_agent', arguments: {} },
+      },
       { name: 'mcp_agents_agy_agent', args: { cwd: f.home, prompt: 'nested' } },
       { name: 'mcp__agents__codex_agent', args: { cwd: f.home, prompt: 'nested' } },
       { name: 'list_resources', args: { ServerName: 'agents' } },
@@ -834,7 +961,12 @@ test('policy marks agents MCP calls for approval in every mode, including full',
       assert.equal(
         classifyAgyCall(
           { ...job, mode },
-          { toolCall: { name: 'call_mcp_tool', args: { ServerName: 'agent_bridge', ToolName: 'search_files_all' } } }
+          {
+            toolCall: {
+              name: 'call_mcp_tool',
+              args: { ServerName: 'agent_bridge', ToolName: 'search_files_all' },
+            },
+          }
         ).allowed,
         mode === 'full'
       );
@@ -842,7 +974,12 @@ test('policy marks agents MCP calls for approval in every mode, including full',
       assert.equal(
         classifyAgyCall(
           { ...job, mode },
-          { toolCall: { name: 'call_mcp_tool', args: { ServerName: 'other_mcp', ToolName: 'ping' } } }
+          {
+            toolCall: {
+              name: 'call_mcp_tool',
+              args: { ServerName: 'other_mcp', ToolName: 'ping' },
+            },
+          }
         ).allowed,
         mode === 'full'
       );
@@ -899,15 +1036,30 @@ if (process.platform === 'win32') {
 
       let result = runWith(nvmVersionDir, { NVM_SYMLINK: symlinkDir });
       assert.equal(result.status, 0, result.stderr);
-      assert.match(readFileSync(launcher, 'utf8'), new RegExp(`set "AGENTS_JOBS_NODE=${join(symlinkDir, 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+      assert.match(
+        readFileSync(launcher, 'utf8'),
+        new RegExp(
+          `set "AGENTS_JOBS_NODE=${join(symlinkDir, 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`
+        )
+      );
 
       result = runWith(nvmVersionDir, { NVM_SYMLINK: undefined });
       assert.equal(result.status, 0, result.stderr);
-      assert.match(readFileSync(launcher, 'utf8'), new RegExp(`set "AGENTS_JOBS_NODE=${join(dotNodejsDir, 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+      assert.match(
+        readFileSync(launcher, 'utf8'),
+        new RegExp(
+          `set "AGENTS_JOBS_NODE=${join(dotNodejsDir, 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`
+        )
+      );
 
       result = runWith(plainNodeDir, { NVM_SYMLINK: symlinkDir });
       assert.equal(result.status, 0, result.stderr);
-      assert.match(readFileSync(launcher, 'utf8'), new RegExp(`set "AGENTS_JOBS_NODE=${join(plainNodeDir, 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+      assert.match(
+        readFileSync(launcher, 'utf8'),
+        new RegExp(
+          `set "AGENTS_JOBS_NODE=${join(plainNodeDir, 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`
+        )
+      );
 
       // Under fnm, the launcher uses FNM_DIR/aliases/default/node.exe.
       const fnmDir = join(f.home, 'fnm');
@@ -919,7 +1071,12 @@ if (process.platform === 'win32') {
       writeFileSync(join(fnmDir, 'aliases', 'default', 'node.exe'), '');
       result = runWith(fnmVersionDir, { NVM_SYMLINK: undefined, FNM_DIR: fnmDir });
       assert.equal(result.status, 0, result.stderr);
-      assert.match(readFileSync(launcher, 'utf8'), new RegExp(`set "AGENTS_JOBS_NODE=${join(fnmDir, 'aliases', 'default', 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+      assert.match(
+        readFileSync(launcher, 'utf8'),
+        new RegExp(
+          `set "AGENTS_JOBS_NODE=${join(fnmDir, 'aliases', 'default', 'node.exe').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`
+        )
+      );
     } finally {
       for (const junction of junctions) {
         try {
@@ -942,10 +1099,17 @@ test('read launches need the hook only when agy loads other MCP servers', () => 
     writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { agents: {}, agent_bridge: {} } }));
     agy.validateLaunch({ mode: 'read', approvals: 'never' });
     writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { agents: {}, docs: {} } }));
-    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+    assert.throws(
+      () => agy.validateLaunch({ mode: 'read', approvals: 'never' }),
+      /install-agy-hooks.sh/
+    );
     agy.validateLaunch({ mode: 'write', approvals: 'never' });
     writeFileSync(mcpConfigPath, '{ "mcpServers": { "docs": {}, } }');
-    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/, 'an unparseable config counts as having servers');
+    assert.throws(
+      () => agy.validateLaunch({ mode: 'read', approvals: 'never' }),
+      /install-agy-hooks.sh/,
+      'an unparseable config counts as having servers'
+    );
   } finally {
     f.cleanup();
   }
@@ -971,7 +1135,16 @@ test('read launches with user MCP servers fail before spawn if the hook shim or 
         'agents-jobs-approvals': {
           enabled: true,
           PreToolUse: [
-            { matcher: '*', hooks: [{ type: 'command', command: agyHookCommand(hooksConfigPath), timeout: AGY_HOOK_TIMEOUT_SEC }] },
+            {
+              matcher: '*',
+              hooks: [
+                {
+                  type: 'command',
+                  command: agyHookCommand(hooksConfigPath),
+                  timeout: AGY_HOOK_TIMEOUT_SEC,
+                },
+              ],
+            },
           ],
         },
       })
@@ -992,17 +1165,26 @@ test('read launches with user MCP servers fail before spawn if the hook shim or 
 
     // Deleting the shim refuses launch at validation time.
     unlinkSync(shim);
-    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+    assert.throws(
+      () => agy.validateLaunch({ mode: 'read', approvals: 'never' }),
+      /install-agy-hooks.sh/
+    );
 
     // A directory in place of the shim also fails.
     mkdirSync(shim);
-    assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+    assert.throws(
+      () => agy.validateLaunch({ mode: 'read', approvals: 'never' }),
+      /install-agy-hooks.sh/
+    );
     rmdirSync(shim);
     writeFileSync(shim, '// shim\n');
 
     if (process.platform === 'win32') {
       unlinkSync(launcher);
-      assert.throws(() => agy.validateLaunch({ mode: 'read', approvals: 'never' }), /install-agy-hooks.sh/);
+      assert.throws(
+        () => agy.validateLaunch({ mode: 'read', approvals: 'never' }),
+        /install-agy-hooks.sh/
+      );
       writeFileSync(launcher, '@echo off\r\n');
     }
 
@@ -1010,7 +1192,13 @@ test('read launches with user MCP servers fail before spawn if the hook shim or 
     const manager = new JobManager(agy, f.config);
     try {
       await manager.initialize();
-      const job = meta(f.home, { id: 'queued-read', connector: 'agy', mode: 'read', approvals: 'never', state: 'queued' });
+      const job = meta(f.home, {
+        id: 'queued-read',
+        connector: 'agy',
+        mode: 'read',
+        approvals: 'never',
+        state: 'queued',
+      });
       manager.store.create(job, 'inspect');
       unlinkSync(shim);
       await (manager as unknown as { pump(): Promise<void> }).pump();
@@ -1052,7 +1240,8 @@ test('POSIX hook validation accepts fnm and nvm Node aliases and rejects wrong s
     const v15Node = join(v15Bin, 'node');
     const v14Node = join(v14Bin, 'node');
     const otherNode = join(otherDir, 'node');
-    for (const file of [v15Node, v14Node, otherNode]) writeFileSync(file, '#!/bin/sh\n', { mode: 0o755 });
+    for (const file of [v15Node, v14Node, otherNode])
+      writeFileSync(file, '#!/bin/sh\n', { mode: 0o755 });
     writeFileSync(shim, '// shim\n');
     writeFileSync(wrongShim, '// wrong\n');
 
@@ -1069,7 +1258,12 @@ test('POSIX hook validation accepts fnm and nvm Node aliases and rejects wrong s
         JSON.stringify({
           'agents-jobs-approvals': {
             enabled: true,
-            PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command, timeout: AGY_HOOK_TIMEOUT_SEC }] }],
+            PreToolUse: [
+              {
+                matcher: '*',
+                hooks: [{ type: 'command', command, timeout: AGY_HOOK_TIMEOUT_SEC }],
+              },
+            ],
           },
         })
       );
@@ -1084,7 +1278,12 @@ test('POSIX hook validation accepts fnm and nvm Node aliases and rejects wrong s
     requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: fnmEnv });
     // The same layout outside every fnm root is not a managed Node.
     assert.throws(
-      () => requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: noHome } }),
+      () =>
+        requireAgyHook(hooksConfigPath, 30, {
+          platform: 'linux',
+          execPath: otherNode,
+          env: { HOME: noHome },
+        }),
       /install-agy-hooks.sh/
     );
 
@@ -1097,10 +1296,23 @@ test('POSIX hook validation accepts fnm and nvm Node aliases and rejects wrong s
     junctions.push(nvmCurrent);
     writeConfig(`${quote(join(nvmCurrent, 'bin', 'node'))} ${quote(shim)}`);
     // The default nvm root is ~/.nvm; NVM_DIR names another.
-    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: f.home } });
-    requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: noHome, NVM_DIR: join(f.home, '.nvm') } });
+    requireAgyHook(hooksConfigPath, 30, {
+      platform: 'linux',
+      execPath: otherNode,
+      env: { HOME: f.home },
+    });
+    requireAgyHook(hooksConfigPath, 30, {
+      platform: 'linux',
+      execPath: otherNode,
+      env: { HOME: noHome, NVM_DIR: join(f.home, '.nvm') },
+    });
     assert.throws(
-      () => requireAgyHook(hooksConfigPath, 30, { platform: 'linux', execPath: otherNode, env: { HOME: noHome, NVM_DIR: otherDir } }),
+      () =>
+        requireAgyHook(hooksConfigPath, 30, {
+          platform: 'linux',
+          execPath: otherNode,
+          env: { HOME: noHome, NVM_DIR: otherDir },
+        }),
       /install-agy-hooks.sh/
     );
 
@@ -1124,7 +1336,11 @@ test('POSIX hook validation accepts fnm and nvm Node aliases and rejects wrong s
     );
   } finally {
     for (const j of junctions) {
-      try { rmdirSync(j); } catch { /* ignore */ }
+      try {
+        rmdirSync(j);
+      } catch {
+        /* ignore */
+      }
     }
     if (prevShim === undefined) delete process.env.AGY_HOOKS_SHIM_PATH;
     else process.env.AGY_HOOKS_SHIM_PATH = prevShim;
@@ -1161,7 +1377,8 @@ if (process.platform !== 'win32') {
         },
       });
       assert.equal(result.status, 0, result.stderr);
-      const command: string = JSON.parse(readFileSync(config, 'utf8'))['agents-jobs-approvals'].PreToolUse[0].hooks[0].command;
+      const command: string = JSON.parse(readFileSync(config, 'utf8'))['agents-jobs-approvals']
+        .PreToolUse[0].hooks[0].command;
       assert.ok(command.includes(join(aliasDir, 'bin', 'node')), command);
       requireAgyHook(config, 1440, { platform: process.platform, execPath: versionNode, env: {} });
     } finally {

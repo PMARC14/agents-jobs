@@ -61,8 +61,11 @@ export async function executeJobWatch(
     if (wait === false) {
       let state = advanced.state;
       if (state === undefined) {
-        try { state = (options.managerForJob?.(jobId) ?? manager).store.get(jobId).state; }
-        catch { /* The caller still gets the jobId. */ }
+        try {
+          state = (options.managerForJob?.(jobId) ?? manager).store.get(jobId).state;
+        } catch {
+          /* The caller still gets the jobId. */
+        }
       }
       return JSON.stringify({ ...advanced, jobId, ...(state !== undefined ? { state } : {}) });
     }
@@ -72,7 +75,11 @@ export async function executeJobWatch(
       onProgress,
       signal: options.signal,
     });
-    return JSON.stringify({ ...advanced, ...watched, warning: [advanced.warning, watched.warning].filter(Boolean).join(' ') || undefined });
+    return JSON.stringify({
+      ...advanced,
+      ...watched,
+      warning: [advanced.warning, watched.warning].filter(Boolean).join(' ') || undefined,
+    });
   } finally {
     active = false;
   }

@@ -1,4 +1,14 @@
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { atomicWrite } from '../../jobs/store.js';
@@ -134,39 +144,67 @@ export function recordCodexRateLimits(home: string, params: any, nowMs: number):
   if (!rl || (rl.limitId != null && rl.limitId !== 'codex')) return;
   const live = (w: any) =>
     Number.isFinite(w?.usedPercent) && Number.isFinite(w?.resetsAt)
-      ? usageWindow(Number(w.usedPercent), Number(w.resetsAt), nowMs, w.windowDurationMins ?? undefined)
+      ? usageWindow(
+          Number(w.usedPercent),
+          Number(w.resetsAt),
+          nowMs,
+          w.windowDurationMins ?? undefined
+        )
       : undefined;
-  const primary = live(rl.primary), secondary = live(rl.secondary);
+  const primary = live(rl.primary),
+    secondary = live(rl.secondary);
   if (!primary && !secondary) return;
   const dir = join(resolve(home), 'cache');
   const path = join(dir, 'codex-usage.json');
   // Same write lock as probes and other servers; a busy lock skips this update, and the next carries current values.
-  withSnapshotWrite(path, () => {
-    let previous: any;
-    try { previous = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined; } catch { /* Rewritten below. */ }
-    const old: CodexUsage | undefined = previous?.parsed && typeof previous.parsed === 'object' ? previous.parsed : undefined;
-    // A carried window is recomputed for now; one that has reset since waits for a probe.
-    const carry = (w: UsageWindow | undefined) =>
-      w && Number.isFinite(w.resetsAt) && w.resetsAt * 1000 > nowMs ? usageWindow(w.usedPercent, w.resetsAt, nowMs, w.windowMinutes) : undefined;
-    const fiveHour = primary ?? carry(old?.fiveHour), weekly = secondary ?? carry(old?.weekly);
-    if (!fiveHour || !weekly) return; // Wait for a probe to supply the other window.
-    const parsed: CodexUsage = {
-      ...old,
-      available: true,
-      reason: undefined,
-      plan: rl.planType ?? old?.plan,
-      fiveHour,
-      weekly,
-      rateLimitReached: rl.rateLimitReachedType !== undefined ? rl.rateLimitReachedType : (old?.rateLimitReached ?? null),
-      snapshotAt: new Date(nowMs).toISOString(),
-      snapshotAgeSec: 0,
-      meter: meterOf(fiveHour, weekly),
-      source: 'live',
-    };
-    atomicWrite(path, JSON.stringify({ takenAt: nowMs, ok: true, raw: previous?.raw ?? null, parsed }));
-    // Live windows prove the account works; an older probe failure must no longer win the read.
-    try { rmSync(join(dir, 'codex-usage.failure.json'), { force: true }); } catch { /* Advisory cache. */ }
-  }, () => undefined);
+  withSnapshotWrite(
+    path,
+    () => {
+      let previous: any;
+      try {
+        previous = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined;
+      } catch {
+        /* Rewritten below. */
+      }
+      const old: CodexUsage | undefined =
+        previous?.parsed && typeof previous.parsed === 'object' ? previous.parsed : undefined;
+      // A carried window is recomputed for now; one that has reset since waits for a probe.
+      const carry = (w: UsageWindow | undefined) =>
+        w && Number.isFinite(w.resetsAt) && w.resetsAt * 1000 > nowMs
+          ? usageWindow(w.usedPercent, w.resetsAt, nowMs, w.windowMinutes)
+          : undefined;
+      const fiveHour = primary ?? carry(old?.fiveHour),
+        weekly = secondary ?? carry(old?.weekly);
+      if (!fiveHour || !weekly) return; // Wait for a probe to supply the other window.
+      const parsed: CodexUsage = {
+        ...old,
+        available: true,
+        reason: undefined,
+        plan: rl.planType ?? old?.plan,
+        fiveHour,
+        weekly,
+        rateLimitReached:
+          rl.rateLimitReachedType !== undefined
+            ? rl.rateLimitReachedType
+            : (old?.rateLimitReached ?? null),
+        snapshotAt: new Date(nowMs).toISOString(),
+        snapshotAgeSec: 0,
+        meter: meterOf(fiveHour, weekly),
+        source: 'live',
+      };
+      atomicWrite(
+        path,
+        JSON.stringify({ takenAt: nowMs, ok: true, raw: previous?.raw ?? null, parsed })
+      );
+      // Live windows prove the account works; an older probe failure must no longer win the read.
+      try {
+        rmSync(join(dir, 'codex-usage.failure.json'), { force: true });
+      } catch {
+        /* Advisory cache. */
+      }
+    },
+    () => undefined
+  );
 }
 
 /** Maps a live `account/rateLimits/read` reply (camelCase) onto the usage shape; undefined if it has no windows. */
@@ -299,7 +337,9 @@ export function readLiveCodexUsage(
       JSON.stringify({
         method: 'initialize',
         id: 1,
-        params: { clientInfo: { name: 'agents-jobs', title: 'agents-jobs usage probe', version: '1' } },
+        params: {
+          clientInfo: { name: 'agents-jobs', title: 'agents-jobs usage probe', version: '1' },
+        },
       }) + '\n'
     );
   });

@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CodexConnector as RealCodexConnector, MCP_LIST_TTL_MS, clearMcpListCache, disableServerArgs, orchestratorServers, usageReset } from './codex.js';
+import {
+  CodexConnector as RealCodexConnector,
+  MCP_LIST_TTL_MS,
+  clearMcpListCache,
+  disableServerArgs,
+  orchestratorServers,
+  usageReset,
+} from './codex.js';
 import type { JobSpec } from '../../jobs/connector.js';
 import { fixture, fakeConnector, until } from '../../jobs/test-helpers.js';
 import { JobManager } from '../../jobs/manager.js';
@@ -41,17 +48,46 @@ test('H3: MCP discovery runs for a CODEX_CLI_PATH executable whatever its file n
   try {
     clearMcpListCache();
     const entry = join(js.home, 'renamed-cli.js');
-    writeFileSync(entry, `if (process.argv.slice(2).join(' ') !== 'mcp list --json') process.exit(1); console.log(JSON.stringify(${JSON.stringify([
-      { name: 'docs', enabled: true, transport: { type: 'stdio', command: 'docs-server' } },
-    ]) }));`);
-    assert.deepEqual(orchestratorServers(entry, js.home, process.env, undefined, undefined, true), ['docs'], 'a read job disables the listed server');
+    writeFileSync(
+      entry,
+      `if (process.argv.slice(2).join(' ') !== 'mcp list --json') process.exit(1); console.log(JSON.stringify(${JSON.stringify(
+        [{ name: 'docs', enabled: true, transport: { type: 'stdio', command: 'docs-server' } }]
+      )}));`
+    );
+    assert.deepEqual(
+      orchestratorServers(entry, js.home, process.env, undefined, undefined, true),
+      ['docs'],
+      'a read job disables the listed server'
+    );
     clearMcpListCache();
     writeFileSync(entry, 'process.exit(1)');
-    assert.throws(() => orchestratorServers(entry, js.home, process.env, undefined, undefined, true), /Could not list Codex MCP servers/, 'a failing listing fails closed');
-    const injected = new CodexConnector(undefined, () => ({ resolved: true, command: entry, source: 'explicit-path' as const, searchedPaths: [] }), undefined, undefined, () => JSON.stringify([{ name: 'web', enabled: true }]));
+    assert.throws(
+      () => orchestratorServers(entry, js.home, process.env, undefined, undefined, true),
+      /Could not list Codex MCP servers/,
+      'a failing listing fails closed'
+    );
+    const injected = new CodexConnector(
+      undefined,
+      () => ({
+        resolved: true,
+        command: entry,
+        source: 'explicit-path' as const,
+        searchedPaths: [],
+      }),
+      undefined,
+      undefined,
+      () => JSON.stringify([{ name: 'web', enabled: true }])
+    );
     clearMcpListCache();
-    assert.deepEqual(injected.listServers(entry, js.home, process.env, true), ['web'], 'tests inject a runner instead of relying on the file name');
-  } finally { clearMcpListCache(); js.cleanup(); }
+    assert.deepEqual(
+      injected.listServers(entry, js.home, process.env, true),
+      ['web'],
+      'tests inject a runner instead of relying on the file name'
+    );
+  } finally {
+    clearMcpListCache();
+    js.cleanup();
+  }
 });
 
 test('Codex detection, usage guard and usage tool share one disk probe across connector instances', async () => {
@@ -373,43 +409,108 @@ test('parses completed reasoning items', () => {
 
 test('Codex workers disable listed MCP servers that run the agents server, before exec and app-server', () => {
   const listed = JSON.stringify([
-    { name: 'agents', enabled: true, transport: { type: 'stdio', command: 'node', args: ['x.js'] } },
-    { name: 'my.jobs', enabled: true, transport: { type: 'stdio', command: 'node', args: ['C:/u/Git/agents-jobs/dist/index.js'] } },
-    { name: 'off', enabled: false, transport: { type: 'stdio', command: 'node', args: ['/agents-jobs/dist/index.js'] } },
-    { name: 'docs', enabled: true, transport: { type: 'stdio', command: 'docs', args: [], cwd: '/agents-jobs' } },
-    { name: 'web', enabled: true, transport: { type: 'streamable_http', url: 'https://agents-jobs.example' } },
-    { name: 'agent_bridge', enabled: true, transport: { type: 'stdio', command: 'node', args: ['/agents-jobs/dist/bridge/agent-bridge.js'] } },
+    {
+      name: 'agents',
+      enabled: true,
+      transport: { type: 'stdio', command: 'node', args: ['x.js'] },
+    },
+    {
+      name: 'my.jobs',
+      enabled: true,
+      transport: { type: 'stdio', command: 'node', args: ['C:/u/Git/agents-jobs/dist/index.js'] },
+    },
+    {
+      name: 'off',
+      enabled: false,
+      transport: { type: 'stdio', command: 'node', args: ['/agents-jobs/dist/index.js'] },
+    },
+    {
+      name: 'docs',
+      enabled: true,
+      transport: { type: 'stdio', command: 'docs', args: [], cwd: '/agents-jobs' },
+    },
+    {
+      name: 'web',
+      enabled: true,
+      transport: { type: 'streamable_http', url: 'https://agents-jobs.example' },
+    },
+    {
+      name: 'agent_bridge',
+      enabled: true,
+      transport: {
+        type: 'stdio',
+        command: 'node',
+        args: ['/agents-jobs/dist/bridge/agent-bridge.js'],
+      },
+    },
   ]);
   const seen: string[] = [];
   clearMcpListCache();
-  const list = (_exe: string, cwd: string) => { seen.push(cwd); return listed; };
+  const list = (_exe: string, cwd: string) => {
+    seen.push(cwd);
+    return listed;
+  };
   assert.deepEqual(orchestratorServers('codex', '/repo', {}, list, 1000), ['agents', 'my.jobs']);
   assert.deepEqual(seen, ['/repo'], 'listed from the job directory, so project config counts');
   orchestratorServers('codex', '/repo', {}, list, 2000);
   assert.equal(seen.length, 1, 'reused within the TTL');
-  assert.deepEqual(orchestratorServers('codex', '/repo', {}, list, 2000, true), ['agents', 'my.jobs', 'docs', 'web'], 'read jobs disable every enabled user server but the bridge');
+  assert.deepEqual(
+    orchestratorServers('codex', '/repo', {}, list, 2000, true),
+    ['agents', 'my.jobs', 'docs', 'web'],
+    'read jobs disable every enabled user server but the bridge'
+  );
   assert.equal(seen.length, 1, 'one listing serves both filters');
   orchestratorServers('codex', '/repo', {}, list, 1000 + MCP_LIST_TTL_MS);
   assert.equal(seen.length, 2, 'listed again after the TTL');
   for (const output of [undefined, 'not json', '{}'])
-    assert.throws(() => orchestratorServers('codex', `/fail-${output}`, {}, () => output), /Could not list Codex MCP servers/, 'failures fail closed');
-  assert.deepEqual(orchestratorServers('codex', '/fake', {}, () => null), [], 'not the Codex CLI: nothing to list');
+    assert.throws(
+      () => orchestratorServers('codex', `/fail-${output}`, {}, () => output),
+      /Could not list Codex MCP servers/,
+      'failures fail closed'
+    );
+  assert.deepEqual(
+    orchestratorServers('codex', '/fake', {}, () => null),
+    [],
+    'not the Codex CLI: nothing to list'
+  );
   clearMcpListCache();
-  assert.deepEqual(disableServerArgs(['agents', 'my jobs']), ['-c', 'mcp_servers.agents.enabled=false', '-c', 'mcp_servers.my jobs.enabled=false']);
+  assert.deepEqual(disableServerArgs(['agents', 'my jobs']), [
+    '-c',
+    'mcp_servers.agents.enabled=false',
+    '-c',
+    'mcp_servers.my jobs.enabled=false',
+  ]);
   assert.throws(() => disableServerArgs(['my.jobs']), /contains a dot/);
   const js = fixture();
   try {
     const entry = join(js.home, 'codex.js');
-    writeFileSync(entry, `if (process.argv.slice(2).join(' ') !== 'mcp list --json') process.exit(1); console.log(${JSON.stringify(listed)});`);
-    assert.deepEqual(orchestratorServers(entry, js.home, process.env), ['agents', 'my.jobs'], 'a codex.js entry is listed through node');
+    writeFileSync(
+      entry,
+      `if (process.argv.slice(2).join(' ') !== 'mcp list --json') process.exit(1); console.log(${JSON.stringify(listed)});`
+    );
+    assert.deepEqual(
+      orchestratorServers(entry, js.home, process.env),
+      ['agents', 'my.jobs'],
+      'a codex.js entry is listed through node'
+    );
     writeFileSync(entry, 'process.exit(1)');
     clearMcpListCache();
-    assert.throws(() => orchestratorServers(entry, js.home, process.env), /Could not list Codex MCP servers/);
-  } finally { clearMcpListCache(); js.cleanup(); }
-  class Guarded extends CodexConnector {
-    listServers(_exe: string, _cwd: string, _env: NodeJS.ProcessEnv, all = false) { return all ? ['agents', 'docs'] : ['agents']; }
+    assert.throws(
+      () => orchestratorServers(entry, js.home, process.env),
+      /Could not list Codex MCP servers/
+    );
+  } finally {
+    clearMcpListCache();
+    js.cleanup();
   }
-  const guarded = new Guarded(undefined, binary, undefined, undefined, undefined, { skipMcpPreparation: true });
+  class Guarded extends CodexConnector {
+    listServers(_exe: string, _cwd: string, _env: NodeJS.ProcessEnv, all = false) {
+      return all ? ['agents', 'docs'] : ['agents'];
+    }
+  }
+  const guarded = new Guarded(undefined, binary, undefined, undefined, undefined, {
+    skipMcpPreparation: true,
+  });
   const exec = guarded.build({ ...spec, mode: 'write' });
   assert.deepEqual(exec.args.slice(0, 2), ['-c', 'mcp_servers.agents.enabled=false']);
   assert.ok(!exec.args.includes('mcp_servers.docs.enabled=false'), 'write jobs keep user servers');
@@ -417,8 +518,16 @@ test('Codex workers disable listed MCP servers that run the agents server, befor
   const app = guarded.build({ ...spec, mode: 'write', transport: 'app-server' });
   assert.deepEqual(app.args, ['-c', 'mcp_servers.agents.enabled=false', 'app-server']);
   const read = guarded.build({ ...spec, mode: 'read' });
-  assert.deepEqual(read.args.slice(0, 4), ['-c', 'mcp_servers.agents.enabled=false', '-c', 'mcp_servers.docs.enabled=false']);
-  assert.ok(!connector.build(spec).args.some(arg => String(arg).includes('enabled=false')), 'nothing listed, no overrides');
+  assert.deepEqual(read.args.slice(0, 4), [
+    '-c',
+    'mcp_servers.agents.enabled=false',
+    '-c',
+    'mcp_servers.docs.enabled=false',
+  ]);
+  assert.ok(
+    !connector.build(spec).args.some(arg => String(arg).includes('enabled=false')),
+    'nothing listed, no overrides'
+  );
 });
 
 test('promotion runs Codex MCP listing outside the machine lock and services control meanwhile', async () => {
@@ -432,7 +541,9 @@ test('promotion runs Codex MCP listing outside the machine lock and services con
   for (const dir of [dir1, dir2, dir3, dir4]) mkdirSync(dir, { recursive: true });
   const codexScript = join(f.home, 'fake-codex.cjs');
   const spawnLog = join(f.home, 'spawns.log');
-  writeFileSync(codexScript, `
+  writeFileSync(
+    codexScript,
+    `
     const fs = require('node:fs');
     const readline = require('node:readline');
     fs.appendFileSync(${JSON.stringify(spawnLog)}, process.cwd() + '\\n');
@@ -454,22 +565,41 @@ test('promotion runs Codex MCP listing outside the machine lock and services con
       console.log(JSON.stringify({ type: 'thread.started', thread_id: 's1' }));
       console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'ok' } }));
     }
-  `);
+  `
+  );
   let enteredDir2!: () => void;
   let releaseDir2!: (value: string) => void;
-  const dir2Started = new Promise<void>(resolve => { enteredDir2 = resolve; });
-  const dir2Gate = new Promise<string>(resolve => { releaseDir2 = resolve; });
+  const dir2Started = new Promise<void>(resolve => {
+    enteredDir2 = resolve;
+  });
+  const dir2Gate = new Promise<string>(resolve => {
+    releaseDir2 = resolve;
+  });
   const calls = new Map<string, number>();
   const codex = new CodexConnector(
     undefined,
-    () => ({ resolved: true, command: codexScript, source: 'explicit-path' as const, searchedPaths: [] }),
+    () => ({
+      resolved: true,
+      command: codexScript,
+      source: 'explicit-path' as const,
+      searchedPaths: [],
+    }),
     undefined,
     undefined,
     async (_exe, cwd) => {
       calls.set(cwd, (calls.get(cwd) ?? 0) + 1);
-      if (cwd === dir2) { enteredDir2(); return dir2Gate; }
+      if (cwd === dir2) {
+        enteredDir2();
+        return dir2Gate;
+      }
       if (cwd === dir3) return undefined;
-      return JSON.stringify([{ name: 'agents', enabled: true, transport: { type: 'stdio', command: 'node', args: ['agents-jobs'] } }]);
+      return JSON.stringify([
+        {
+          name: 'agents',
+          enabled: true,
+          transport: { type: 'stdio', command: 'node', args: ['agents-jobs'] },
+        },
+      ]);
     }
   );
   codex.detect = async () => ({ available: true, exe: codexScript, version: 'fake' });
@@ -480,10 +610,24 @@ test('promotion runs Codex MCP listing outside the machine lock and services con
     await manager.initialize();
     await other.initialize();
 
-    const running = await manager.start({ cwd: dir1, prompt: 'hold approval', transport: 'app-server', approvals: 'on-request' });
-    await until(() => manager.store.get(running.jobId).state === 'running' && manager.store.get(running.jobId).pendingApproval?.id === 'a1', 'running job approval');
+    const running = await manager.start({
+      cwd: dir1,
+      prompt: 'hold approval',
+      transport: 'app-server',
+      approvals: 'on-request',
+    });
+    await until(
+      () =>
+        manager.store.get(running.jobId).state === 'running' &&
+        manager.store.get(running.jobId).pendingApproval?.id === 'a1',
+      'running job approval'
+    );
 
-    const cancelledDuringPrep = await manager.start({ cwd: dir2, prompt: 'blocked preflight', transport: 'exec' });
+    const cancelledDuringPrep = await manager.start({
+      cwd: dir2,
+      prompt: 'blocked preflight',
+      transport: 'exec',
+    });
     await dir2Started;
 
     // Machine-wide lock is free while preflight runs, and the owning manager keeps servicing control.
@@ -496,7 +640,11 @@ test('promotion runs Codex MCP listing outside the machine lock and services con
     releaseDir2('[]');
     await until(() => manager.store.get(cancelledDuringPrep.jobId).state === 'killed');
     assert.equal(manager.store.get(cancelledDuringPrep.jobId).reason, 'cancelled');
-    assert.equal(readFileSync(spawnLog, 'utf8').includes(dir2), false, 'cancelled job never spawned');
+    assert.equal(
+      readFileSync(spawnLog, 'utf8').includes(dir2),
+      false,
+      'cancelled job never spawned'
+    );
 
     // A failed listing fails the job as spawn_error without blocking or throwing from the pump.
     const failedPrep = await manager.start({ cwd: dir3, prompt: 'fail list', transport: 'exec' });
@@ -521,13 +669,17 @@ test('production Codex MCP listing runs asynchronously without freezing the even
   const f = fixture();
   clearMcpListCache();
   let onConnect!: (socket: import('node:net').Socket) => void;
-  const connected = new Promise<import('node:net').Socket>(resolve => { onConnect = resolve; });
+  const connected = new Promise<import('node:net').Socket>(resolve => {
+    onConnect = resolve;
+  });
   const server = createServer(socket => onConnect(socket));
   server.unref();
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as import('node:net').AddressInfo).port;
   const codexScript = join(f.home, 'async-codex.cjs');
-  writeFileSync(codexScript, `
+  writeFileSync(
+    codexScript,
+    `
     const net = require('node:net');
     if (process.argv.slice(2).join(' ') !== 'mcp list --json') process.exit(1);
     const sock = net.connect(${port}, '127.0.0.1');
@@ -535,7 +687,8 @@ test('production Codex MCP listing runs asynchronously without freezing the even
     let buf = '';
     sock.on('data', chunk => buf += chunk);
     sock.on('end', () => { process.stdout.write(buf); process.exit(0); });
-  `);
+  `
+  );
   const real = new CodexConnector(undefined, () => ({
     resolved: true,
     command: codexScript,
@@ -558,7 +711,10 @@ test('production Codex MCP listing runs asynchronously without freezing the even
     socket.end(JSON.stringify([{ name: 'agents', enabled: true }]));
     await preparing;
     socket.destroy();
-    assert.deepEqual(real.build(jobSpec).args.slice(0, 2), ['-c', 'mcp_servers.agents.enabled=false']);
+    assert.deepEqual(real.build(jobSpec).args.slice(0, 2), [
+      '-c',
+      'mcp_servers.agents.enabled=false',
+    ]);
   } finally {
     clearMcpListCache();
     server.close();
@@ -570,20 +726,35 @@ test('aborting prepare stops waiting for the MCP listing and kills the listing p
   const f = fixture();
   clearMcpListCache();
   let onConnect!: (socket: import('node:net').Socket) => void;
-  const connected = new Promise<import('node:net').Socket>(resolve => { onConnect = resolve; });
+  const connected = new Promise<import('node:net').Socket>(resolve => {
+    onConnect = resolve;
+  });
   const server = createServer(socket => onConnect(socket));
   server.unref();
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as import('node:net').AddressInfo).port;
   const codexScript = join(f.home, 'hung-codex.cjs');
-  writeFileSync(codexScript, `
+  writeFileSync(
+    codexScript,
+    `
     const net = require('node:net');
     net.connect(${port}, '127.0.0.1');
     setInterval(() => {}, 1000);
-  `);
-  const real = new CodexConnector(undefined, () => ({ resolved: true, command: codexScript, source: 'explicit-path' as const, searchedPaths: [] }));
+  `
+  );
+  const real = new CodexConnector(undefined, () => ({
+    resolved: true,
+    command: codexScript,
+    source: 'explicit-path' as const,
+    searchedPaths: [],
+  }));
   const jobSpec: JobSpec = {
-    id: 'abort-job', connector: 'codex', prompt: 'hi', cwd: f.home, mode: 'write', timeoutMin: 10,
+    id: 'abort-job',
+    connector: 'codex',
+    prompt: 'hi',
+    cwd: f.home,
+    mode: 'write',
+    timeoutMin: 10,
     finalPath: join(f.home, 'jobs', 'abort-job', 'final.txt'),
   };
   try {

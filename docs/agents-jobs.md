@@ -24,12 +24,12 @@
 
 ## Runtime and routing
 
-| Component | Verified version | Model or worker |
-| --- | --- | --- |
-| `agy` | `1.5.15` | Gemini 4 Neon and Gemini 4 Hydrogen |
-| Claude Code | `2.1.331` | Claude subagents and the `claude` connector |
-| Codex CLI | `0.171.0` | GPT-6.3 Astra and GPT-6.2 Sol |
-| Node.js | `26.13.1` | |
+| Component   | Verified version | Model or worker                             |
+| ----------- | ---------------- | ------------------------------------------- |
+| `agy`       | `1.5.15`         | Gemini 4 Neon and Gemini 4 Hydrogen         |
+| Claude Code | `2.1.331`        | Claude subagents and the `claude` connector |
+| Codex CLI   | `0.171.0`        | GPT-6.3 Astra and GPT-6.2 Sol               |
+| Node.js     | `26.13.1`        |                                             |
 
 Your MCP client selects the connector by calling its launch tool. The server applies no routing policy. Routing policy lives in the orchestrator's own rules. You can register `agents` with any MCP client.
 
@@ -37,23 +37,23 @@ Your MCP client selects the connector by calling its launch tool. The server app
 
 Replace `<p>` with `codex`, `agy` or `claude`.
 
-| Tool | Behavior |
-| --- | --- |
-| `<p>_agent` | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. The schema is built per connector: the enum values a connector lists in `unsupportedOptions` (`effort: ultra`, `transport: app-server`) are absent from its schema, and its `transport` and `approvals` text describes that connector. The `effort` on `agent_message` stays broad, because it dispatches by job; the connector rejects unsupported values. Without MCP Tasks the call returns `{ jobId, state, advisory }` at once; pass `wait: true` (or set `defaultWait`) to wait for the next event (see [Non-blocking calls](#non-blocking-calls)). |
-| `agent_status` | Read compact state, capabilities, latest `seq` and last activity. Set `verbose: true` for raw events and stderr. Omit `jobId` for compact live jobs across connectors. |
-| `agent_result` | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line. `waitSec` is 0–10. Marks stopped output collected. |
-| `agent_follow` | Wait for the next stop, pause, question or approval. `maxWaitSec` defaults to 1800 seconds and allows up to 7200. |
-| `agent_message` | Steer a running worker or resume a stopped native session as a new job. See [Messages and input](#messages-and-input). A stopped or question-expired job resumes as a new follow-up job that inherits its session and settings (optional `mode`, `model`, `effort`, `timeoutMin` override them). |
-| `agent_answer` | Answer with `answer` and optional `qid`, or respond to a pending approval with `decision` and its `approvalId`. Accepts `wait`. |
-| `agent_stop` | Stop an owned process tree. Allow 30 seconds for Windows cleanup (10 elsewhere), plus up to 3 seconds for native interruption, and report unconfirmed cleanup (R1). |
-| `agent_list` | List recent jobs across connectors. The default is 50 and the maximum is 100. |
-| `agent_read` | Page saved `prompt`, `stdout`, `stderr`, `final`, `patch`, `verify`, `reasoning` or `notes`. |
-| `agent_retry` | Replace paused, lost, failed or stalled work. You can specify a model or target `connector` (one of the registered connector IDs). The server defaults to the job's connector and validates the target connector options. |
-| `agent_collect` | Save a binary patch and return diff stat, patch path and removal result. Set `includePatch: true` for capped patch text. Optionally remove a stopped worktree and branch. |
-| `<p>_usage` | Read cached quota, used percentages, reset times and meters, plus the advisory `scheduling` summary. |
-| `health` | Check state, models and capabilities for all connectors. |
-| `selftest` | Check every prefix with isolated fake jobs over stdio. |
-| `debug_log` | Read the bounded, redacted server traffic log (one per server process; logs idle for 3 days are deleted at server start). `AGENTS_JOBS_DEBUG=full` raises the per-entry cap from 2–4 KB to 16 KB. |
+| Tool            | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<p>_agent`     | Start with exactly one of `prompt` or `promptFile`, plus absolute `cwd`. The schema is built per connector: the enum values a connector lists in `unsupportedOptions` (`effort: ultra`, `transport: app-server`) are absent from its schema, and its `transport` and `approvals` text describes that connector. The `effort` on `agent_message` stays broad, because it dispatches by job; the connector rejects unsupported values. Without MCP Tasks the call returns `{ jobId, state, advisory }` at once; pass `wait: true` (or set `defaultWait`) to wait for the next event (see [Non-blocking calls](#non-blocking-calls)). |
+| `agent_status`  | Read compact state, capabilities, latest `seq` and last activity. Set `verbose: true` for raw events and stderr. Omit `jobId` for compact live jobs across connectors.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `agent_result`  | Read final text, diagnostics, `finishedAt`, any `worktreeEscape` warning and the `resume` line. `waitSec` is 0–10. Marks stopped output collected.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `agent_follow`  | Wait for the next stop, pause, question or approval. `maxWaitSec` defaults to 1800 seconds and allows up to 7200.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `agent_message` | Steer a running worker or resume a stopped native session as a new job. See [Messages and input](#messages-and-input). A stopped or question-expired job resumes as a new follow-up job that inherits its session and settings (optional `mode`, `model`, `effort`, `timeoutMin` override them).                                                                                                                                                                                                                                                                                                                                   |
+| `agent_answer`  | Answer with `answer` and optional `qid`, or respond to a pending approval with `decision` and its `approvalId`. Accepts `wait`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `agent_stop`    | Stop an owned process tree. Allow 30 seconds for Windows cleanup (10 elsewhere), plus up to 3 seconds for native interruption, and report unconfirmed cleanup (R1).                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `agent_list`    | List recent jobs across connectors. The default is 50 and the maximum is 100.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `agent_read`    | Page saved `prompt`, `stdout`, `stderr`, `final`, `patch`, `verify`, `reasoning` or `notes`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `agent_retry`   | Replace paused, lost, failed or stalled work. You can specify a model or target `connector` (one of the registered connector IDs). The server defaults to the job's connector and validates the target connector options.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `agent_collect` | Save a binary patch and return diff stat, patch path and removal result. Set `includePatch: true` for capped patch text. Optionally remove a stopped worktree and branch.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `<p>_usage`     | Read cached quota, used percentages, reset times and meters, plus the advisory `scheduling` summary.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `health`        | Check state, models and capabilities for all connectors.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `selftest`      | Check every prefix with isolated fake jobs over stdio.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `debug_log`     | Read the bounded, redacted server traffic log (one per server process; logs idle for 3 days are deleted at server start). `AGENTS_JOBS_DEBUG=full` raises the per-entry cap from 2–4 KB to 16 KB.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 Management tools look up `jobId` in the shared store and dispatch to its connector. Connector prefixes apply only to launch and usage. Recent/live list entries contain `jobId`, `connector`, `label`, `state`, `model` and elapsed or finished time. Single-job status adds `reason`, `effort`, elapsed seconds, latest `seq`, `capabilities`, pending input, worktree path and one activity line of at most 200 characters.
 
@@ -63,14 +63,14 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 
 **Errors.** A failed call returns `isError: true` with `structuredContent.error` holding `code`, `message`, `step` (the tool name) and, when known, a stable `reason`:
 
-| `reason` | `code` | Cause |
-|---|---|---|
-| `invalid_arguments` | -32602 | Arguments fail the tool schema, or a `jobId` is malformed. |
-| `unknown_tool` | -32602 | No such tool. |
-| `unknown_job` | -32602 | No job has this `jobId`. |
-| `unknown_connector` | -32602 | A stored job names no loaded connector. (An unknown `agent_retry.connector` fails schema validation with `invalid_arguments`: the option is an enum of loaded connectors.) |
-| `still_reserved`, `not_resumable` | -32603 | `agent_message` on a job that is still running, queued or cleaning up. |
-| `no_session` | -32603 | `agent_message` on a job with no session to resume. |
+| `reason`                          | `code` | Cause                                                                                                                                                                      |
+| --------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_arguments`               | -32602 | Arguments fail the tool schema, or a `jobId` is malformed.                                                                                                                 |
+| `unknown_tool`                    | -32602 | No such tool.                                                                                                                                                              |
+| `unknown_job`                     | -32602 | No job has this `jobId`.                                                                                                                                                   |
+| `unknown_connector`               | -32602 | A stored job names no loaded connector. (An unknown `agent_retry.connector` fails schema validation with `invalid_arguments`: the option is an enum of loaded connectors.) |
+| `still_reserved`, `not_resumable` | -32603 | `agent_message` on a job that is still running, queued or cleaning up.                                                                                                     |
+| `no_session`                      | -32603 | `agent_message` on a job with no session to resume.                                                                                                                        |
 
 Other failures have `code` -32603 and no `reason`. Unknown tools and task-augmented calls fail as JSON-RPC errors with the same `code` and `data.reason`.
 
@@ -78,44 +78,44 @@ Other failures have `code` -32603 and no `reason`. Unknown tools and task-augmen
 
 `health` includes a top-level `summary` with one line per connector. Each connector reports `state`, `message`, `installed`, `authenticated` (`null` when unknown) and `launchable` (ready and enabled). For any state except `ready`, follow `nextStep`. For `needs_login`, that step uses the connector's sign-in instructions when available.
 
-| State | Meaning |
-| --- | --- |
-| `ready` | The CLI is available and signed in. |
-| `needs_login` | The CLI is installed. Sign in with the CLI. |
-| `cli_missing` | Install the CLI and restart the server to enable launch. |
-| `cli_unusable` | The CLI is too old or fails to start. |
-| `error` | The check failed without a specific CLI state. |
+| State          | Meaning                                                  |
+| -------------- | -------------------------------------------------------- |
+| `ready`        | The CLI is available and signed in.                      |
+| `needs_login`  | The CLI is installed. Sign in with the CLI.              |
+| `cli_missing`  | Install the CLI and restart the server to enable launch. |
+| `cli_unusable` | The CLI is too old or fails to start.                    |
+| `error`        | The check failed without a specific CLI state.           |
 
 Launching on an unavailable connector returns the same reason.
 
 ## Launch settings
 
-| Setting | Rule |
-| --- | --- |
-| `mode` | Defaults to `read`. See [Execution modes](#execution-modes). Request `full` explicitly. |
-| `model`, `effort` | Omission uses connector defaults. With explicit effort, agy drops the model's `-low`, `-medium`, `-high`, `-xhigh` or `-max` suffix and passes effort separately. Codex preserves the pair. Metadata and immediate results report the resolved pair. Agy and Claude reject `ultra`. |
-| `transport` | Codex only: defaults to `app-server` and also accepts `exec`. Agy and Claude have one transport (`exec`), so their launch schema has no `transport` option; another value is refused. |
-| `approvals` | Defaults to `never`. `on-request` uses native Codex approvals, Claude's permission prompts (see [Claude connector](#claude-connector)) or the experimental [agy approval hook](#agy-approval-hook). |
-| `approvalTimeoutMin` | Decline unanswered approvals and Codex MCP elicitations after 30 minutes by default. Agy rejects values above the registered hook ceiling. |
-| `timeoutMin` | Positive wall-clock limit. The default is 120 minutes. Cleanup covers descendants. |
-| `stallTimeoutMin`, `onStall` | Defaults to 15 minutes (R10) and `report`. Set the timeout to zero to disable stall detection or set `onStall` to `kill` to stop stalled jobs. |
-| `worktree`, `label` | Request an isolated Git worktree based on `HEAD`. The server sanitizes `label`. |
-| `commits` | With `worktree`: the worker may commit. The server then omits the line "Do not commit changes; the orchestrator will collect the patch." from the prompt. The job keeps the option through follow-ups and retries; `agent_collect` captures the commits. |
-| `resumeSession` | Native session to resume in `cwd`. |
-| `category` | Recorded label for the job. |
-| `handoff` | `{ summary, transcriptPath? }` from the orchestrator. See [Hand-offs](#hand-offs). |
-| `handoffFrom` | Stopped job to continue. See [Hand-offs](#hand-offs). |
-| `idempotencyKey` | Reuse a matching recent launch. |
+| Setting                      | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`                       | Defaults to `read`. See [Execution modes](#execution-modes). Request `full` explicitly.                                                                                                                                                                                                                                                                                                                                                                                 |
+| `model`, `effort`            | Omission uses connector defaults. With explicit effort, agy drops the model's `-low`, `-medium`, `-high`, `-xhigh` or `-max` suffix and passes effort separately. Codex preserves the pair. Metadata and immediate results report the resolved pair. Agy and Claude reject `ultra`.                                                                                                                                                                                     |
+| `transport`                  | Codex only: defaults to `app-server` and also accepts `exec`. Agy and Claude have one transport (`exec`), so their launch schema has no `transport` option; another value is refused.                                                                                                                                                                                                                                                                                   |
+| `approvals`                  | Defaults to `never`. `on-request` uses native Codex approvals, Claude's permission prompts (see [Claude connector](#claude-connector)) or the experimental [agy approval hook](#agy-approval-hook).                                                                                                                                                                                                                                                                     |
+| `approvalTimeoutMin`         | Decline unanswered approvals and Codex MCP elicitations after 30 minutes by default. Agy rejects values above the registered hook ceiling.                                                                                                                                                                                                                                                                                                                              |
+| `timeoutMin`                 | Positive wall-clock limit. The default is 120 minutes. Cleanup covers descendants.                                                                                                                                                                                                                                                                                                                                                                                      |
+| `stallTimeoutMin`, `onStall` | Defaults to 15 minutes (R10) and `report`. Set the timeout to zero to disable stall detection or set `onStall` to `kill` to stop stalled jobs.                                                                                                                                                                                                                                                                                                                          |
+| `worktree`, `label`          | Request an isolated Git worktree based on `HEAD`. The server sanitizes `label`.                                                                                                                                                                                                                                                                                                                                                                                         |
+| `commits`                    | With `worktree`: the worker may commit. The server then omits the line "Do not commit changes; the orchestrator will collect the patch." from the prompt. The job keeps the option through follow-ups and retries; `agent_collect` captures the commits.                                                                                                                                                                                                                |
+| `resumeSession`              | Native session to resume in `cwd`.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `category`                   | Recorded label for the job.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `handoff`                    | `{ summary, transcriptPath? }` from the orchestrator. See [Hand-offs](#hand-offs).                                                                                                                                                                                                                                                                                                                                                                                      |
+| `handoffFrom`                | Stopped job to continue. See [Hand-offs](#hand-offs).                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `idempotencyKey`             | Reuse a matching recent launch.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `verify`, `verifyTimeoutMin` | Run a shell check after success. It runs on the host without the sandbox, so only `trusted` and `full` jobs accept it; `read` and `write` launches, resumes and retries that carry it are rejected before any job record is created. The default timeout is 10 minutes. The shell is `bash` when it is on `PATH`, else `sh` (POSIX), or Git Bash on Windows; set `AGENTS_JOBS_BASH` (or `CLAUDE_CODE_GIT_BASH_PATH`) to an absolute Git Bash path to override it there. |
 
 ## Execution modes
 
-| Mode | Codex | agy (`read` is the same with `approvals: on-request`; see [agy approval hook](#agy-approval-hook)) |
-| --- | --- | --- |
-| `read` | `read-only` | `plan` |
-| `write` | `workspace-write` | `accept-edits` with `--sandbox` |
-| `trusted` | `danger-full-access` | `accept-edits` without `--sandbox` (R2) |
-| `full` | `danger-full-access` and approval policy `never` | Bypass permission checks and sandboxing. |
+| Mode      | Codex                                            | agy (`read` is the same with `approvals: on-request`; see [agy approval hook](#agy-approval-hook)) |
+| --------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `read`    | `read-only`                                      | `plan`                                                                                             |
+| `write`   | `workspace-write`                                | `accept-edits` with `--sandbox`                                                                    |
+| `trusted` | `danger-full-access`                             | `accept-edits` without `--sandbox` (R2)                                                            |
+| `full`    | `danger-full-access` and approval policy `never` | Bypass permission checks and sandboxing.                                                           |
 
 Every agy launch outside `full` passes `--mode` explicitly (R10). The agy terminal sandbox in `write` blocks `~/.config` and `AppData\Roaming` except common developer-tool settings.
 
@@ -123,17 +123,17 @@ Every agy launch outside `full` passes `--mode` explicitly (R10). The agy termin
 
 The same mode grants different powers per connector. This table is the contract; [ROADMAP.md](https://github.com/PMARC14/agents-jobs/blob/main/ROADMAP.md) lists open gaps such as Windows sandboxing.
 
-| Mode | Codex | agy | Claude |
-| --- | --- | --- | --- |
-| `read` | Shell in the read-only Codex sandbox; no edits. | File-read tools, a file map and, with the [worker bridge](#worker-bridge) installed, `search_files`; no shell, no edits. | `Read`, `Grep` and `Glob`; no edits, shell or subagents. `WebFetch` and `WebSearch` work only where the user's allow rules permit them. |
-| `write` | Edits and shell inside the workspace (and a worktree's Git directory), in the Codex sandbox. | Edits, and shell in agy's terminal sandbox. | Edits and shell, unsandboxed: Claude has no OS sandbox, so `write` is `trusted`. |
-| `trusted` | Edits and shell, unsandboxed. | Edits and shell, unsandboxed. | Edits and shell, unsandboxed. |
-| `full` | Everything, with no approval prompts. | Everything; permission checks bypassed. | Everything (`--dangerously-skip-permissions`). |
+| Mode      | Codex                                                                                        | agy                                                                                                                      | Claude                                                                                                                                  |
+| --------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`    | Shell in the read-only Codex sandbox; no edits.                                              | File-read tools, a file map and, with the [worker bridge](#worker-bridge) installed, `search_files`; no shell, no edits. | `Read`, `Grep` and `Glob`; no edits, shell or subagents. `WebFetch` and `WebSearch` work only where the user's allow rules permit them. |
+| `write`   | Edits and shell inside the workspace (and a worktree's Git directory), in the Codex sandbox. | Edits, and shell in agy's terminal sandbox.                                                                              | Edits and shell, unsandboxed: Claude has no OS sandbox, so `write` is `trusted`.                                                        |
+| `trusted` | Edits and shell, unsandboxed.                                                                | Edits and shell, unsandboxed.                                                                                            | Edits and shell, unsandboxed.                                                                                                           |
+| `full`    | Everything, with no approval prompts.                                                        | Everything; permission checks bypassed.                                                                                  | Everything (`--dangerously-skip-permissions`).                                                                                          |
 
-| Also loaded | Codex | agy | Claude |
-| --- | --- | --- | --- |
-| User MCP servers | Not in `read`; other modes load all but `agents`. The server finds them with `codex mcp list --json` on whatever executable `CODEX_CLI_PATH` resolves to, whatever its file name; a failed listing fails the launch with `spawn_error` before the worker starts. The listing runs asynchronously after the job is reserved, outside the machine lock, so a slow listing never blocks other control. | Loaded, but in `read` the approval hook denies every MCP call except the worker bridge; `agents` loads as a zero-tool stub. | No; only the worker bridge. |
-| User config and rules | `~/.codex/config.toml`. | Global agy config and the approval hook. | Permission allow rules merge in; hooks are disabled. |
+| Also loaded           | Codex                                                                                                                                                                                                                                                                                                                                                                                               | agy                                                                                                                         | Claude                                               |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| User MCP servers      | Not in `read`; other modes load all but `agents`. The server finds them with `codex mcp list --json` on whatever executable `CODEX_CLI_PATH` resolves to, whatever its file name; a failed listing fails the launch with `spawn_error` before the worker starts. The listing runs asynchronously after the job is reserved, outside the machine lock, so a slow listing never blocks other control. | Loaded, but in `read` the approval hook denies every MCP call except the worker bridge; `agents` loads as a zero-tool stub. | No; only the worker bridge.                          |
+| User config and rules | `~/.codex/config.toml`.                                                                                                                                                                                                                                                                                                                                                                             | Global agy config and the approval hook.                                                                                    | Permission allow rules merge in; hooks are disabled. |
 
 Both `trusted` and `full` run unsandboxed. The supervisor has no confinement or multi-account isolation. Workers receive the allowlisted environment described in [Store and configuration](#store-and-configuration), not the full server environment. See [Worker bridge](#worker-bridge) for job identity.
 
@@ -143,12 +143,12 @@ Prompts travel over stdin. Windows processes use hidden windows, direct npm-shim
 
 Launch, status and result report the job's `capabilities`. `health` reports each connector's effective default transport capabilities, including when unavailable.
 
-| Connector / transport | `steering` | `approvals` | `resume` |
-| --- | --- | --- | --- |
-| Codex / app-server | `mid-turn` | `native` | `true` |
-| Codex / exec | `none` | `none` | `true` |
-| agy / exec | `next-turn` | `experimental` | `true` |
-| Claude / exec | `next-turn` | `native` | `true` |
+| Connector / transport | `steering`  | `approvals`    | `resume` |
+| --------------------- | ----------- | -------------- | -------- |
+| Codex / app-server    | `mid-turn`  | `native`       | `true`   |
+| Codex / exec          | `none`      | `none`         | `true`   |
+| agy / exec            | `next-turn` | `experimental` | `true`   |
+| Claude / exec         | `next-turn` | `native`       | `true`   |
 
 Set `approvals` to select the job's policy within the transport's capabilities. Codex `exec` preserves headless permissions and native resume without interactive approvals. `agent_message` rejects steering on `none` jobs and acknowledges `next-turn` messages as queued for the next turn (agy read jobs keep input open through the recovery turn). If a running job's input has already closed, the message waits for the stop and resumes the session, returning `delivered: "resume-after-stop"` and `resumedJobId`. A cross-connector `agent_retry` checks that the target connector is enabled and available before superseding the source job. The server that runs the retry owns the new job, so its wakes reach the calling client.
 
@@ -237,6 +237,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
   - `claude`: `ANTHROPIC_*`, `CLAUDE_CODE_USE_*`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_GIT_BASH_PATH`, `CLAUDE_CONFIG_DIR`, `IS_SANDBOX`, `CLOUD_ML_REGION`, `VERTEX_REGION_*` and the `AWS_*` credential, region and profile variables. Nested-session markers such as `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_CODE_SSE_PORT` stay stripped.
 
   `verify` commands get no vendor credentials. To add names for every worker, probe and `verify` command, use `workerEnv.allow` or the comma-separated `AGENTS_JOBS_WORKER_ENV_ALLOW`.
+
 - **Windows launcher.** Workers and helper calls start through `jobwrap`, which creates the child inside a kill-on-close Job Object with `CREATE_NO_WINDOW`: stopping a job or killing the server leaves no orphans and opens no console. `AGENTS_JOBS_LAUNCHER_TRACE=1` prints which creation path ran; `AGENTS_JOBS_NO_JOBOBJECT=1` turns the launcher off.
 - **POSIX helper stops.** Helper calls (probes, `git` and other short commands) start in their own process group. On timeout or abort the server stops that group like a job's: `SIGTERM`, then `SIGKILL` after 5 seconds, even when the root has already exited. It signals the group only while it still holds the root's handle or no process has taken the root's PID. After the group is gone it waits 500 ms, then closes the pipes, so a descendant that left the group and holds stdout cannot keep the call from returning.
 - **Wake hold.** While jobs run, the server inhibits sleep: Windows uses `SetThreadExecutionState` (and holds the display on Modern Standby), macOS runs `caffeinate -i -w <server pid>`, and other platforms use `systemd-inhibit`. Where the inhibitor is missing (Linux without systemd), the server logs `Wake hold unavailable` and the machine can sleep during jobs. Set `wakeHold: false` to disable.
@@ -317,12 +318,12 @@ Agy `on-request` approvals are experimental. A missing hook can allow a call to 
 
 Claude activity shows assistant text, `tool: <name>`, `thinking` or the result text. Init and rate-limit events retain the previous activity when it is in the recent stdout tail.
 
-| Mode | Flags |
-| --- | --- |
-| `read` | `--permission-mode dontAsk --disallowedTools Edit MultiEdit Write NotebookEdit Agent Task Bash PowerShell`, bridge tools allowed. Inspect with `Read`, `Grep` and `Glob` only; no edits, shell or subagents. Plan mode denied the bridge tools, so it is not used. |
-| `write` | Same as `trusted`: Claude has no OS sandbox to confine a shell. `claude_agent` describes `write` that way and a `write` launch returns a `warning` saying so. |
-| `trusted` | `--permission-mode acceptEdits --allowedTools Bash PowerShell` |
-| `full` | `--dangerously-skip-permissions` |
+| Mode      | Flags                                                                                                                                                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `read`    | `--permission-mode dontAsk --disallowedTools Edit MultiEdit Write NotebookEdit Agent Task Bash PowerShell`, bridge tools allowed. Inspect with `Read`, `Grep` and `Glob` only; no edits, shell or subagents. Plan mode denied the bridge tools, so it is not used. |
+| `write`   | Same as `trusted`: Claude has no OS sandbox to confine a shell. `claude_agent` describes `write` that way and a `write` launch returns a `warning` saying so.                                                                                                      |
+| `trusted` | `--permission-mode acceptEdits --allowedTools Bash PowerShell`                                                                                                                                                                                                     |
+| `full`    | `--dangerously-skip-permissions`                                                                                                                                                                                                                                   |
 
 The CLI refuses `--dangerously-skip-permissions` when it runs as root, as in many containers. Set `IS_SANDBOX=1` in the server's environment for `full` mode there. The server passes `IS_SANDBOX` through to `claude` workers when set (see the worker environment rules).
 
@@ -350,13 +351,13 @@ Rerun the installed agy bridge or hook installers when paths or hooks change. Re
 
 ## Glossary
 
-| Term | Meaning |
-| --- | --- |
-| Bridge | Worker-facing MCP server (`ask_orchestrator`, `report_progress`; `search_files` for agy `read` jobs; `approve` for Claude `on-request` jobs). |
-| Connector | CLI adapter with a tool prefix, model catalog and usage source. |
-| Elicitation | Codex MCP interactive form or URL request surfaced via `agent_answer`. |
-| Job | Persisted queued, running, paused or terminal unit of work and its artifacts. |
-| Pool | Model patterns and quota windows that share a quota ([Scheduling](#scheduling)). |
-| Sentinel | Immutable `exit.json` written on settlement to protect terminal metadata. |
-| Task | Immutable MCP observation of one job event (`seq`). |
-| Worktree | Isolated Git checkout owned by a job under `<root>.worktrees/`. |
+| Term        | Meaning                                                                                                                                       |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bridge      | Worker-facing MCP server (`ask_orchestrator`, `report_progress`; `search_files` for agy `read` jobs; `approve` for Claude `on-request` jobs). |
+| Connector   | CLI adapter with a tool prefix, model catalog and usage source.                                                                               |
+| Elicitation | Codex MCP interactive form or URL request surfaced via `agent_answer`.                                                                        |
+| Job         | Persisted queued, running, paused or terminal unit of work and its artifacts.                                                                 |
+| Pool        | Model patterns and quota windows that share a quota ([Scheduling](#scheduling)).                                                              |
+| Sentinel    | Immutable `exit.json` written on settlement to protect terminal metadata.                                                                     |
+| Task        | Immutable MCP observation of one job event (`seq`).                                                                                           |
+| Worktree    | Isolated Git checkout owned by a job under `<root>.worktrees/`.                                                                               |

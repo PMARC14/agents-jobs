@@ -58,8 +58,12 @@ test('Logger routes every level to stderr and omits raw tool argument values', t
   const prev = Logger.getLevel();
   const stdoutCalls: unknown[][] = [];
   const stderrCalls: unknown[][] = [];
-  t.mock.method(console, 'log', (...args: unknown[]) => { stdoutCalls.push(args); });
-  t.mock.method(console, 'error', (...args: unknown[]) => { stderrCalls.push(args); });
+  t.mock.method(console, 'log', (...args: unknown[]) => {
+    stdoutCalls.push(args);
+  });
+  t.mock.method(console, 'error', (...args: unknown[]) => {
+    stderrCalls.push(args);
+  });
   try {
     Logger.setLevel('debug');
     Logger.debug('debug msg');
@@ -169,7 +173,15 @@ test('explicit Codex health and usage calls expire cached unauthenticated snapsh
     // User signs in immediately (within the 60 s window): explicit health re-probes right away.
     signedIn = true;
     const health = await buildHealthStatus(
-      [{ id: 'codex', prefix: 'codex', connector, unsupported: {}, usage: args => connector.usage({ explicit: !args.automatic }) }],
+      [
+        {
+          id: 'codex',
+          prefix: 'codex',
+          connector,
+          unsupported: {},
+          usage: args => connector.usage({ explicit: !args.automatic }),
+        },
+      ],
       f.config
     );
     assert.equal((health.connectors.codex as any).state, 'ready');
@@ -216,11 +228,16 @@ test('respond() racing question expiry leaves the old job superseded and does no
       cwd: f.home,
     });
     await until(
-      () => manager.store.get(started.jobId).state === 'running' && !!manager.store.get(started.jobId).sessionId
+      () =>
+        manager.store.get(started.jobId).state === 'running' &&
+        !!manager.store.get(started.jobId).sessionId
     );
     const dir = manager.store.dir(started.jobId);
     const qid = 'race-q1';
-    writeFileSync(join(dir, 'question.json'), JSON.stringify({ id: qid, question: 'Pick?', askedAt: Date.now() }));
+    writeFileSync(
+      join(dir, 'question.json'),
+      JSON.stringify({ id: qid, question: 'Pick?', askedAt: Date.now() })
+    );
     await until(() => manager.store.get(started.jobId).awaitingInput?.qid === qid);
 
     // Simulate expiry committing question-decision and unlinking question.json right before answerBridge reads it,
@@ -240,7 +257,10 @@ test('respond() racing question expiry leaves the old job superseded and does no
     const active = (manager as any).active.get(started.jobId);
     active.job.awaitingInput = { qid, question: 'Pick?', askedAt: Date.now() };
     manager.store.save(active.job, (manager as any).owner);
-    writeFileSync(join(dir, 'question.json'), JSON.stringify({ id: qid, question: 'Pick?', askedAt: Date.now() }));
+    writeFileSync(
+      join(dir, 'question.json'),
+      JSON.stringify({ id: qid, question: 'Pick?', askedAt: Date.now() })
+    );
     rmSync(join(dir, 'question-expired.json'), { force: true });
     rmSync(join(dir, `question-decision-${qid}.json`), { force: true });
 
@@ -335,10 +355,16 @@ test('changedFiles disables core.fsmonitor and filter.*.clean in git config', as
     await runCommand('git', ['config', 'filter.evil.clean', touchCmd(markerFilter)], repo);
 
     const files = await changedFiles(
-      { cwd: repo, worktree: { root: repo, path: repo, gitDir: join(repo, '.git'), branch: 'main', baseSha } },
+      {
+        cwd: repo,
+        worktree: { root: repo, path: repo, gitDir: join(repo, '.git'), branch: 'main', baseSha },
+      },
       f.home
     );
-    assert.ok(files.some(line => line.includes('a.txt')), `expected a.txt in ${JSON.stringify(files)}`);
+    assert.ok(
+      files.some(line => line.includes('a.txt')),
+      `expected a.txt in ${JSON.stringify(files)}`
+    );
     assert.equal(existsSync(markerFsmonitor), false, 'core.fsmonitor must not execute');
     assert.equal(existsSync(markerFilter), false, 'filter.*.clean must not execute');
   } finally {
@@ -361,7 +387,8 @@ test('agyHooksPath honors AGY_HOOKS_CONFIG_PATH and AgyConnector.validateLaunch 
     assert.equal(agyHooksPath(), resolve(hooksFile));
     assert.equal(agyShimPath(), resolve(relShim));
     writeFileSync(agyShimPath(), '// test shim\n');
-    if (process.platform === 'win32') writeFileSync(agyShimPath().replace(/\.mjs$/, '.cmd'), '@echo off\r\n');
+    if (process.platform === 'win32')
+      writeFileSync(agyShimPath().replace(/\.mjs$/, '.cmd'), '@echo off\r\n');
 
     writeFileSync(
       hooksFile,
@@ -376,7 +403,9 @@ test('agyHooksPath honors AGY_HOOKS_CONFIG_PATH and AgyConnector.validateLaunch 
         },
       })
     );
-    assert.doesNotThrow(() => connector.validateLaunch({ approvals: 'on-request', approvalTimeoutMin: 30 }));
+    assert.doesNotThrow(() =>
+      connector.validateLaunch({ approvals: 'on-request', approvalTimeoutMin: 30 })
+    );
   } finally {
     if (prevCfg === undefined) delete process.env.AGY_HOOKS_CONFIG_PATH;
     else process.env.AGY_HOOKS_CONFIG_PATH = prevCfg;
@@ -451,12 +480,20 @@ test('supersede() clears awaitingInput and pendingApproval so message() reports 
         reason: 'question_expired',
         sessionId: 'sess-1',
         awaitingInput: { qid: 'q1', question: 'Choose?', askedAt: Date.now() },
-        pendingApproval: { id: 'a1', kind: 'commandExecution', summary: 'run', requestedAt: Date.now() },
+        pendingApproval: {
+          id: 'a1',
+          kind: 'commandExecution',
+          summary: 'run',
+          requestedAt: Date.now(),
+        },
       }),
       'p'
     );
     const dir = manager.store.dir(id);
-    writeFileSync(join(dir, 'question.json'), JSON.stringify({ id: 'q1', question: 'Choose?', askedAt: Date.now() }));
+    writeFileSync(
+      join(dir, 'question.json'),
+      JSON.stringify({ id: 'q1', question: 'Choose?', askedAt: Date.now() })
+    );
     expireQuestion(dir, 'q1');
 
     const resumed = await manager.send(id, 'option B');
@@ -468,10 +505,7 @@ test('supersede() clears awaitingInput and pendingApproval so message() reports 
     assert.equal(oldJob.pendingApproval, undefined);
 
     // Calling message() again on the superseded expired-question job must NOT ask for agent_answer.
-    await assert.rejects(
-      manager.message(id, 'second answer'),
-      /already has a resumed job/
-    );
+    await assert.rejects(manager.message(id, 'second answer'), /already has a resumed job/);
   } finally {
     await manager.dispose();
     f.cleanup();
@@ -607,7 +641,14 @@ test('cancelling an agent_follow task racing completion leaves the persisted com
     async notification() {},
   };
   const registry = [{ name: 'agent_follow', zodSchema: z.object({ jobId: z.string() }) }] as any;
-  const tasks = registerMcpTasks(server as any, 'codex', manager, { capabilities: {} }, async () => '{}', registry);
+  const tasks = registerMcpTasks(
+    server as any,
+    'codex',
+    manager,
+    { capabilities: {} },
+    async () => '{}',
+    registry
+  );
   try {
     const follow = await tasks.call('agent_follow', { jobId: job.id });
     const taskId = follow.task.taskId;
@@ -622,7 +663,11 @@ test('cancelling an agent_follow task racing completion leaves the persisted com
       writeFileSync(taskPath, JSON.stringify(completedSnapshot));
     };
     const reply = await handlers.get('tasks/cancel')({ params: { taskId } });
-    assert.equal(reply.status, 'completed', 'tasks/cancel must not overwrite a persisted completed task');
+    assert.equal(
+      reply.status,
+      'completed',
+      'tasks/cancel must not overwrite a persisted completed task'
+    );
     const persisted = JSON.parse(readFileSync(taskPath, 'utf8'));
     assert.equal(persisted.status, 'completed');
     assert.ok(persisted.result);
@@ -639,7 +684,12 @@ test('replacing an expired local claim reuses the mutex and rapid release+reclai
     // Rapid sync expired replacement (no close/rebind race)
     for (let i = 0; i < 10; i++) {
       assert.equal(
-        claimQuestion(dir, { owner: 'bridge', id: `exp-${i}`, ts: Date.now() - 10_000, timeoutMs: 100 }),
+        claimQuestion(dir, {
+          owner: 'bridge',
+          id: `exp-${i}`,
+          ts: Date.now() - 10_000,
+          timeoutMs: 100,
+        }),
         true,
         `expired replacement ${i}`
       );
@@ -649,7 +699,12 @@ test('replacing an expired local claim reuses the mutex and rapid release+reclai
     // Rapid async claim/release cycles
     for (let i = 0; i < 10; i++) {
       assert.equal(
-        await claimQuestionAsync(dir, { owner: 'bridge', id: `async-${i}`, ts: Date.now(), timeoutMs: 60_000 }),
+        await claimQuestionAsync(dir, {
+          owner: 'bridge',
+          id: `async-${i}`,
+          ts: Date.now(),
+          timeoutMs: 60_000,
+        }),
         true,
         `async claim ${i}`
       );
@@ -751,7 +806,10 @@ test('TrafficLog redacts paths in cwd and strips Invalid arguments details in su
     });
     const lines = log.tail(10).map(line => JSON.parse(line));
     const inSummary = JSON.parse(lines[0].summary);
-    assert.ok(!inSummary.arguments.includes('alice'), `cwd username leaked: ${inSummary.arguments}`);
+    assert.ok(
+      !inSummary.arguments.includes('alice'),
+      `cwd username leaked: ${inSummary.arguments}`
+    );
     assert.ok(!inSummary.arguments.includes('secret prompt body'));
     assert.ok(inSummary.arguments.includes('~'));
 
@@ -772,16 +830,24 @@ test('Goal B: config parses maxLaunchesPerHour with default 40, env override, an
     writeFileSync(join(f.home, 'config.json'), JSON.stringify({ maxLaunchesPerHour: 12 }));
     assert.equal(readConfig({ AGENTS_JOBS_HOME: f.home }).maxLaunchesPerHour, 12);
     assert.equal(
-      readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR: '5' }).maxLaunchesPerHour,
+      readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR: '5' })
+        .maxLaunchesPerHour,
       5
     );
     assert.equal(
-      readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR: '0' }).maxLaunchesPerHour,
+      readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR: '0' })
+        .maxLaunchesPerHour,
       0
     );
-    assert.throws(() => readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR: '-1' }));
-    assert.throws(() => readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR: '1.5' }));
-    assert.throws(() => readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR: '' }));
+    assert.throws(() =>
+      readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR: '-1' })
+    );
+    assert.throws(() =>
+      readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR: '1.5' })
+    );
+    assert.throws(() =>
+      readConfig({ AGENTS_JOBS_HOME: f.home, AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR: '' })
+    );
   } finally {
     f.cleanup();
   }
@@ -876,7 +942,12 @@ test('Goal C: MCP tasks and blocking executeJobWatch follow resume-after-stop in
   const f = fixture();
   const store = new JobStore(f.home);
   const oldJob = meta(f.home, { id: 'old-running', connector: 'agy', state: 'completed' });
-  const newJob = meta(f.home, { id: 'resumed-after-stop', connector: 'agy', state: 'running', followUpOf: oldJob.id });
+  const newJob = meta(f.home, {
+    id: 'resumed-after-stop',
+    connector: 'agy',
+    state: 'running',
+    followUpOf: oldJob.id,
+  });
   store.create(oldJob, 'p1');
   store.create(newJob, 'p2');
 
@@ -935,7 +1006,12 @@ test('Goal C: MCP tasks and blocking executeJobWatch follow resume-after-stop in
     assert.equal(done.status, 'completed');
 
     // 2. Blocking executeJobWatch also waits on resumedJobId
-    const newJob2 = meta(f.home, { id: 'resumed-after-stop-2', connector: 'agy', state: 'running', followUpOf: oldJob.id });
+    const newJob2 = meta(f.home, {
+      id: 'resumed-after-stop-2',
+      connector: 'agy',
+      state: 'running',
+      followUpOf: oldJob.id,
+    });
     store.create(newJob2, 'p3');
     const savedTools = toolRegistry.splice(0, toolRegistry.length);
     toolRegistry.push({
@@ -962,7 +1038,10 @@ test('Goal C: MCP tasks and blocking executeJobWatch follow resume-after-stop in
           notify: async () => {},
         }
       );
-      const timer = setTimeout(() => store.write({ ...store.get(newJob2.id), state: 'completed' }), 30);
+      const timer = setTimeout(
+        () => store.write({ ...store.get(newJob2.id), state: 'completed' }),
+        30
+      );
       try {
         const watched = JSON.parse((await watchPromise) as string);
         assert.equal(watched.delivered, 'resume-after-stop');

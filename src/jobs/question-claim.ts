@@ -3,7 +3,12 @@ import { basename, dirname, join } from 'node:path';
 import { readDecision } from './question-decision.js';
 import { type MutexHandle, tryAcquireMutex, tryAcquireMutexSync } from './lock.js';
 
-interface Claim { owner: string; id: string; ts: number; timeoutMs: number }
+interface Claim {
+  owner: string;
+  id: string;
+  ts: number;
+  timeoutMs: number;
+}
 
 const activeClaims = new Map<string, { id: string; mutex: MutexHandle }>();
 const pendingReleases = new Map<string, Promise<void>>();
@@ -20,15 +25,26 @@ function trackRelease(dir: string, mutex: MutexHandle): Promise<void> {
 function isLocalClaimExpired(path: string): boolean {
   try {
     const raw = readFileSync(path, 'utf8');
-    const old = (() => { try { return JSON.parse(raw) as Partial<Claim> | null; } catch { return null; } })();
+    const old = (() => {
+      try {
+        return JSON.parse(raw) as Partial<Claim> | null;
+      } catch {
+        return null;
+      }
+    })();
     if (old && typeof old === 'object' && Number.isFinite(old.ts) && Number.isFinite(old.timeoutMs))
       return Date.now() >= old.ts! + old.timeoutMs!;
     return Date.now() - statSync(path).mtimeMs >= 30 * 60 * 1000;
   } catch (error) {
     try {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && Date.now() - statSync(path).mtimeMs < 30 * 60 * 1000)
+      if (
+        (error as NodeJS.ErrnoException).code !== 'ENOENT' &&
+        Date.now() - statSync(path).mtimeMs < 30 * 60 * 1000
+      )
         return false;
-    } catch { return false; }
+    } catch {
+      return false;
+    }
     return true;
   }
 }
@@ -111,7 +127,11 @@ function releaseLocalHandle(dir: string, id: string): MutexHandle | undefined {
   return active.mutex;
 }
 
-function tryUnlinkClaim(path: string, id: string, held: boolean): 'removed' | 'absent' | 'foreign' | 'retry' {
+function tryUnlinkClaim(
+  path: string,
+  id: string,
+  held: boolean
+): 'removed' | 'absent' | 'foreign' | 'retry' {
   try {
     if (JSON.parse(readFileSync(path, 'utf8')).id !== id) return 'foreign';
     unlinkSync(path);
@@ -141,7 +161,8 @@ function tryUnlinkClaim(path: string, id: string, held: boolean): 'removed' | 'a
 export function releaseQuestion(
   dir: string,
   id: string,
-  pauseMs: (ms: number) => void = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  pauseMs: (ms: number) => void = ms =>
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 ): boolean {
   const path = join(dir, 'question.lock');
   const held = activeClaims.get(dir)?.id === id;
@@ -149,7 +170,10 @@ export function releaseQuestion(
   try {
     for (let attempt = 0; attempt < 5; attempt++) {
       const step = tryUnlinkClaim(path, id, held);
-      if (step === 'removed') { removed = true; break; }
+      if (step === 'removed') {
+        removed = true;
+        break;
+      }
       if (step !== 'retry') break;
       if (attempt < 4) pauseMs(50 * (attempt + 1));
     }
@@ -172,7 +196,10 @@ export async function releaseQuestionAsync(
   try {
     for (let attempt = 0; attempt < 5; attempt++) {
       const step = tryUnlinkClaim(path, id, held);
-      if (step === 'removed') { removed = true; break; }
+      if (step === 'removed') {
+        removed = true;
+        break;
+      }
       if (step !== 'retry') break;
       if (attempt < 4) await sleepMs(50 * (attempt + 1));
     }
@@ -192,7 +219,10 @@ export const TRANSIENT_FS_CODES = ['ENOENT', 'EBUSY', 'EPERM', 'EACCES'];
  */
 export function readAnswerFile(
   path: string,
-  io: { stat: (p: string) => { isFile(): boolean }; read: (p: string) => string } = { stat: statSync, read: p => readFileSync(p, 'utf8') }
+  io: { stat: (p: string) => { isFile(): boolean }; read: (p: string) => string } = {
+    stat: statSync,
+    read: p => readFileSync(p, 'utf8'),
+  }
 ): string | undefined {
   try {
     const qid = /^answer-([a-zA-Z0-9-]+)\.json$/.exec(basename(path))?.[1];

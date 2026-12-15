@@ -11,7 +11,14 @@ test('a failed snapshot is held for the battery interval when the power state is
   const f = fixture();
   let time = 1000000;
   let calls = 0;
-  const opts = { home: f.home, now: () => time, onBattery: async () => true, ttlMs: 300000, batteryTtlMs: 900000, backoffMs: 60000 };
+  const opts = {
+    home: f.home,
+    now: () => time,
+    onBattery: async () => true,
+    ttlMs: 300000,
+    batteryTtlMs: 900000,
+    backoffMs: 60000,
+  };
   const probe = async () => {
     calls++;
     return { ok: false, raw: 'offline', parsed: null };
@@ -46,7 +53,12 @@ test('automatic usage refresh never re-probes or clears a signed-out snapshot', 
     const before = readFileSync(snapshot, 'utf8');
     // Past the 60 s negative expiry, an automatic call still waits for the normal backoff.
     now += 61000;
-    const result = await getAgyUsage({ run, now, automatic: true, usageCache: { home: dir, onBattery: false } });
+    const result = await getAgyUsage({
+      run,
+      now,
+      automatic: true,
+      usageCache: { home: dir, onBattery: false },
+    });
     assert.equal(result?.ok, false);
     assert.equal(calls, 1, 'no probe');
     assert.equal(existsSync(snapshot), true, 'snapshot kept');

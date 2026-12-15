@@ -4,12 +4,20 @@ import { stdoutActivity } from './activity.js';
 import { pauseNote } from './store.js';
 
 export type JobEvent = 'stopped' | 'paused' | 'question' | 'approval';
-export interface AnsweredInput { qid?: string; approvalId?: string | number }
+export interface AnsweredInput {
+  qid?: string;
+  approvalId?: string | number;
+}
 // Shared by every manager in this process; independent processes read the same persisted seq.
 const deliveries = new Map<string, Set<number>>();
 // Events a direct agent_follow call has returned. Separate from claims: a task's claim must not hide a pending question from a poller.
 const followed = new Map<string, Set<number>>();
-const inputKey = (job: JobMeta) => JSON.stringify([job.awaitingInput?.qid, job.pendingApproval?.id, job.pendingApproval?.requestedAt]);
+const inputKey = (job: JobMeta) =>
+  JSON.stringify([
+    job.awaitingInput?.qid,
+    job.pendingApproval?.id,
+    job.pendingApproval?.requestedAt,
+  ]);
 
 /** The input a tool call actually answered; an expired or refused answer answered nothing, so the next watch still sees it. */
 export function answeredInput(
@@ -56,31 +64,75 @@ export interface WatchOptions {
 }
 
 /** A paused job whose quota reset time is known is retried by the queue without any action. */
-export const autoRetries = (job: JobMeta) => job.state === 'paused' && job.reason !== 'question_expired' && !job.pauseCleared && !!job.resetAt;
+export const autoRetries = (job: JobMeta) =>
+  job.state === 'paused' && job.reason !== 'question_expired' && !job.pauseCleared && !!job.resetAt;
 
-export function progressMessage(manager: Pick<JobManager, 'store'> & Partial<Pick<JobManager, 'connectorFor'>>, job: JobMeta, showReasoning = false): string {
+export function progressMessage(
+  manager: Pick<JobManager, 'store'> & Partial<Pick<JobManager, 'connectorFor'>>,
+  job: JobMeta,
+  showReasoning = false
+): string {
   // Match agent_status's stdout window, without reading the whole log or probing processes.
   let summary = stdoutActivity(manager.connectorFor?.(job.connector), manager.store, job.id);
   if (showReasoning) {
     try {
       const reasoning = manager.store.tail(job.id, 'reasoning', 100).trim();
-      if (reasoning) summary = reasoning.match(/[^.!?\n]+[.!?]?(?=\s|$)/g)?.pop()?.trim() ?? reasoning;
-    } catch { /* Older jobs may not have a reasoning file. */ }
+      if (reasoning)
+        summary =
+          reasoning
+            .match(/[^.!?\n]+[.!?]?(?=\s|$)/g)
+            ?.pop()
+            ?.trim() ?? reasoning;
+    } catch {
+      /* Older jobs may not have a reasoning file. */
+    }
   }
   const elapsed = Math.max(
     0,
     Math.floor(((job.finishedAt ?? Date.now()) - (job.startedAt ?? job.createdAt)) / 1000)
   );
-  const model = (job.model ?? 'default').split('/').pop()!.replace(/^gpt-[0-9.]+-/, '').replace(/^gemini-[0-9.]+-/, '');
+  const model = (job.model ?? 'default')
+    .split('/')
+    .pop()!
+    .replace(/^gpt-[0-9.]+-/, '')
+    .replace(/^gemini-[0-9.]+-/, '');
   const identity = `${job.connector} ${job.id} ${model} \u00b7 ${job.label ?? 'job'}`;
-  const state = job.state === 'paused' ? 'paused' : job.awaitingInput ? 'awaiting answer' : job.pendingApproval ? (job.pendingApproval.kind === 'userInput' ? 'awaiting answer' : 'awaiting approval') : job.stalled && job.state === 'running' ? `stalled ${Math.floor((Date.now() - (job.stalledSince ?? Date.now())) / 60000)}m` : job.state;
+  const state =
+    job.state === 'paused'
+      ? 'paused'
+      : job.awaitingInput
+        ? 'awaiting answer'
+        : job.pendingApproval
+          ? job.pendingApproval.kind === 'userInput'
+            ? 'awaiting answer'
+            : 'awaiting approval'
+          : job.stalled && job.state === 'running'
+            ? `stalled ${Math.floor((Date.now() - (job.stalledSince ?? Date.now())) / 60000)}m`
+            : job.state;
   const suffix = ` | ${state} | ${elapsed}s`;
   if (job.progressNote) summary = job.progressNote;
-  if (job.state === 'paused') summary = job.reason === 'question_expired' ? 'Question expired; use agent_answer or agent_message to resume' : pauseNote(job) ?? (job.resetAt ? `Paused until ${new Date(job.resetAt).toLocaleString()}` : 'Paused until the usage limit is reset; reset time unknown');
-  if (job.reason === 'superseded') summary = `Superseded by ${job.supersededBy ?? 'a replacement job'}`;
-  const step = (summary || (job.state === 'queued' ? 'waiting for slot' : job.state === 'running' ? 'working' : job.state)).replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Variation_Selector}]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (job.state === 'paused')
+    summary =
+      job.reason === 'question_expired'
+        ? 'Question expired; use agent_answer or agent_message to resume'
+        : (pauseNote(job) ??
+          (job.resetAt
+            ? `Paused until ${new Date(job.resetAt).toLocaleString()}`
+            : 'Paused until the usage limit is reset; reset time unknown'));
+  if (job.reason === 'superseded')
+    summary = `Superseded by ${job.supersededBy ?? 'a replacement job'}`;
+  const step = (
+    summary ||
+    (job.state === 'queued' ? 'waiting for slot' : job.state === 'running' ? 'working' : job.state)
+  )
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Variation_Selector}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const reserveStep = Math.min(job.reason === 'superseded' ? 60 : 40, step.length) + 3;
-  const head = identity.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Variation_Selector}]+/gu, ' ').slice(0, Math.max(0, 120 - suffix.length - reserveStep)) + suffix;
+  const head =
+    identity
+      .replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Variation_Selector}]+/gu, ' ')
+      .slice(0, Math.max(0, 120 - suffix.length - reserveStep)) + suffix;
   return head + ' | ' + step.slice(0, 120 - head.length - 3);
 }
 
@@ -150,10 +202,18 @@ export async function watchJob(
           if (ended) return; // The callback may cancel the request.
           // Event waits return on every pause; other internal watches may follow automatic retries.
           const nextEvent = options.untilNextEvent;
-          const candidate = nextEvent ? nextJobEvent(job, nextEvent) : (!autoRetries(job) && job.state !== 'queued' && job.state !== 'running' ? nextJobEvent(job) : undefined);
+          const candidate = nextEvent
+            ? nextJobEvent(job, nextEvent)
+            : !autoRetries(job) && job.state !== 'queued' && job.state !== 'running'
+              ? nextJobEvent(job)
+              : undefined;
           const currentSeq = job.seq ?? 0;
           // Not in between: one event wakes one of several waiting calls.
-          const surfaced = !!options.surfaceClaimed && (starting || timeout) && candidate !== 'stopped' && !shown.has(currentSeq);
+          const surfaced =
+            !!options.surfaceClaimed &&
+            (starting || timeout) &&
+            candidate !== 'stopped' &&
+            !shown.has(currentSeq);
           if (candidate && (options.observeOnly || !claimed.has(currentSeq) || surfaced)) {
             seq = currentSeq;
             if (!options.observeOnly && !claimed.has(seq)) {
@@ -169,8 +229,7 @@ export async function watchJob(
           } else if (candidate === 'stopped') {
             alreadyDelivered = true;
             finish(false);
-          }
-          else if (timeout) finish(true);
+          } else if (timeout) finish(true);
           starting = false;
         } catch (error) {
           cleanup();
@@ -212,7 +271,16 @@ export async function watchJob(
     }
     throw error;
   }
-  const response = { ...result, ...input, ...(event ? { event, seq: seq!, state: eventState! } : {}), ...(alreadyFinal ? { alreadyFinal: true } : {}), ...(alreadyDelivered ? { alreadyDelivered: true } : {}), watchedSec: (Date.now() - started) / 1000, timedOut };
-  if (options.markCollected && !['queued', 'running'].includes(response.state)) manager.markCollected(jobId);
+  const response = {
+    ...result,
+    ...input,
+    ...(event ? { event, seq: seq!, state: eventState! } : {}),
+    ...(alreadyFinal ? { alreadyFinal: true } : {}),
+    ...(alreadyDelivered ? { alreadyDelivered: true } : {}),
+    watchedSec: (Date.now() - started) / 1000,
+    timedOut,
+  };
+  if (options.markCollected && !['queued', 'running'].includes(response.state))
+    manager.markCollected(jobId);
   return response;
 }

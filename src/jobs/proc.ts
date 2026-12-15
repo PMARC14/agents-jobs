@@ -4,7 +4,14 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { closeSync, openSync, readFileSync, readSync, writeSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { JobEvent, Owner } from './connector.js';
-import { closedPipe, updateStdin, type ApprovalDecision, type SteerResult, type StdinAction, type StdinPlan } from './stdin.js';
+import {
+  closedPipe,
+  updateStdin,
+  type ApprovalDecision,
+  type SteerResult,
+  type StdinAction,
+  type StdinPlan,
+} from './stdin.js';
 import { jobWrapper } from './jobobject.js';
 
 export class JobInputClosedError extends Error {
@@ -63,8 +70,16 @@ export function spawnOptions(platform = process.platform): SpawnOptions {
  * a new console shows up as a tab: always windowsHide, never a shell, and never `detached` on
  * Windows (a detached console process allocates its own console).
  */
-export function finalSpawnOptions(options: SpawnOptions, platform = process.platform): SpawnOptions {
-  const result: SpawnOptions = { ...spawnOptions(platform), ...options, windowsHide: true, shell: false };
+export function finalSpawnOptions(
+  options: SpawnOptions,
+  platform = process.platform
+): SpawnOptions {
+  const result: SpawnOptions = {
+    ...spawnOptions(platform),
+    ...options,
+    windowsHide: true,
+    shell: false,
+  };
   if (platform === 'win32') delete result.detached;
   return result;
 }
@@ -118,7 +133,12 @@ function prepareSpawn(exe: string, args: string[], options: SpawnOptions, wrapJo
     : { exe: command.exe, args: command.args, options: spawnArgs };
 }
 
-export function safeSpawn(exe: string, args: string[], options: SpawnOptions, wrapJob = true): ChildProcess {
+export function safeSpawn(
+  exe: string,
+  args: string[],
+  options: SpawnOptions,
+  wrapJob = true
+): ChildProcess {
   const prepared = prepareSpawn(exe, args, options, wrapJob);
   return spawn(prepared.exe, prepared.args, prepared.options);
 }
@@ -127,10 +147,23 @@ export function safeSpawn(exe: string, args: string[], options: SpawnOptions, wr
  * A short synchronous check for code that cannot await (a connector's `build`). Same rules as
  * runCommand: hidden, through the launcher on Windows. Returns stdout on exit 0, else undefined.
  */
-export function runCommandSync(exe: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): string | undefined {
+export function runCommandSync(
+  exe: string,
+  args: string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}
+): string | undefined {
   try {
-    const prepared = prepareSpawn(exe, args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] }, process.platform === 'win32');
-    const result = spawn.sync(prepared.exe, prepared.args, { ...prepared.options, encoding: 'utf8', timeout: options.timeoutMs ?? 30000 });
+    const prepared = prepareSpawn(
+      exe,
+      args,
+      { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] },
+      process.platform === 'win32'
+    );
+    const result = spawn.sync(prepared.exe, prepared.args, {
+      ...prepared.options,
+      encoding: 'utf8',
+      timeout: options.timeoutMs ?? 30000,
+    });
     return result.status === 0 ? String(result.stdout) : undefined;
   } catch {
     return undefined;
@@ -174,10 +207,17 @@ export function helperGroupDeps(
  * SIGKILL, escalating even after the root exits), then destroys its pipes after a bounded drain:
  * a descendant that left the group can still hold stdout, and close would never come.
  */
-export async function terminateHelper(child: ChildProcess, deps = helperGroupDeps(child)): Promise<void> {
+export async function terminateHelper(
+  child: ChildProcess,
+  deps = helperGroupDeps(child)
+): Promise<void> {
   if (child.pid) {
     await killProcessGroup({ pid: child.pid, startTime: HELPER_ROOT }, deps).catch(() => {
-      try { child.kill('SIGKILL'); } catch { /* Already gone. */ }
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* Already gone. */
+      }
     });
   }
   await new Promise(resolveDrain => setTimeout(resolveDrain, helperTimeouts.pipeDrainMs));
@@ -195,7 +235,12 @@ export function runCommandBuffer(
     // Short-lived checks (--version, usage, power, git) also go through the launcher on Windows:
     // it creates the child with CREATE_NO_WINDOW, so no console tab appears even when this server
     // has no console of its own (Windows Terminal as the default terminal).
-    const child = safeSpawn(exe, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }, process.platform === 'win32');
+    const child = safeSpawn(
+      exe,
+      args,
+      { cwd, stdio: ['ignore', 'pipe', 'pipe'] },
+      process.platform === 'win32'
+    );
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let settled = false;
@@ -287,7 +332,9 @@ export async function processStartTime(pid: number): Promise<string | undefined>
 
 let ownerPromise: Promise<Owner> | undefined;
 /** Test hook: clears the cached process owner lookup. */
-export const resetOwnerCacheForTest = () => { ownerPromise = undefined; };
+export const resetOwnerCacheForTest = () => {
+  ownerPromise = undefined;
+};
 export function currentOwner(
   startTimeFn: (pid: number) => Promise<string | undefined> = processStartTime
 ): Promise<Owner> {
@@ -325,14 +372,21 @@ export async function ownerAlive(owner: Owner): Promise<boolean> {
 }
 
 /** Conservative slot-release check, including a POSIX group that outlives its root. */
-export async function processTreeAlive(root?: Owner, recorded: Owner[] = [], deps = {
-  platform: process.platform as NodeJS.Platform,
-  ownerAlive,
-  startTime: processStartTime,
-  kill: (pid: number, signal: 0) => { process.kill(pid, signal); },
-}): Promise<boolean> {
+export async function processTreeAlive(
+  root?: Owner,
+  recorded: Owner[] = [],
+  deps = {
+    platform: process.platform as NodeJS.Platform,
+    ownerAlive,
+    startTime: processStartTime,
+    kill: (pid: number, signal: 0) => {
+      process.kill(pid, signal);
+    },
+  }
+): Promise<boolean> {
   const identities = [...(root ? [root] : []), ...recorded];
-  if ((await Promise.all(identities.map(identity => deps.ownerAlive(identity)))).some(Boolean)) return true;
+  if ((await Promise.all(identities.map(identity => deps.ownerAlive(identity)))).some(Boolean))
+    return true;
   if (deps.platform === 'win32' || !root) return false;
   const current = await deps.startTime(root.pid);
   // An empty start time is unidentified: it cannot prove the group was reused, so probe it.
@@ -380,7 +434,9 @@ export async function descendants(root: Owner, known: Owner[] = []): Promise<Own
 /** Identities that are alive in one snapshot: same PID and same start time. */
 export function liveIn(rows: ProcessRow[], identities: Owner[]): Owner[] {
   const byPid = new Map(rows.map(row => [row.ProcessId, row]));
-  return identities.filter(identity => !!identity.startTime && byPid.get(identity.pid)?.Start === identity.startTime);
+  return identities.filter(
+    identity => !!identity.startTime && byPid.get(identity.pid)?.Start === identity.startTime
+  );
 }
 
 export interface ProcessRow {
@@ -397,7 +453,9 @@ export interface ProcessRow {
 export function snapshotDescendants(rows: ProcessRow[], root: Owner, known: Owner[] = []): Owner[] {
   const byPid = new Map(rows.map(row => [row.ProcessId, row]));
   const parents = new Map(
-    [root, ...known].filter(p => p.startTime && (!byPid.has(p.pid) || byPid.get(p.pid)?.Start === p.startTime)).map(p => [p.pid, p.startTime])
+    [root, ...known]
+      .filter(p => p.startTime && (!byPid.has(p.pid) || byPid.get(p.pid)?.Start === p.startTime))
+      .map(p => [p.pid, p.startTime])
   );
   const found = new Map(known.map(p => [p.pid, p]));
   let changed = true;
@@ -413,22 +471,46 @@ export function snapshotDescendants(rows: ProcessRow[], root: Owner, known: Owne
   }
   // Dead entries still serve as parents above (orphans keep their dead parent's PID), but are
   // not kept: a long job spawns hundreds of short-lived test processes.
-  return [...found.values()].filter(p => !byPid.has(p.pid) ? false : byPid.get(p.pid)!.Start === p.startTime);
+  return [...found.values()].filter(p =>
+    !byPid.has(p.pid) ? false : byPid.get(p.pid)!.Start === p.startTime
+  );
 }
 
-export async function killTree(root?: Owner, recorded: Owner[] = [], child?: ChildProcess, snapshot?: ProcessRow[] | null): Promise<void> {
+export async function killTree(
+  root?: Owner,
+  recorded: Owner[] = [],
+  child?: ChildProcess,
+  snapshot?: ProcessRow[] | null
+): Promise<void> {
   if (process.platform === 'win32') {
     // One snapshot, one batched taskkill, one re-check: per-PID probes cannot finish inside the
     // cleanup budget once a job has recorded hundreds of descendants.
-    const rows = snapshot === undefined ? await processRows().catch(() => undefined) : snapshot ?? undefined;
-    const all = [...(root ? [root] : []), ...(rows && root ? snapshotDescendants(rows, root, recorded) : recorded)];
+    const rows =
+      snapshot === undefined ? await processRows().catch(() => undefined) : (snapshot ?? undefined);
+    const all = [
+      ...(root ? [root] : []),
+      ...(rows && root ? snapshotDescendants(rows, root, recorded) : recorded),
+    ];
     // Only a still-live child handle authorizes PID-based termination without a start time.
     // Persisted empty identities alone must never authorize killing a possibly reused PID.
-    const heldChild = !!root && !root.startTime && child?.pid === root.pid && child.exitCode === null && child.signalCode === null;
-    const targets = rows ? liveIn(rows, all) : (await Promise.all(all.map(async identity => (await isAlive(identity)) ? identity : undefined))).filter((x): x is Owner => !!x);
-    const handleLive = !!child && child.pid === root?.pid && child.exitCode === null && child.signalCode === null;
+    const heldChild =
+      !!root &&
+      !root.startTime &&
+      child?.pid === root.pid &&
+      child.exitCode === null &&
+      child.signalCode === null;
+    const targets = rows
+      ? liveIn(rows, all)
+      : (
+          await Promise.all(
+            all.map(async identity => ((await isAlive(identity)) ? identity : undefined))
+          )
+        ).filter((x): x is Owner => !!x);
+    const handleLive =
+      !!child && child.pid === root?.pid && child.exitCode === null && child.signalCode === null;
     // A snapshot can miss the root; a live handle plus a verified start time still authorizes it.
-    if (root && !targets.includes(root) && (heldChild || (handleLive && await isAlive(root)))) targets.unshift(root);
+    if (root && !targets.includes(root) && (heldChild || (handleLive && (await isAlive(root)))))
+      targets.unshift(root);
     for (let i = 0; i < targets.length; i += 40) {
       let batch = targets.slice(i, i + 40);
       // Earlier batches kill whole trees (/T), freeing PIDs that may be reused: re-check later ones.
@@ -438,7 +520,11 @@ export async function killTree(root?: Owner, recorded: Owner[] = [], child?: Chi
         batch = liveIn(now, batch);
         if (!batch.length) continue;
       }
-      await runCommand(systemBinary('taskkill.exe'), [...batch.flatMap(t => ['/PID', String(t.pid)]), '/T', '/F']).catch(() => {});
+      await runCommand(systemBinary('taskkill.exe'), [
+        ...batch.flatMap(t => ['/PID', String(t.pid)]),
+        '/T',
+        '/F',
+      ]).catch(() => {});
     }
     if (heldChild) child!.kill();
     // An unidentified root can't be signalled without a live handle, so success may not be
@@ -450,8 +536,21 @@ export async function killTree(root?: Owner, recorded: Owner[] = [], child?: Chi
     }
     if (!targets.length) return;
     const after = await processRows().catch(() => undefined);
-    const survivors = after ? liveIn(after, targets.filter(t => t.startTime)) : (await Promise.all(targets.map(ownerAlive))).some(Boolean) ? targets : [];
-    if (survivors.length || (heldChild && child!.exitCode === null && child!.signalCode === null && after?.some(row => row.ProcessId === root!.pid)))
+    const survivors = after
+      ? liveIn(
+          after,
+          targets.filter(t => t.startTime)
+        )
+      : (await Promise.all(targets.map(ownerAlive))).some(Boolean)
+        ? targets
+        : [];
+    if (
+      survivors.length ||
+      (heldChild &&
+        child!.exitCode === null &&
+        child!.signalCode === null &&
+        after?.some(row => row.ProcessId === root!.pid))
+    )
       throw new Error('kill-failed: processes in the tree are still alive');
     return;
   }
@@ -461,11 +560,17 @@ export async function killTree(root?: Owner, recorded: Owner[] = [], child?: Chi
     // Without an identity no group signal is safe, but success may not be reported while the group
     // still exists: the slot stays reserved and a later retry can try again once identified.
     const exists = () => {
-      try { process.kill(-root.pid, 0); return true; }
-      catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+      try {
+        process.kill(-root.pid, 0);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+      }
     };
-    for (let waited = 0; exists() && waited < 2000; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
-    if (exists()) throw new Error('kill-failed: process group exists and its identity could not be confirmed');
+    for (let waited = 0; exists() && waited < 2000; waited += 50)
+      await new Promise(resolve => setTimeout(resolve, 50));
+    if (exists())
+      throw new Error('kill-failed: process group exists and its identity could not be confirmed');
     return;
   }
   await killProcessGroup(root);
@@ -573,7 +678,9 @@ export function startProcess(options: {
   let setupError: string | undefined;
   let termination: Promise<void> | undefined;
   let releaseTermination!: () => void;
-  const terminationSettled = new Promise<void>(resolve => { releaseTermination = resolve; });
+  const terminationSettled = new Promise<void>(resolve => {
+    releaseTermination = resolve;
+  });
   let graceTimer: NodeJS.Timeout | undefined;
   let completing = false;
   let finalized = false;
@@ -618,7 +725,11 @@ export function startProcess(options: {
   };
   const beginTermination = () => {
     if (termination) return;
-    try { updateStdin(child?.stdin, { close: true }); } catch { /* Continue cleanup. */ }
+    try {
+      updateStdin(child?.stdin, { close: true });
+    } catch {
+      /* Continue cleanup. */
+    }
     // Every termination path, including stream/setup errors, gets the same cleanup budget.
     killTimer ??= setTimeout(() => {
       if (finalized) return;
@@ -656,10 +767,17 @@ export function startProcess(options: {
     if (completing) return;
     completing = true;
     clearTimeout(graceTimer);
-    try { updateStdin(child?.stdin, { close: true }); } catch { /* Child has exited. */ }
+    try {
+      updateStdin(child?.stdin, { close: true });
+    } catch {
+      /* Child has exited. */
+    }
     closed = true;
-    try { inputHandler?.dispose?.(); }
-    catch (error) { setupError = String(error); }
+    try {
+      inputHandler?.dispose?.();
+    } catch (error) {
+      setupError = String(error);
+    }
     clearInterval(snapshot);
     await Promise.race([spawnReady, terminationSettled]);
     if (termination) await terminationSettled;
@@ -682,22 +800,36 @@ export function startProcess(options: {
   try {
     fds.push(openSync(options.stdout, 'a', 0o600));
     fds.push(openSync(options.stderr, 'a', 0o600));
-    child = safeSpawn(options.exe, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: [options.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-    }, true);
+    child = safeSpawn(
+      options.exe,
+      options.args,
+      {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: [options.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      },
+      true
+    );
     child.once('close', () => {
       // A bounded finalizer may precede real process closure. Recheck its reservation.
-      if (finalized) { options.onClosed?.(); return; }
+      if (finalized) {
+        options.onClosed?.();
+        return;
+      }
       // A POSIX worker can leave a background child that no longer holds the pipes (redirected
       // output). Closing alone would then finish the job while the group still runs, so end the
       // group first, with the same bounded cleanup; a failure reports killFailed and keeps the slot.
-      if (process.platform === 'win32' || termination) { void complete(); return; }
+      if (process.platform === 'win32' || termination) {
+        void complete();
+        return;
+      }
       void (async () => {
         try {
           // A fast exit can close before the asynchronous identity lookup finishes.
-          if (child.pid !== undefined) { await spawnEvent; await spawnReady; }
+          if (child.pid !== undefined) {
+            await spawnEvent;
+            await spawnReady;
+          }
           if (root && !termination) {
             if (root.startTime) {
               if (await processTreeAlive(root)) beginTermination();
@@ -705,15 +837,25 @@ export function startProcess(options: {
               // No identity to check a signal against: never signal the group, but keep the slot
               // reserved while it exists. ESRCH means nothing is left.
               let exists = false;
-              try { process.kill(-root.pid, 0); exists = true; }
-              catch (error) { exists = (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+              try {
+                process.kill(-root.pid, 0);
+                exists = true;
+              } catch (error) {
+                exists = (error as NodeJS.ErrnoException).code !== 'ESRCH';
+              }
               if (exists) {
-                claim({ kind: 'error', code: null, error: 'Process group left running; its identity could not be confirmed' });
+                claim({
+                  kind: 'error',
+                  code: null,
+                  error: 'Process group left running; its identity could not be confirmed',
+                });
                 outcome!.killFailed = true;
               }
             }
           }
-        } catch { /* Fall through to completion. */ }
+        } catch {
+          /* Fall through to completion. */
+        }
         await complete();
       })();
     });
@@ -815,38 +957,65 @@ export function startProcess(options: {
 
   return {
     done,
-    ...(inputHandler?.onSteer ? { steer: async (message: string) => {
-      const stdinClosed = () =>
-        closed || outcome || !child?.stdin?.writable || child.stdin.destroyed || child.stdin.writableEnded;
-      if (stdinClosed()) throw new JobInputClosedError();
-      const action = await inputHandler.onSteer!(message);
-      if (stdinClosed()) throw new JobInputClosedError();
-      if (action.write !== undefined) {
-        try {
-          child.stdin!.write(action.write, 'utf8');
-        } catch (error) {
-          if (closedPipe(error)) throw new JobInputClosedError();
-          throw error;
+    ...(inputHandler?.onSteer
+      ? {
+          steer: async (message: string) => {
+            const stdinClosed = () =>
+              closed ||
+              outcome ||
+              !child?.stdin?.writable ||
+              child.stdin.destroyed ||
+              child.stdin.writableEnded;
+            if (stdinClosed()) throw new JobInputClosedError();
+            const action = await inputHandler.onSteer!(message);
+            if (stdinClosed()) throw new JobInputClosedError();
+            if (action.write !== undefined) {
+              try {
+                child.stdin!.write(action.write, 'utf8');
+              } catch (error) {
+                if (closedPipe(error)) throw new JobInputClosedError();
+                throw error;
+              }
+              applyInput({ close: action.close, done: action.done });
+            } else {
+              applyInput(action);
+            }
+            return action;
+          },
         }
-        applyInput({ close: action.close, done: action.done });
-      } else {
-        applyInput(action);
-      }
-      return action;
-    } } : {}),
-    ...(inputHandler?.onRespond ? { respond: (decision: ApprovalDecision, approvalId?: string | number) => {
-      if (closed || outcome || !child?.stdin?.writable || child.stdin.destroyed || child.stdin.writableEnded)
-        throw new JobInputClosedError('Job input has closed');
-      applyInput(inputHandler.onRespond!(decision, approvalId));
-    } } : {}),
+      : {}),
+    ...(inputHandler?.onRespond
+      ? {
+          respond: (decision: ApprovalDecision, approvalId?: string | number) => {
+            if (
+              closed ||
+              outcome ||
+              !child?.stdin?.writable ||
+              child.stdin.destroyed ||
+              child.stdin.writableEnded
+            )
+              throw new JobInputClosedError('Job input has closed');
+            applyInput(inputHandler.onRespond!(decision, approvalId));
+          },
+        }
+      : {}),
     async stop(reason = 'cancel') {
       if (closed) return done;
       claim({ kind: reason, code: null });
       if (reason === 'cancel' && inputHandler?.onInterrupt) {
-        try { const action = inputHandler.onInterrupt(); if (action) applyInput(action); }
-        catch { /* Continue with process-tree cleanup. */ }
+        try {
+          const action = inputHandler.onInterrupt();
+          if (action) applyInput(action);
+        } catch {
+          /* Continue with process-tree cleanup. */
+        }
         let interruptTimer: NodeJS.Timeout | undefined;
-        await Promise.race([done, new Promise<void>(resolve => { interruptTimer = setTimeout(resolve, 3000); })]);
+        await Promise.race([
+          done,
+          new Promise<void>(resolve => {
+            interruptTimer = setTimeout(resolve, 3000);
+          }),
+        ]);
         clearTimeout(interruptTimer);
       }
       if (!closed) beginTermination();

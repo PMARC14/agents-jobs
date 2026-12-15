@@ -2,7 +2,15 @@ import { bridgeSampler, answerBridge } from './bridge.js';
 import { answerApproval, hookAcknowledged, sampleApproval } from './approvals.js';
 import { HOOK_MARKER } from '../hooks/agy-pretool.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+  unlinkSync,
+} from 'node:fs';
 import { dirname, join, resolve, win32 } from 'node:path';
 import { existsSync } from 'node:fs';
 import type {
@@ -42,7 +50,14 @@ import {
   type RunningProcess,
   runCommand,
 } from './proc.js';
-import { createWorktree, collectWorktree, discardWorktree, mainCheckoutState, diffMainCheckout, type MainCheckoutState } from './worktree.js';
+import {
+  createWorktree,
+  collectWorktree,
+  discardWorktree,
+  mainCheckoutState,
+  diffMainCheckout,
+  type MainCheckoutState,
+} from './worktree.js';
 import { WakeHold } from './wakehold.js';
 import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
@@ -50,7 +65,16 @@ import { advisory, finishUsage, observe, readPools, stampUsage } from './schedul
 import { expiredQuestion } from './question-expiry.js';
 import { createPosixShellResolver } from './shell.js';
 import { readAnswerFile } from './question-claim.js';
-import { changedFiles, orchestratorToWorkerHandoff, failoverHandoff, handoffSource, ORCHESTRATOR, stripHandoff, workerToOrchestratorHandoff, type JobHandoffInput } from './handoff.js';
+import {
+  changedFiles,
+  orchestratorToWorkerHandoff,
+  failoverHandoff,
+  handoffSource,
+  ORCHESTRATOR,
+  stripHandoff,
+  workerToOrchestratorHandoff,
+  type JobHandoffInput,
+} from './handoff.js';
 
 /** Above agy's own 10-minute silent-thinking window (agy 1.5.10+), so a long think is not reported or killed as a stall first. */
 export const DEFAULT_STALL_TIMEOUT_MIN = 15;
@@ -94,26 +118,35 @@ const sleep = (ms: number) => new Promise(resolveResult => setTimeout(resolveRes
 let gitBash: Promise<string | undefined> | undefined;
 const posixShell = createPosixShellResolver();
 /** An agy read job may approve nothing (plan mode, read-only rules), so on-request is meaningless there and treated as never. */
-const agyReadOnly = (job: Pick<JobMeta, 'connector' | 'mode'>) => job.connector === 'agy' && job.mode === 'read';
-const effectiveApprovals = (connector: string, mode: string, approvals: JobMeta['approvals'] = 'never'): NonNullable<JobMeta['approvals']> =>
+const agyReadOnly = (job: Pick<JobMeta, 'connector' | 'mode'>) =>
+  job.connector === 'agy' && job.mode === 'read';
+const effectiveApprovals = (
+  connector: string,
+  mode: string,
+  approvals: JobMeta['approvals'] = 'never'
+): NonNullable<JobMeta['approvals']> =>
   agyReadOnly({ connector, mode } as JobMeta) ? 'never' : approvals;
 
 /** `verify` runs on the host with no sandbox, so only modes that already run unsandboxed may carry it. */
 const VERIFY_MODES: readonly string[] = ['trusted', 'full'];
-const VERIFY_MODE_ERROR = 'verify runs unsandboxed on the host, so it requires mode trusted or full';
+const VERIFY_MODE_ERROR =
+  'verify runs unsandboxed on the host, so it requires mode trusted or full';
 
 async function verifyShell(): Promise<string> {
   if (process.platform !== 'win32') return posixShell();
   const override = process.env.AGENTS_JOBS_BASH || process.env.CLAUDE_CODE_GIT_BASH_PATH;
   if (override) {
     if (!win32.isAbsolute(override)) throw new Error('Git Bash override must be an absolute path');
-    if (/(?:^|[\\/])system32[\\/]bash(?:\.exe)?$/i.test(override)) throw new Error('System32 bash is not supported');
+    if (/(?:^|[\\/])system32[\\/]bash(?:\.exe)?$/i.test(override))
+      throw new Error('System32 bash is not supported');
     return override;
   }
-  gitBash ??= runCommand('git', ['--exec-path'], undefined, 10000).then(path => {
-    const candidate = join(dirname(dirname(dirname(path.trim()))), 'bin', 'bash.exe');
-    return existsSync(candidate) ? candidate : undefined;
-  }).catch(() => undefined);
+  gitBash ??= runCommand('git', ['--exec-path'], undefined, 10000)
+    .then(path => {
+      const candidate = join(dirname(dirname(dirname(path.trim()))), 'bin', 'bash.exe');
+      return existsSync(candidate) ? candidate : undefined;
+    })
+    .catch(() => undefined);
   const found = await gitBash;
   if (found) return found;
   const fallback = join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe');
@@ -137,9 +170,20 @@ const collectClaims = new Map<string, string>();
 function bounded<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: NodeJS.Timeout;
   promise.catch(() => {});
-  return Promise.race([promise, new Promise<undefined>(done => { timer = setTimeout(() => done(undefined), ms); })]).finally(() => clearTimeout(timer));
+  return Promise.race([
+    promise,
+    new Promise<undefined>(done => {
+      timer = setTimeout(() => done(undefined), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
-type ActiveJob = { job: JobMeta; process: RunningProcess; finished: Promise<void>; sample?: () => void; cancelled: boolean };
+type ActiveJob = {
+  job: JobMeta;
+  process: RunningProcess;
+  finished: Promise<void>;
+  sample?: () => void;
+  cancelled: boolean;
+};
 
 /** How often the pump checks whether other servers' job owners are still alive. */
 export const FOREIGN_SWEEP_MS = 15_000;
@@ -165,9 +209,20 @@ type ControlRequest = {
   targetOwner: { owner: Owner; managerId?: string };
   requestedAt: number;
   expiresAt: number;
-} & ({ kind: 'stop' } | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision });
-type ControlAck = { id: string; status: 'applied' | 'expired' | 'mismatch' | 'error'; error?: string; ackedAt: number; expiresAt?: number };
-type ControlBody = { kind: 'stop' } | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision };
+} & (
+  | { kind: 'stop' }
+  | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision }
+);
+type ControlAck = {
+  id: string;
+  status: 'applied' | 'expired' | 'mismatch' | 'error';
+  error?: string;
+  ackedAt: number;
+  expiresAt?: number;
+};
+type ControlBody =
+  | { kind: 'stop' }
+  | { kind: 'approval'; approvalId: string | number; decision: ApprovalDecision };
 /** A request older than its caller's wait is void: the caller has already reported failure. */
 const CONTROL_STOP_WAIT_MS = KILL_TIMEOUT_MS + 5000;
 /** An ack outlives the request deadline so a caller reading just before its deadline still finds it. */
@@ -177,7 +232,8 @@ const CONTROL_APPROVAL_WAIT_MS = 15000;
 const FOREIGN_ANSWER_CLEAR_WAIT_MS = 2000;
 
 /** Records from before `ownSession` count as job-started when they resumed nothing. */
-const ownSession = (job: Pick<JobMeta, 'ownSession' | 'resumeSession'>) => job.ownSession ?? !job.resumeSession;
+const ownSession = (job: Pick<JobMeta, 'ownSession' | 'resumeSession'>) =>
+  job.ownSession ?? !job.resumeSession;
 
 export class JobManager {
   readonly store: JobStore;
@@ -216,7 +272,7 @@ export class JobManager {
     this.kill = deps.killTree ?? killTree;
     this.treeAlive = deps.processTreeAlive ?? processTreeAlive;
     this.resolveVerifyShell = deps.verifyShell ?? verifyShell;
-    this.connectorFor = id => id === this.connector.id ? this.connector : deps.connectorFor?.(id);
+    this.connectorFor = id => (id === this.connector.id ? this.connector : deps.connectorFor?.(id));
     this.usagePools = deps.usagePools ?? new Map();
     this.config = config;
     this.store = new JobStore(config.home);
@@ -288,23 +344,34 @@ export class JobManager {
             let deadline = askedAt + 1800000;
             try {
               const claim = JSON.parse(readFileSync(join(dir, 'question.lock'), 'utf8'));
-              if (claim.id === qid && Number.isFinite(claim.ts) && Number.isFinite(claim.timeoutMs)) deadline = claim.ts + claim.timeoutMs;
-            } catch { /* Old mailbox without a claim uses the default timeout. */ }
+              if (claim.id === qid && Number.isFinite(claim.ts) && Number.isFinite(claim.timeoutMs))
+                deadline = claim.ts + claim.timeoutMs;
+            } catch {
+              /* Old mailbox without a claim uses the default timeout. */
+            }
             preserve = question.id === qid && now < deadline;
-          } catch { /* Missing or malformed mailbox permits normal orphan cleanup. */ }
+          } catch {
+            /* Missing or malformed mailbox permits normal orphan cleanup. */
+          }
         }
       }
       const timedOut = now > (job.startedAt ?? job.createdAt) + job.timeoutMin * 60000;
-      const workerAlive = !job.process || await ownerAlive(job.process);
+      const workerAlive = !job.process || (await ownerAlive(job.process));
       if (preserve && !timedOut && workerAlive) {
         let changed = !job.orphanPreserved;
         job.orphanPreserved = true;
-        if (job.awaitingInput && readAnswerFile(join(dir, `answer-${job.awaitingInput.qid}.json`)) !== undefined) {
+        if (
+          job.awaitingInput &&
+          readAnswerFile(join(dir, `answer-${job.awaitingInput.qid}.json`)) !== undefined
+        ) {
           job.awaitingInput = undefined; // answered: nobody else is left to clear it
           changed = true;
         }
-        try { changed = bridgeSampler(this.store, job)() || changed; }
-        catch (error) { this.logger.warn(`Job ${job.id} bridge sample failed`, error); }
+        try {
+          changed = bridgeSampler(this.store, job)() || changed;
+        } catch (error) {
+          this.logger.warn(`Job ${job.id} bridge sample failed`, error);
+        }
         if (changed) this.store.write(job);
         return;
       }
@@ -345,11 +412,22 @@ export class JobManager {
     this.store.write({
       ...job,
       ...(job.connector === this.connector.id ? { owner: this.owner, managerId: this.id } : {}),
-      state: questionExpired && confirmed ? 'paused' : recoveredFinal && confirmed ? 'completed' : 'lost',
+      state:
+        questionExpired && confirmed
+          ? 'paused'
+          : recoveredFinal && confirmed
+            ? 'completed'
+            : 'lost',
       reserved: !confirmed,
-      reason: questionExpired ? 'question_expired' : recoveredFinal && confirmed ? undefined : 'owner_gone',
+      reason: questionExpired
+        ? 'question_expired'
+        : recoveredFinal && confirmed
+          ? undefined
+          : 'owner_gone',
       ...(questionExpired ? { resetAt: undefined, orphanPreserved: undefined } : {}),
-      ...(recoveredFinal && confirmed ? { awaitingInput: undefined, orphanPreserved: undefined } : {}),
+      ...(recoveredFinal && confirmed
+        ? { awaitingInput: undefined, orphanPreserved: undefined }
+        : {}),
       finishedAt: job.finishedAt ?? now,
     });
     if (confirmed) this.cleanupTried.delete(job.id);
@@ -388,8 +466,11 @@ export class JobManager {
 
   /** Job-edge usage refresh (about to start / just stopped). Never throws and never probes more than the connector allows. */
   private async refreshUsage(): Promise<void> {
-    try { await this.connector.refreshUsage?.(); }
-    catch (error) { this.logger.warn('Usage refresh failed', error); }
+    try {
+      await this.connector.refreshUsage?.();
+    } catch (error) {
+      this.logger.warn('Usage refresh failed', error);
+    }
   }
 
   private selectModel(requested?: string, connector = this.connector.id): string | undefined {
@@ -440,9 +521,26 @@ export class JobManager {
     if (this.disposed) throw new Error('Job manager is shutting down');
     const connector = followUpOf ? this.store.get(followUpOf).connector : this.connector.id;
     if (options.idempotencyKey && !followUpOf) {
-      const existing = await withLock(this.config.home, () => this.store.list().find(job =>
-        job.connector === connector && job.idempotencyKey === options.idempotencyKey && Date.now() - job.createdAt < 86400000));
-      if (existing) return { jobId: existing.id, reused: true, state: existing.state, model: existing.model, effort: existing.effort, capabilities: this.capabilities(existing), warning: this.launchWarning(existing) };
+      const existing = await withLock(this.config.home, () =>
+        this.store
+          .list()
+          .find(
+            job =>
+              job.connector === connector &&
+              job.idempotencyKey === options.idempotencyKey &&
+              Date.now() - job.createdAt < 86400000
+          )
+      );
+      if (existing)
+        return {
+          jobId: existing.id,
+          reused: true,
+          state: existing.state,
+          model: existing.model,
+          effort: existing.effort,
+          capabilities: this.capabilities(existing),
+          warning: this.launchWarning(existing),
+        };
     }
     if (connector === this.connector.id) await this.available();
     else if (this.config.connectors[connector]?.enabled === false)
@@ -453,7 +551,8 @@ export class JobManager {
     let handoffFrom: string | undefined;
     let initialHandoffState: JobState | undefined;
     let resumeSession = options.resumeSession;
-    if (options.handoff && options.handoffFrom) throw new Error('Provide handoff or handoffFrom, not both');
+    if (options.handoff && options.handoffFrom)
+      throw new Error('Provide handoff or handoffFrom, not both');
     if (options.handoff) {
       prompt = orchestratorToWorkerHandoff(options.handoff) + prompt;
       handoffFrom = ORCHESTRATOR;
@@ -472,27 +571,66 @@ export class JobManager {
       throw new Error('verify requires a non-empty command');
     if (options.verify !== undefined && !VERIFY_MODES.includes(options.mode ?? 'read'))
       throw new Error(VERIFY_MODE_ERROR);
-    if (options.verifyTimeoutMin !== undefined && (!Number.isFinite(options.verifyTimeoutMin) || options.verifyTimeoutMin <= 0))
+    if (
+      options.verifyTimeoutMin !== undefined &&
+      (!Number.isFinite(options.verifyTimeoutMin) || options.verifyTimeoutMin <= 0)
+    )
       throw new Error('verifyTimeoutMin must be positive');
-    if (!Number.isFinite(options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) || (options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) < 0) throw new Error('stallTimeoutMin must be non-negative');
+    if (
+      !Number.isFinite(options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) ||
+      (options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) < 0
+    )
+      throw new Error('stallTimeoutMin must be non-negative');
     for (const [option, values] of Object.entries(this.connector.unsupportedOptions ?? {})) {
-      if (values.includes((options as any)[option])) throw new Error(`${this.connector.id} does not support ${option}: ${String((options as any)[option])}`);
+      if (values.includes((options as any)[option]))
+        throw new Error(
+          `${this.connector.id} does not support ${option}: ${String((options as any)[option])}`
+        );
     }
-    if (options.transport !== undefined && !['exec', 'app-server'].includes(options.transport)) throw new Error('Unknown job transport');
-    if (options.approvals !== undefined && !['never', 'on-request'].includes(options.approvals)) throw new Error('approvals must be never or on-request');
-    if (!Number.isFinite(options.approvalTimeoutMin ?? 30) || (options.approvalTimeoutMin ?? 30) <= 0) throw new Error('approvalTimeoutMin must be positive');
+    if (options.transport !== undefined && !['exec', 'app-server'].includes(options.transport))
+      throw new Error('Unknown job transport');
+    if (options.approvals !== undefined && !['never', 'on-request'].includes(options.approvals))
+      throw new Error('approvals must be never or on-request');
+    if (
+      !Number.isFinite(options.approvalTimeoutMin ?? 30) ||
+      (options.approvalTimeoutMin ?? 30) <= 0
+    )
+      throw new Error('approvalTimeoutMin must be positive');
     return withLock(this.config.home, async () => {
       if (options.idempotencyKey && !followUpOf) {
-        const existing = this.store.list().find(job => job.connector === connector && job.idempotencyKey === options.idempotencyKey && Date.now() - job.createdAt < 86400000);
-        if (existing) return { jobId: existing.id, reused: true, state: existing.state, model: existing.model, effort: existing.effort, capabilities: this.capabilities(existing), warning: this.launchWarning(existing) };
+        const existing = this.store
+          .list()
+          .find(
+            job =>
+              job.connector === connector &&
+              job.idempotencyKey === options.idempotencyKey &&
+              Date.now() - job.createdAt < 86400000
+          );
+        if (existing)
+          return {
+            jobId: existing.id,
+            reused: true,
+            state: existing.state,
+            model: existing.model,
+            effort: existing.effort,
+            capabilities: this.capabilities(existing),
+            warning: this.launchWarning(existing),
+          };
       }
       const original = followUpOf ? this.store.get(followUpOf) : undefined;
-      const requested = { model: this.selectModel(options.model ?? original?.model, connector), effort: options.effort ?? original?.effort };
+      const requested = {
+        model: this.selectModel(options.model ?? original?.model, connector),
+        effort: options.effort ?? original?.effort,
+      };
       const targetConnector = this.connectorFor(connector);
       const { model, effort } = targetConnector?.normalizeOptions?.(requested) ?? requested;
       targetConnector?.validateLaunch?.({
         mode: options.mode ?? original?.mode ?? 'read',
-        approvals: effectiveApprovals(connector, options.mode ?? original?.mode ?? 'read', options.approvals ?? original?.approvals),
+        approvals: effectiveApprovals(
+          connector,
+          options.mode ?? original?.mode ?? 'read',
+          options.approvals ?? original?.approvals
+        ),
         approvalTimeoutMin: original?.approvalTimeoutMin ?? options.approvalTimeoutMin ?? 30,
       });
       const handoffSourceId = !followUpOf ? options.handoffFrom : undefined;
@@ -524,10 +662,22 @@ export class JobManager {
         effort,
         label: options.label,
         resumeSession,
-        ownSession: !resumeSession || this.store.list().some(other =>
-          other.connector === connector && other.sessionId === resumeSession && ownSession(other)),
+        ownSession:
+          !resumeSession ||
+          this.store
+            .list()
+            .some(
+              other =>
+                other.connector === connector &&
+                other.sessionId === resumeSession &&
+                ownSession(other)
+            ),
         handoffFrom,
-        transport: options.transport ?? this.config.connectors[this.connector.id]?.defaultTransport ?? this.connector.defaultTransport ?? 'exec',
+        transport:
+          options.transport ??
+          this.config.connectors[this.connector.id]?.defaultTransport ??
+          this.connector.defaultTransport ??
+          'exec',
         approvalTimeoutMin: options.approvalTimeoutMin ?? 30,
         approvals: effectiveApprovals(connector, options.mode ?? 'read', options.approvals),
         steers: 0,
@@ -564,8 +714,12 @@ export class JobManager {
           // A resume that paused on a quota pause before starting is still pending: the new message joins its
           // prompt and replaces it, whether sent to the pending follow-up or to the job it continues.
           if (internal.mergePending) {
-            const pending = this.quotaPaused(original) && !original.sessionId ? original : this.pendingSibling(original);
-            if (pending) prompt = `${this.withSteers(pending.id, this.store.read(pending.id, 'prompt')).trimEnd()}\n\n${prompt}`;
+            const pending =
+              this.quotaPaused(original) && !original.sessionId
+                ? original
+                : this.pendingSibling(original);
+            if (pending)
+              prompt = `${this.withSteers(pending.id, this.store.read(pending.id, 'prompt')).trimEnd()}\n\n${prompt}`;
           }
           meta = {
             ...meta,
@@ -581,7 +735,8 @@ export class JobManager {
             effort,
             label: options.label ?? original.label,
             timeoutMin: options.timeoutMin ?? original.timeoutMin,
-            stallTimeoutMin: options.stallTimeoutMin ?? original.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN,
+            stallTimeoutMin:
+              options.stallTimeoutMin ?? original.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN,
             onStall: options.onStall ?? original.onStall ?? 'report',
             verifyCommand: original.verifyCommand,
             verifyTimeoutMin: original.verifyTimeoutMin,
@@ -589,7 +744,11 @@ export class JobManager {
             ownSession: ownSession(original),
             transport: original.transport ?? 'exec',
             approvalTimeoutMin: original.approvalTimeoutMin ?? 30,
-            approvals: effectiveApprovals(original.connector, options.mode ?? original.mode, options.approvals ?? original.approvals),
+            approvals: effectiveApprovals(
+              original.connector,
+              options.mode ?? original.mode,
+              options.approvals ?? original.approvals
+            ),
             followUpOf,
           };
           meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
@@ -619,9 +778,27 @@ export class JobManager {
       // Promotion is asynchronous; returning queued also covers spawn-in-progress.
       void this.pump().catch(error => this.logger.warn('Job queue error', error));
       let schedule: ReturnType<typeof advisory> | undefined;
-      try { schedule = advisory(this.config.home, this.usagePools, this.store.list(), meta.usage?.pools ?? [], meta); }
-      catch (error) { this.logger.warn('Scheduling advisory failed', error); }
-      return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort, capabilities: this.capabilities(meta), warning: [worktree?.warning, this.launchWarning(meta)].filter(Boolean).join(' ') || undefined, ...(schedule ? { advisory: schedule } : {}) };
+      try {
+        schedule = advisory(
+          this.config.home,
+          this.usagePools,
+          this.store.list(),
+          meta.usage?.pools ?? [],
+          meta
+        );
+      } catch (error) {
+        this.logger.warn('Scheduling advisory failed', error);
+      }
+      return {
+        jobId: id,
+        state: meta.state,
+        model: meta.model,
+        effort: meta.effort,
+        capabilities: this.capabilities(meta),
+        warning:
+          [worktree?.warning, this.launchWarning(meta)].filter(Boolean).join(' ') || undefined,
+        ...(schedule ? { advisory: schedule } : {}),
+      };
     });
   }
 
@@ -636,15 +813,27 @@ export class JobManager {
   private assertHandoffSource(job: JobMeta): void {
     // Two continuations of one source would resume the same native session twice.
     if (job.reason === 'superseded')
-      throw new Error(`handoffFrom job was superseded by ${job.supersededBy ?? 'another job'}; hand off from that job instead`);
-    const continuation = this.store.list().find(other =>
-      other.id !== job.id && !terminal(other) && [other.handoffFrom, other.followUpOf, other.requeuedFrom].includes(job.id));
+      throw new Error(
+        `handoffFrom job was superseded by ${job.supersededBy ?? 'another job'}; hand off from that job instead`
+      );
+    const continuation = this.store
+      .list()
+      .find(
+        other =>
+          other.id !== job.id &&
+          !terminal(other) &&
+          [other.handoffFrom, other.followUpOf, other.requeuedFrom].includes(job.id)
+      );
     if (continuation)
-      throw new Error(`handoffFrom job already continues in ${continuation.id}; hand off from that job, or stop it first`);
+      throw new Error(
+        `handoffFrom job already continues in ${continuation.id}; hand off from that job, or stop it first`
+      );
     if (!terminal(job) && job.state !== 'paused')
       throw new Error('handoffFrom must name a stopped, paused or failed job');
     if (job.reserved)
-      throw new Error('handoffFrom job process is still alive or cleaning up; wait until cleanup finishes');
+      throw new Error(
+        'handoffFrom job process is still alive or cleaning up; wait until cleanup finishes'
+      );
   }
 
   private assertSendable(job: JobMeta): void {
@@ -659,17 +848,33 @@ export class JobManager {
 
   /** Must run under the shared lock. Two continuations must never edit one worktree at once. */
   private assertWorktreeFree(path: string, original: JobMeta): void {
-    const busy = this.store.list().find(other =>
-      other.id !== original.id && other.worktree?.path === path && !other.worktree.removed &&
-      (other.reserved || (!terminal(other) && !(other.state === 'paused' && (other.pauseCleared || this.replaceable(other, original))))));
-    if (busy) throw new Error(`Job ${busy.id} already continues in this worktree; wait for it to stop or stop it first`);
+    const busy = this.store
+      .list()
+      .find(
+        other =>
+          other.id !== original.id &&
+          other.worktree?.path === path &&
+          !other.worktree.removed &&
+          (other.reserved ||
+            (!terminal(other) &&
+              !(
+                other.state === 'paused' &&
+                (other.pauseCleared || this.replaceable(other, original))
+              )))
+      );
+    if (busy)
+      throw new Error(
+        `Job ${busy.id} already continues in this worktree; wait for it to stop or stop it first`
+      );
     if (existsSync(this.collectMark(path)))
       throw new Error('This worktree is being collected; retry after agent_collect returns');
   }
 
   /** A quota-paused job has no process, so a newer continuation of its worktree may replace it. */
   private quotaPaused(job: JobMeta): boolean {
-    return job.state === 'paused' && job.reason === 'usage_limit' && !job.reserved && !job.pauseCleared;
+    return (
+      job.state === 'paused' && job.reason === 'usage_limit' && !job.reserved && !job.pauseCleared
+    );
   }
 
   /**
@@ -678,40 +883,72 @@ export class JobManager {
    */
   private replaceable(other: JobMeta, original: JobMeta): boolean {
     const session = original.sessionId ?? original.resumeSession;
-    return this.quotaPaused(other) && !other.sessionId && other.connector === original.connector &&
-      !!session && other.resumeSession === session && other.worktree?.path === original.worktree?.path;
+    return (
+      this.quotaPaused(other) &&
+      !other.sessionId &&
+      other.connector === original.connector &&
+      !!session &&
+      other.resumeSession === session &&
+      other.worktree?.path === original.worktree?.path
+    );
   }
 
   private pendingSibling(original: JobMeta): JobMeta | undefined {
-    return this.store.list().find(other => other.id !== original.id && this.replaceable(other, original));
+    return this.store
+      .list()
+      .find(other => other.id !== original.id && this.replaceable(other, original));
   }
 
   /** Must run under the shared lock after assertWorktreeFree: retire the quota-paused continuations the new job replaces. */
   private supersedeQuotaPaused(original: JobMeta, replacementId: string): void {
     for (const other of this.store.list())
-      if (other.id !== original.id && this.replaceable(other, original)) this.supersede(other, replacementId);
+      if (other.id !== original.id && this.replaceable(other, original))
+        this.supersede(other, replacementId);
   }
 
   /** Marker that reserves a worktree while agent_collect runs its git calls outside the shared lock. */
   private collectMark(worktreePath: string) {
-    return join(this.config.home, 'collecting', `${createHash('sha256').update(worktreePath).digest('hex').slice(0, 16)}.json`);
+    return join(
+      this.config.home,
+      'collecting',
+      `${createHash('sha256').update(worktreePath).digest('hex').slice(0, 16)}.json`
+    );
   }
 
   /** Worktree paths reserved by live collects. Drops markers of servers that exited mid-collect. */
   private async liveCollects(reap: boolean): Promise<Set<string>> {
-    const dir = join(this.config.home, 'collecting'), paths = new Set<string>();
+    const dir = join(this.config.home, 'collecting'),
+      paths = new Set<string>();
     let names: string[];
-    try { names = readdirSync(dir); } catch { return paths; }
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return paths;
+    }
     for (const name of names) {
       const file = join(dir, name);
       try {
-        const mark = JSON.parse(readFileSync(file, 'utf8')) as { path: string; owner: Owner; token?: string };
+        const mark = JSON.parse(readFileSync(file, 'utf8')) as {
+          path: string;
+          owner: Owner;
+          token?: string;
+        };
         // A marker of this process outlives its collect only if the final unlink failed. Every manager
         // in the process shares the claim registry, so a sibling connector's live claim is never reaped.
         const mine = sameOwner(mark.owner, this.owner);
-        if (reap && (mine ? !mark.token || collectClaims.get(file) !== mark.token : !(await ownerAlive(mark.owner)))) { unlinkSync(file); continue; }
+        if (
+          reap &&
+          (mine
+            ? !mark.token || collectClaims.get(file) !== mark.token
+            : !(await ownerAlive(mark.owner)))
+        ) {
+          unlinkSync(file);
+          continue;
+        }
         paths.add(mark.path);
-      } catch { /* Partly written or already removed. */ }
+      } catch {
+        /* Partly written or already removed. */
+      }
     }
     return paths;
   }
@@ -729,12 +966,18 @@ export class JobManager {
     if (original.reason === 'question_expired' && original.awaitingInput) {
       message = `The previous turn paused because this question expired:\n${original.awaitingInput.question}\n\nOrchestrator answer:\n${message}`;
     }
-    const result = await this.start(
-      { ...overrides, prompt: message, cwd: original.cwd },
-      jobId,
-      { ...internal, mergePending: true }
-    );
-    return { jobId: result.jobId, state: result.state, model: result.model, effort: result.effort, followUpOf: jobId, ...(result.warning ? { warning: result.warning } : {}) };
+    const result = await this.start({ ...overrides, prompt: message, cwd: original.cwd }, jobId, {
+      ...internal,
+      mergePending: true,
+    });
+    return {
+      jobId: result.jobId,
+      state: result.state,
+      model: result.model,
+      effort: result.effort,
+      followUpOf: jobId,
+      ...(result.warning ? { warning: result.warning } : {}),
+    };
   }
 
   async message(
@@ -748,18 +991,30 @@ export class JobManager {
     const expiredInput = expiredQuestion(dir);
     if (expiredInput) {
       const active = this.active.get(jobId);
-      if (active) { active.sample?.(); await active.finished; }
-      else if (this.store.get(jobId).state === 'running')
-        await this.watch(jobId, 0, { unlimited: true, observeOnly: true, untilNextEvent: { qid: expiredInput.qid } });
+      if (active) {
+        active.sample?.();
+        await active.finished;
+      } else if (this.store.get(jobId).state === 'running')
+        await this.watch(jobId, 0, {
+          unlimited: true,
+          observeOnly: true,
+          untilNextEvent: { qid: expiredInput.qid },
+        });
     }
     const job = this.store.get(jobId);
     const expired = job.state === 'paused' && job.reason === 'question_expired';
     if ((job.awaitingInput && !expired) || job.pendingApproval)
-      throw new Error(`Job needs input; use agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`);
-    if (job.state === 'queued') throw new JobError('not_resumable', 'Queued agents must start or stop before they can be messaged');
+      throw new Error(
+        `Job needs input; use agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`
+      );
+    if (job.state === 'queued')
+      throw new JobError(
+        'not_resumable',
+        'Queued agents must start or stop before they can be messaged'
+      );
     if (job.state === 'running') {
       try {
-        return { ...await this.steer(jobId, message), jobId };
+        return { ...(await this.steer(jobId, message)), jobId };
       } catch (error) {
         if (!(error instanceof JobInputClosedError)) throw error;
         // Input closed while finishing (or steer raced stop): wait for stop, then resume.
@@ -771,7 +1026,7 @@ export class JobManager {
         return { ...resumed, resumedJobId: resumed.jobId, delivered: 'resume-after-stop' as const };
       }
     }
-    return { ...await this.send(jobId, message, overrides), delivered: 'resumed' as const };
+    return { ...(await this.send(jobId, message, overrides)), delivered: 'resumed' as const };
   }
 
   watch(jobId: string, maxWaitSec = 1800, options: WatchOptions = {}) {
@@ -784,28 +1039,57 @@ export class JobManager {
     if (!this.owns(job)) throw new Error('Only the owning server can steer this job');
     if (job.state !== 'running') throw new JobInputClosedError('Only a running job can be steered');
     if (!message.trim()) throw new Error('Steer message must not be blank');
-    if (job.awaitingInput) { await this.respond(jobId, { answer: message }); return { delivered: 'answer' as const }; }
+    if (job.awaitingInput) {
+      await this.respond(jobId, { answer: message });
+      return { delivered: 'answer' as const };
+    }
     const active = this.active.get(jobId);
     const capabilities = this.capabilities(job);
-    if (!capabilities) throw new JobError('unknown_connector', `Unknown connector ${job.connector} for job ${jobId}`);
+    if (!capabilities)
+      throw new JobError(
+        'unknown_connector',
+        `Unknown connector ${job.connector} for job ${jobId}`
+      );
     if (capabilities.steering === 'none')
-      throw new Error(`this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server`);
-    if (!active) throw new JobInputClosedError('Job input has closed; use agent_message after it stops');
+      throw new Error(
+        `this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server`
+      );
+    if (!active)
+      throw new JobInputClosedError('Job input has closed; use agent_message after it stops');
     if (!active.process.steer)
-      throw new Error(`this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server`);
+      throw new Error(
+        `this job can't take mid-turn messages; use agent_message after it stops, or start it with transport: app-server`
+      );
     if (active.cancelled) throw new Error('Job is stopping');
     const { delivered } = await active.process.steer(message);
-    appendFileSync(join(this.store.dir(jobId), 'steer.log'), JSON.stringify({ timestamp: new Date().toISOString(), message }) + '\n', { mode: PRIVATE_FILE });
+    appendFileSync(
+      join(this.store.dir(jobId), 'steer.log'),
+      JSON.stringify({ timestamp: new Date().toISOString(), message }) + '\n',
+      { mode: PRIVATE_FILE }
+    );
     active.job.steers = (active.job.steers ?? 0) + 1;
     this.store.save(active.job, this.owner);
-    return { delivered, ...(capabilities.steering === 'next-turn' ? { message: 'Message queued for the next turn.' } : {}) };
+    return {
+      delivered,
+      ...(capabilities.steering === 'next-turn'
+        ? { message: 'Message queued for the next turn.' }
+        : {}),
+    };
   }
 
-  async respond(jobId: string, decision: ApprovalDecision | { answer: string; qid?: string }, approvalId?: string | number, qid?: string): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
+  async respond(
+    jobId: string,
+    decision: ApprovalDecision | { answer: string; qid?: string },
+    approvalId?: string | number,
+    qid?: string
+  ): Promise<{ responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string }> {
     await this.initialize();
     // The sampler runs every 500 ms; a request written since then must not read as expired.
-    try { this.active.get(jobId)?.sample?.(); }
-    catch (error) { this.logger.warn(`Job ${jobId} sample before answer failed`, error); }
+    try {
+      this.active.get(jobId)?.sample?.();
+    } catch (error) {
+      this.logger.warn(`Job ${jobId} sample before answer failed`, error);
+    }
     let job = this.store.get(jobId);
     const expiredInput = expiredQuestion(this.store.dir(jobId));
     if (typeof decision === 'object' && (job.reason === 'question_expired' || expiredInput)) {
@@ -813,12 +1097,17 @@ export class JobManager {
       const active = this.active.get(jobId);
       if (active) await active.finished;
       else if (job.state === 'running') {
-        await this.watch(jobId, 0, { unlimited: true, observeOnly: true, untilNextEvent: { qid: expiredInput?.qid ?? job.awaitingInput?.qid } });
+        await this.watch(jobId, 0, {
+          unlimited: true,
+          observeOnly: true,
+          untilNextEvent: { qid: expiredInput?.qid ?? job.awaitingInput?.qid },
+        });
       }
       job = this.store.get(jobId);
       if (job.reason === 'question_expired' && job.state === 'paused' && job.awaitingInput) {
         const { qid } = job.awaitingInput;
-        if (decision.qid !== undefined && decision.qid !== qid) throw new Error('inputResponses key does not match the pending question');
+        if (decision.qid !== undefined && decision.qid !== qid)
+          throw new Error('inputResponses key does not match the pending question');
         const resumed = await this.send(jobId, decision.answer, {}, { bypassLaunchCap: true });
         return { responded: true, qid, resumedJobId: resumed.jobId };
       }
@@ -830,13 +1119,15 @@ export class JobManager {
       const active = this.active.get(jobId);
       if (active?.cancelled) throw new Error('No pending question for this running job');
       // A pending question is answerable on its own; a bare approval still needs a decision.
-      if (job.pendingApproval && !job.awaitingInput) throw new Error('This job is waiting for an approval; answer it with decision');
+      if (job.pendingApproval && !job.awaitingInput)
+        throw new Error('This job is waiting for an approval; answer it with decision');
       if (job.state === 'queued') throw new Error('No pending question for this running job');
       if (!job.awaitingInput) return expired;
       const qid = job.awaitingInput?.qid;
       let recovered = false;
-      try { answerBridge(this.store, job, decision.answer, decision.qid); }
-      catch (error) {
+      try {
+        answerBridge(this.store, job, decision.answer, decision.qid);
+      } catch (error) {
         // An answer racing expiry must follow the resumed session after cleanup.
         if (String((error as Error)?.message) === 'Question expired; no answer delivered') {
           if (expiredQuestion(this.store.dir(jobId))) {
@@ -846,8 +1137,7 @@ export class JobManager {
           return expired;
         }
         throw error;
-      }
-      finally {
+      } finally {
         // Only the owning server writes job metadata. A foreign responder publishes just the answer
         // file; the owner's sampler clears awaitingInput when it sees the answer (or expiry).
         // Skip if expiry recovery ran or the job is no longer running, so stale metadata cannot
@@ -860,7 +1150,11 @@ export class JobManager {
         }
       }
       if (!recovered && qid && !this.owns(job)) {
-        await this.awaitForeign(jobId, current => current.awaitingInput?.qid !== qid || current.state !== 'running', FOREIGN_ANSWER_CLEAR_WAIT_MS);
+        await this.awaitForeign(
+          jobId,
+          current => current.awaitingInput?.qid !== qid || current.state !== 'running',
+          FOREIGN_ANSWER_CLEAR_WAIT_MS
+        );
       }
       return { responded: true, qid };
     }
@@ -868,27 +1162,51 @@ export class JobManager {
     if (foreign && !(job.owner && (await ownerAlive(job.owner))))
       throw new Error('The server that ran this job has stopped; it is recovered as lost shortly');
     if (!job.pendingApproval && !job.awaitingInput) return expired;
-    if (!['accept', 'acceptForSession', 'decline', 'cancel'].includes(decision)) throw new Error('Invalid approval decision');
+    if (!['accept', 'acceptForSession', 'decline', 'cancel'].includes(decision))
+      throw new Error('Invalid approval decision');
     const active = this.active.get(jobId);
     // A decision names the approval it answers, so a late reply for an expired one cannot approve the next.
     if (job.pendingApproval) {
       const current = job.pendingApproval.id;
-      if (approvalId === undefined) throw new JobError('invalid_arguments', `approvalId is required to answer an approval; the pending approval is ${current}`);
-      if (approvalId !== current) throw new JobError('invalid_arguments', `approvalId ${approvalId} does not match the pending approval ${current}; no decision delivered`);
+      if (approvalId === undefined)
+        throw new JobError(
+          'invalid_arguments',
+          `approvalId is required to answer an approval; the pending approval is ${current}`
+        );
+      if (approvalId !== current)
+        throw new JobError(
+          'invalid_arguments',
+          `approvalId ${approvalId} does not match the pending approval ${current}; no decision delivered`
+        );
     }
     // A decision naming an approval that is no longer pending must not answer whatever question replaced it.
     if (approvalId !== undefined && !job.pendingApproval) return expired;
     // A pending Codex elicitation is a question, not an approval; decline and cancel answer it.
-    if ((decision === 'decline' || decision === 'cancel') && !job.pendingApproval && job.awaitingInput && job.state === 'running' && !active?.cancelled)
+    if (
+      (decision === 'decline' || decision === 'cancel') &&
+      !job.pendingApproval &&
+      job.awaitingInput &&
+      job.state === 'running' &&
+      !active?.cancelled
+    )
       return this.respond(jobId, { answer: decision, qid });
     if (this.mailbox(job)) {
       // The worker reads the committed decision itself, so any server may deliver it.
-      if (job.state !== 'running' || !job.pendingApproval || (!foreign && (!active || active.cancelled)))
+      if (
+        job.state !== 'running' ||
+        !job.pendingApproval ||
+        (!foreign && (!active || active.cancelled))
+      )
         throw new Error('No pending approval for this running job');
-      try { answerApproval(this.store.dir(jobId), approvalId!, decision); }
-      catch (error) {
+      try {
+        answerApproval(this.store.dir(jobId), approvalId!, decision);
+      } catch (error) {
         if (String((error as Error)?.message) === 'Approval expired; no decision delivered') {
-          try { active?.sample?.(); } catch { /* the sampler retries */ }
+          try {
+            active?.sample?.();
+          } catch {
+            /* the sampler retries */
+          }
           return expired;
         }
         throw error;
@@ -896,30 +1214,46 @@ export class JobManager {
       active?.sample?.();
       if (foreign) {
         const approvalId = job.pendingApproval.id;
-        await this.awaitForeign(jobId, current => current.pendingApproval?.id !== approvalId || current.state !== 'running', FOREIGN_ANSWER_CLEAR_WAIT_MS);
+        await this.awaitForeign(
+          jobId,
+          current => current.pendingApproval?.id !== approvalId || current.state !== 'running',
+          FOREIGN_ANSWER_CLEAR_WAIT_MS
+        );
       }
       return { responded: true };
     }
     if (foreign) {
       // A native approval needs the worker's process: the owning server applies it.
-      if (job.state !== 'running' || !job.pendingApproval) throw new Error('No pending approval for this running job');
-      const ack = await this.requestControl(jobId, { kind: 'approval', approvalId: job.pendingApproval.id, decision },
-        CONTROL_APPROVAL_WAIT_MS, 'The owning server did not apply the decision in time; check agent_status');
+      if (job.state !== 'running' || !job.pendingApproval)
+        throw new Error('No pending approval for this running job');
+      const ack = await this.requestControl(
+        jobId,
+        { kind: 'approval', approvalId: job.pendingApproval.id, decision },
+        CONTROL_APPROVAL_WAIT_MS,
+        'The owning server did not apply the decision in time; check agent_status'
+      );
       return ack.status === 'applied' ? { responded: true } : expired;
     }
-    if (job.state !== 'running' || !job.pendingApproval || !active?.process.respond || active.cancelled)
+    if (
+      job.state !== 'running' ||
+      !job.pendingApproval ||
+      !active?.process.respond ||
+      active.cancelled
+    )
       throw new Error('No pending approval for this running job');
     active.process.respond(decision, approvalId);
     return { responded: true };
   }
 
   // Must run under the shared lock after the replacement exists. Quota pauses are independent.
-  private controlDir(jobId: string): string { return join(this.store.dir(jobId), 'control'); }
+  private controlDir(jobId: string): string {
+    return join(this.store.dir(jobId), 'control');
+  }
   /** Request ids this manager took, per job; a later tick must not apply one twice even if its file lingers. */
   private readonly handledControl = new Map<string, Set<string>>();
   private handled(jobId: string): Set<string> {
     let ids = this.handledControl.get(jobId);
-    if (!ids) this.handledControl.set(jobId, ids = new Set());
+    if (!ids) this.handledControl.set(jobId, (ids = new Set()));
     return ids;
   }
 
@@ -927,13 +1261,26 @@ export class JobManager {
   private pendingStop(jobId: string): string | undefined {
     const dir = this.controlDir(jobId);
     let names: string[];
-    try { names = readdirSync(dir); } catch { return undefined; }
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return undefined;
+    }
     for (const name of names) {
       if (!name.endsWith('.json') || name.endsWith('.ack.json')) continue;
       try {
         const request = JSON.parse(readFileSync(join(dir, name), 'utf8')) as ControlRequest;
-        if (request.kind === 'stop' && Date.now() < request.expiresAt && request.targetOwner && sameOwner(request.targetOwner.owner, this.owner) && request.targetOwner.managerId === this.id) return request.id;
-      } catch { /* Half-written or gone. */ }
+        if (
+          request.kind === 'stop' &&
+          Date.now() < request.expiresAt &&
+          request.targetOwner &&
+          sameOwner(request.targetOwner.owner, this.owner) &&
+          request.targetOwner.managerId === this.id
+        )
+          return request.id;
+      } catch {
+        /* Half-written or gone. */
+      }
     }
     return undefined;
   }
@@ -944,25 +1291,62 @@ export class JobManager {
    * mismatch or error ack, a job that ended (a stop counts as done), a dead owner and a timeout reject.
    * A timeout unlinks only this caller's request file.
    */
-  private async requestControl(jobId: string, body: ControlBody, ms: number, timeoutMessage: string): Promise<ControlAck> {
+  private async requestControl(
+    jobId: string,
+    body: ControlBody,
+    ms: number,
+    timeoutMessage: string
+  ): Promise<ControlAck> {
     const target = this.store.get(jobId);
     if (!target.owner) throw new Error('This job has no owning server');
-    const id = randomUUID(), dir = this.controlDir(jobId);
-    const file = join(dir, `${id}.json`), ackFile = join(dir, `${id}.ack.json`);
+    const id = randomUUID(),
+      dir = this.controlDir(jobId);
+    const file = join(dir, `${id}.json`),
+      ackFile = join(dir, `${id}.ack.json`);
     const requestedAt = Date.now();
     mkdirPrivate(dir);
-    atomicWrite(file, JSON.stringify({ ...body, id, targetOwner: { owner: target.owner, managerId: target.managerId }, requestedAt, expiresAt: requestedAt + ms } satisfies ControlRequest));
+    atomicWrite(
+      file,
+      JSON.stringify({
+        ...body,
+        id,
+        targetOwner: { owner: target.owner, managerId: target.managerId },
+        requestedAt,
+        expiresAt: requestedAt + ms,
+      } satisfies ControlRequest)
+    );
     const acked = (): ControlAck | undefined => {
-      try { return JSON.parse(readFileSync(ackFile, 'utf8')) as ControlAck; } catch { return undefined; }
+      try {
+        return JSON.parse(readFileSync(ackFile, 'utf8')) as ControlAck;
+      } catch {
+        return undefined;
+      }
     };
     const answer = (ack: ControlAck): ControlAck => {
-      try { unlinkSync(ackFile); } catch { /* Swept already. */ }
+      try {
+        unlinkSync(ackFile);
+      } catch {
+        /* Swept already. */
+      }
       if (ack.status === 'mismatch') throw new Error('No pending approval for this running job');
-      if (ack.status === 'error') throw new Error(`The owning server could not apply the request: ${ack.error ?? 'failed'}`);
+      if (ack.status === 'error')
+        throw new Error(`The owning server could not apply the request: ${ack.error ?? 'failed'}`);
       return ack;
     };
-    const withdraw = () => { try { unlinkSync(file); } catch { /* The owner consumed it. */ } };
-    const dropAck = () => { try { unlinkSync(ackFile); } catch { /* No ack was written. */ } };
+    const withdraw = () => {
+      try {
+        unlinkSync(file);
+      } catch {
+        /* The owner consumed it. */
+      }
+    };
+    const dropAck = () => {
+      try {
+        unlinkSync(ackFile);
+      } catch {
+        /* No ack was written. */
+      }
+    };
     // A paused job has no process and its owner stopped polling, so it counts as ended: a stop cancels it
     // under the lock, as for a queued or paused job anywhere else, and an approval can no longer apply.
     const ended = async (current: JobMeta): Promise<ControlAck | undefined> => {
@@ -970,14 +1354,26 @@ export class JobManager {
         const cancelled = await withLock(this.config.home, () => {
           const job = this.store.get(jobId);
           if (job.state !== 'paused') return terminal(job);
-          this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', awaitingInput: undefined, resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
+          this.store.write({
+            ...job,
+            state: 'killed',
+            reserved: false,
+            reason: 'cancelled',
+            awaitingInput: undefined,
+            resetAt: undefined,
+            pauseModel: undefined,
+            finishedAt: Date.now(),
+          });
           return true;
         });
         if (!cancelled) return undefined;
       } else if (!terminal(current) && current.state !== 'paused') return undefined;
       if (body.kind !== 'stop') {
         const ack = acked();
-        if (ack) { withdraw(); return answer(ack); }
+        if (ack) {
+          withdraw();
+          return answer(ack);
+        }
       }
       withdraw();
       dropAck();
@@ -993,9 +1389,14 @@ export class JobManager {
       if (done) return done;
       if (tick % 8 === 7 && current.owner && !(await ownerAlive(current.owner))) {
         const lateAck = acked();
-        if (lateAck) { withdraw(); return answer(lateAck); }
+        if (lateAck) {
+          withdraw();
+          return answer(lateAck);
+        }
         withdraw();
-        throw new Error('The owning server stopped before applying the request; check agent_status');
+        throw new Error(
+          'The owning server stopped before applying the request; check agent_status'
+        );
       }
       await this.sleep(250);
     }
@@ -1015,25 +1416,53 @@ export class JobManager {
   private applyControl(jobId: string): void {
     const dir = this.controlDir(jobId);
     let names: string[];
-    try { names = readdirSync(dir); } catch { return; }
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
     for (const name of names) {
       if (!name.endsWith('.json') || name.endsWith('.ack.json')) continue;
-      const id = name.slice(0, -'.json'.length), file = join(dir, name), ackFile = join(dir, `${id}.ack.json`);
+      const id = name.slice(0, -'.json'.length),
+        file = join(dir, name),
+        ackFile = join(dir, `${id}.ack.json`);
       if (this.handled(jobId).has(id)) continue;
-      if (existsSync(ackFile)) { try { unlinkSync(file); } catch { /* Gone already. */ } continue; }
+      if (existsSync(ackFile)) {
+        try {
+          unlinkSync(file);
+        } catch {
+          /* Gone already. */
+        }
+        continue;
+      }
       let request: ControlRequest;
-      try { request = JSON.parse(readFileSync(file, 'utf8')); }
-      catch { continue; } // Half-written: the next tick reads it again.
-      if (!request.targetOwner || !sameOwner(request.targetOwner.owner, this.owner) || request.targetOwner.managerId !== this.id) continue;
+      try {
+        request = JSON.parse(readFileSync(file, 'utf8'));
+      } catch {
+        continue;
+      } // Half-written: the next tick reads it again.
+      if (
+        !request.targetOwner ||
+        !sameOwner(request.targetOwner.owner, this.owner) ||
+        request.targetOwner.managerId !== this.id
+      )
+        continue;
       this.handled(jobId).add(id);
       const applied = (async (): Promise<Pick<ControlAck, 'status' | 'error'>> => {
         if (!(Date.now() < request.expiresAt)) return { status: 'expired' };
-        if (request.kind === 'stop') { await this.cancel(jobId); return { status: 'applied' }; }
+        if (request.kind === 'stop') {
+          await this.cancel(jobId);
+          return { status: 'applied' };
+        }
         if (request.kind !== 'approval') return { status: 'mismatch' };
         const pending = this.store.get(jobId).pendingApproval;
         if (!pending) return { status: 'expired' }; // Expired or answered meanwhile, as a local respond reports it.
         if (pending.id !== request.approvalId) return { status: 'mismatch' };
-        return { status: (await this.respond(jobId, request.decision, request.approvalId)).responded ? 'applied' : 'expired' };
+        return {
+          status: (await this.respond(jobId, request.decision, request.approvalId)).responded
+            ? 'applied'
+            : 'expired',
+        };
       })();
       void applied
         .catch((error): Pick<ControlAck, 'status' | 'error'> => {
@@ -1043,12 +1472,34 @@ export class JobManager {
         .then(result => {
           // A stop that ended the job needs no ack: its caller sees the job ended, and nobody would collect it.
           let settled = false;
-          try { settled = request.kind === 'stop' && result.status === 'applied' && terminal(this.store.get(jobId)); } catch { /* Pruned. */ }
-          if (!settled) {
-            try { atomicWrite(ackFile, JSON.stringify({ id, ...result, ackedAt: Date.now(), expiresAt: request.expiresAt + ACK_GRACE_MS } satisfies ControlAck)); }
-            catch (error) { this.logger.warn(`Job ${jobId} control ack failed`, error); }
+          try {
+            settled =
+              request.kind === 'stop' &&
+              result.status === 'applied' &&
+              terminal(this.store.get(jobId));
+          } catch {
+            /* Pruned. */
           }
-          try { unlinkSync(file); } catch { /* Gone already. */ }
+          if (!settled) {
+            try {
+              atomicWrite(
+                ackFile,
+                JSON.stringify({
+                  id,
+                  ...result,
+                  ackedAt: Date.now(),
+                  expiresAt: request.expiresAt + ACK_GRACE_MS,
+                } satisfies ControlAck)
+              );
+            } catch (error) {
+              this.logger.warn(`Job ${jobId} control ack failed`, error);
+            }
+          }
+          try {
+            unlinkSync(file);
+          } catch {
+            /* Gone already. */
+          }
         });
     }
   }
@@ -1069,19 +1520,33 @@ export class JobManager {
             try {
               const ack = JSON.parse(readFileSync(file, 'utf8')) as Partial<ControlAck>;
               if (Number.isFinite(ack.expiresAt)) expired = now >= ack.expiresAt!;
-            } catch { /* Fall back to mtime age when unreadable or unparseable. */ }
-            if (expired ?? now - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000) unlinkSync(file);
-          } else if ((all && name.endsWith('.json')) || now - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000) {
+            } catch {
+              /* Fall back to mtime age when unreadable or unparseable. */
+            }
+            if (expired ?? now - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000)
+              unlinkSync(file);
+          } else if (
+            (all && name.endsWith('.json')) ||
+            now - statSync(file).mtimeMs > CONTROL_STOP_WAIT_MS + 60_000
+          ) {
             unlinkSync(file);
           }
-        } catch { /* Gone already. */ }
+        } catch {
+          /* Gone already. */
+        }
       }
-    } catch { /* No control folder. */ }
+    } catch {
+      /* No control folder. */
+    }
     if (all) this.handledControl.delete(jobId);
   }
 
   /** Waits (bounded) for a condition another server's action should bring about. */
-  private async awaitForeign(jobId: string, done: (job: JobMeta) => boolean, ms: number): Promise<boolean> {
+  private async awaitForeign(
+    jobId: string,
+    done: (job: JobMeta) => boolean,
+    ms: number
+  ): Promise<boolean> {
     const deadline = Date.now() + ms;
     while (Date.now() < deadline) {
       if (done(this.store.get(jobId))) return true;
@@ -1092,7 +1557,11 @@ export class JobManager {
 
   /** The job's approvals go through the approval mailbox rather than its process. */
   private mailbox(job: Pick<JobMeta, 'connector' | 'mode' | 'approvals'>): boolean {
-    return job.approvals === 'on-request' && !agyReadOnly(job as JobMeta) && !!this.connectorFor(job.connector)?.approvalMailbox;
+    return (
+      job.approvals === 'on-request' &&
+      !agyReadOnly(job as JobMeta) &&
+      !!this.connectorFor(job.connector)?.approvalMailbox
+    );
   }
 
   private supersede(job: JobMeta, replacementId: string): void {
@@ -1117,11 +1586,15 @@ export class JobManager {
       try {
         active.sample?.();
         this.applyControl(active.job.id);
-      } catch (error) { this.logger.warn(`Job ${active.job.id} sampling failed`, error); }
+      } catch (error) {
+        this.logger.warn(`Job ${active.job.id} sampling failed`, error);
+      }
     }
-    return (this.pumping ??= this.pruneDue().then(() => this.promote()).finally(() => {
-      this.pumping = undefined;
-    }));
+    return (this.pumping ??= this.pruneDue()
+      .then(() => this.promote())
+      .finally(() => {
+        this.pumping = undefined;
+      }));
   }
 
   /**
@@ -1131,7 +1604,9 @@ export class JobManager {
   private forgetSessions(pruned: JobMeta[]): void {
     if (!pruned.length) return;
     const kept = new Set<string>();
-    for (const job of this.store.list()) for (const id of [job.sessionId, job.resumeSession]) if (id) kept.add(`${job.connector}:${id}`);
+    for (const job of this.store.list())
+      for (const id of [job.sessionId, job.resumeSession])
+        if (id) kept.add(`${job.connector}:${id}`);
     const forgotten = new Set<string>();
     for (const job of pruned) {
       const key = `${job.connector}:${job.sessionId}`;
@@ -1139,8 +1614,11 @@ export class JobManager {
       // Native conversations may hold work the user continued by hand, so deleting them is opt-in.
       if (this.config.connectors[job.connector]?.deleteConversations !== true) continue;
       forgotten.add(key);
-      try { this.connectorFor(job.connector)?.forgetSession?.(job.sessionId); }
-      catch (error) { this.logger.warn(`Forgetting session ${job.sessionId} failed`, error); }
+      try {
+        this.connectorFor(job.connector)?.forgetSession?.(job.sessionId);
+      } catch (error) {
+        this.logger.warn(`Forgetting session ${job.sessionId} failed`, error);
+      }
     }
   }
 
@@ -1148,8 +1626,12 @@ export class JobManager {
     if (Date.now() - this.lastPrune < PRUNE_INTERVAL_MS) return;
     this.lastPrune = Date.now();
     try {
-      await withLock(this.config.home, () => this.forgetSessions(this.store.prune(Date.now(), this.config.retentionDays)));
-    } catch (error) { this.logger.warn('Job retention sweep failed', error); }
+      await withLock(this.config.home, () =>
+        this.forgetSessions(this.store.prune(Date.now(), this.config.retentionDays))
+      );
+    } catch (error) {
+      this.logger.warn('Job retention sweep failed', error);
+    }
   }
 
   // detect() can spawn the CLI (agy runs `agy --version`), and the pump ticks every 500 ms in
@@ -1160,7 +1642,15 @@ export class JobManager {
   private async pumpAvailable(): Promise<boolean> {
     const now = Date.now();
     if (!this.detected || now - this.detected.at >= DETECT_TTL_MS)
-      this.detected = { available: (await (async () => { await this.refreshUsage(); return this.connector.detect(); })()).available, at: now };
+      this.detected = {
+        available: (
+          await (async () => {
+            await this.refreshUsage();
+            return this.connector.detect();
+          })()
+        ).available,
+        at: now,
+      };
     return this.detected.available;
   }
 
@@ -1174,11 +1664,19 @@ export class JobManager {
     const dueProbes = this.duePauseProbes();
     if (dueProbes.length) await this.liftResetPauses(dueProbes);
     const now0 = Date.now();
-    const activePauses = this.store.pauses().filter(pause => !pause.resetAt || pause.resetAt > now0);
-    const aboutToStart = peek.some(job => job.connector === this.connector.id && !job.pauseCleared &&
-      (job.state === 'queued' || (job.state === 'paused' && job.reason !== 'question_expired' &&
-        (job.reason === 'usage_limit' || (!!job.resetAt && job.resetAt <= now0)) &&
-        !activePauses.some(pause => this.quotaMatches(pause, job, true)))));
+    const activePauses = this.store
+      .pauses()
+      .filter(pause => !pause.resetAt || pause.resetAt > now0);
+    const aboutToStart = peek.some(
+      job =>
+        job.connector === this.connector.id &&
+        !job.pauseCleared &&
+        (job.state === 'queued' ||
+          (job.state === 'paused' &&
+            job.reason !== 'question_expired' &&
+            (job.reason === 'usage_limit' || (!!job.resetAt && job.resetAt <= now0)) &&
+            !activePauses.some(pause => this.quotaMatches(pause, job, true))))
+    );
     if (aboutToStart && !(await this.pumpAvailable())) return;
     const ready: JobMeta[] = [];
     try {
@@ -1202,7 +1700,10 @@ export class JobManager {
             this.store.save(job, this.owner);
           }
           if (!this.owns(job) || !terminal(job) || !job.reserved) continue;
-          if (job.state === 'lost') { await this.recoverOrphan(job, now); continue; }
+          if (job.state === 'lost') {
+            await this.recoverOrphan(job, now);
+            continue;
+          }
           if (!(await this.treeAlive(job.process, job.descendants))) {
             job.reserved = false;
             this.store.save(job, this.owner);
@@ -1244,15 +1745,21 @@ export class JobManager {
             job.followUpOf,
             handoff?.kind === 'job' ? handoff.jobId : undefined,
           ]) {
-            if (originalId && !replacements.has(originalId))
-              replacements.set(originalId, job.id);
+            if (originalId && !replacements.has(originalId)) replacements.set(originalId, job.id);
           }
         }
         const saved = this.store.pauses();
         const pauses = saved.filter(pause => !pause.resetAt || pause.resetAt > now);
         if (pauses.length !== saved.length) this.store.writePauses(pauses);
         let slots = jobs.filter(job => job.state === 'running' || job.reserved).length;
-        const busyWorktrees = new Set(jobs.filter(job => (job.state === 'running' || job.reserved) && job.worktree && !job.worktree.removed).map(job => job.worktree!.path));
+        const busyWorktrees = new Set(
+          jobs
+            .filter(
+              job =>
+                (job.state === 'running' || job.reserved) && job.worktree && !job.worktree.removed
+            )
+            .map(job => job.worktree!.path)
+        );
         for (const path of await this.liveCollects(sweepForeign)) busyWorktrees.add(path);
         for (const job of jobs.reverse()) {
           if (job.connector !== this.connector.id || terminal(job)) continue;
@@ -1260,7 +1767,13 @@ export class JobManager {
             job.owner = this.owner;
             job.managerId = this.id;
             try {
-              Object.assign(job, this.connector.normalizeOptions?.({ model: this.selectModel(job.model), effort: job.effort }) ?? { model: this.selectModel(job.model) });
+              Object.assign(
+                job,
+                this.connector.normalizeOptions?.({
+                  model: this.selectModel(job.model),
+                  effort: job.effort,
+                }) ?? { model: this.selectModel(job.model) }
+              );
             } catch (error) {
               Object.assign(job, {
                 state: 'failed',
@@ -1274,7 +1787,8 @@ export class JobManager {
           if (terminal(job)) continue;
           // A settling attempt keeps its active entry until its usage refresh ends; a paused or
           // queued record it just wrote must not start a second worker under the same id.
-          if (!this.owns(job) || job.state === 'running' || job.reserved || this.active.has(job.id)) continue;
+          if (!this.owns(job) || job.state === 'running' || job.reserved || this.active.has(job.id))
+            continue;
           const replacementId = replacements.get(job.id);
           if (job.state === 'paused' && replacementId) {
             this.supersede(job, replacementId);
@@ -1292,7 +1806,12 @@ export class JobManager {
               continue;
             }
             if (job.reason !== 'usage_limit' && (!job.resetAt || job.resetAt > now)) continue;
-            Object.assign(job, { state: 'queued', reason: undefined, resetAt: undefined, pauseModel: undefined });
+            Object.assign(job, {
+              state: 'queued',
+              reason: undefined,
+              resetAt: undefined,
+              pauseModel: undefined,
+            });
             this.store.save(job, this.owner);
           }
           if (job.state !== 'queued') continue;
@@ -1307,10 +1826,12 @@ export class JobManager {
             continue;
           }
           if (slots >= this.config.maxJobs) continue;
-          if (job.worktree && !job.worktree.removed && busyWorktrees.has(job.worktree.path)) continue;
+          if (job.worktree && !job.worktree.removed && busyWorktrees.has(job.worktree.path))
+            continue;
           if (job.worktree && !job.worktree.removed) busyWorktrees.add(job.worktree.path);
           // Reserve before spawning, under the same lock used by both forks.
-          if (job.usage) job.usage = stampUsage(this.config.home, this.usagePools, job, job.usage.category);
+          if (job.usage)
+            job.usage = stampUsage(this.config.home, this.usagePools, job, job.usage.category);
           job.reserved = true;
           job.manualRequeue = false;
           this.store.save(job, this.owner);
@@ -1322,37 +1843,72 @@ export class JobManager {
       // A later reservation failure must not strand slots already reserved. The git baselines and
       // connector preflight run here, after the machine lock is released and before the workers spawn.
       const prepErrors = new Map<string, unknown>();
-      await Promise.all(ready.map(async job => {
-        await Promise.all([
-          this.recordBaseline(job),
-          (async () => {
-            try { await this.connector.prepare?.(job, this.watchShutdown.signal); }
-            catch (error) { prepErrors.set(job.id, error); }
-          })(),
-        ]);
-      }));
+      await Promise.all(
+        ready.map(async job => {
+          await Promise.all([
+            this.recordBaseline(job),
+            (async () => {
+              try {
+                await this.connector.prepare?.(job, this.watchShutdown.signal);
+              } catch (error) {
+                prepErrors.set(job.id, error);
+              }
+            })(),
+          ]);
+        })
+      );
       if (ready.length) {
         // A cancel can land during preflight. Re-read each record under the lock and spawn only a
         // job that is still queued, reserved and ours; launch() registers it before the lock is released.
         await withLock(this.config.home, () => {
           for (const job of ready) {
             let stored: JobMeta | undefined;
-            try { stored = this.store.get(job.id); } catch { /* Removed meanwhile. */ }
+            try {
+              stored = this.store.get(job.id);
+            } catch {
+              /* Removed meanwhile. */
+            }
             // Otherwise cancel() already ended the record and released its reservation.
-            if (!(stored && stored.state === 'queued' && stored.reserved && this.owns(stored))) continue;
+            if (!(stored && stored.state === 'queued' && stored.reserved && this.owns(stored)))
+              continue;
             // A foreign stop cannot end a reserved job directly; it leaves a request for this server. A
             // shutting-down server hands the job back instead of starting a worker it would stop at once.
             if (this.disposed) {
-              this.store.write({ ...stored, state: 'queued', reserved: false, owner: undefined, managerId: undefined });
+              this.store.write({
+                ...stored,
+                state: 'queued',
+                reserved: false,
+                owner: undefined,
+                managerId: undefined,
+              });
               continue;
             }
             if (this.pendingStop(job.id)) {
-              this.store.save({ ...stored, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() }, this.owner);
+              this.store.save(
+                {
+                  ...stored,
+                  state: 'killed',
+                  reserved: false,
+                  reason: 'cancelled',
+                  finishedAt: Date.now(),
+                },
+                this.owner
+              );
               this.sweepControl(job.id, true);
               continue;
             }
             if (prepErrors.has(job.id)) {
-              this.store.save({ ...stored, state: 'failed', reserved: false, reason: 'spawn_error', error: String(prepErrors.get(job.id)), finishedAt: Date.now() }, this.owner);
+              this.store.save(
+                {
+                  ...stored,
+                  state: 'failed',
+                  reserved: false,
+                  reason: 'spawn_error',
+                  error: String(prepErrors.get(job.id)),
+                  finishedAt: Date.now(),
+                },
+                this.owner
+              );
               continue;
             }
             this.launch(job);
@@ -1378,21 +1934,38 @@ export class JobManager {
     // Each tool step must be acknowledged by its own `<conversationId>:<stepIdx>` line in hook-seen.
     const pendingSteps = new Map<string, NodeJS.Timeout>();
     const acknowledged = (key: string) => hookAcknowledged(hookMarker, key);
-    const forgetStep = (key: string) => { clearTimeout(pendingSteps.get(key)); pendingSteps.delete(key); };
+    const forgetStep = (key: string) => {
+      clearTimeout(pendingSteps.get(key));
+      pendingSteps.delete(key);
+    };
     const watchHook = (key: string, state?: string) => {
       if (hookInactive) return;
       const seen = acknowledged(key);
-      if (seen || (state && /CANCEL|ABORT/i.test(state))) { forgetStep(key); return; }
+      if (seen || (state && /CANCEL|ABORT/i.test(state))) {
+        forgetStep(key);
+        return;
+      }
       // The hook runs before its tool, so a finished step that hook-seen proves unacknowledged is proof,
       // not timing. An unreadable hook-seen proves nothing; the backstop below looks again.
-      if (state === 'DONE' && seen === false) { forgetStep(key); hookInactive = true; void workerProcess?.stop(); return; }
-      if (pendingSteps.has(key)) return;
-      pendingSteps.set(key, setTimeout(() => {
-        if (workerDone || hookInactive) return;
-        if (acknowledged(key) !== false) { pendingSteps.delete(key); return; }
+      if (state === 'DONE' && seen === false) {
+        forgetStep(key);
         hookInactive = true;
         void workerProcess?.stop();
-      }, HOOK_GRACE_MS));
+        return;
+      }
+      if (pendingSteps.has(key)) return;
+      pendingSteps.set(
+        key,
+        setTimeout(() => {
+          if (workerDone || hookInactive) return;
+          if (acknowledged(key) !== false) {
+            pendingSteps.delete(key);
+            return;
+          }
+          hookInactive = true;
+          void workerProcess?.stop();
+        }, HOOK_GRACE_MS)
+      );
     };
     let workerProcess: RunningProcess | undefined;
     let sampleFailed = false;
@@ -1400,12 +1973,21 @@ export class JobManager {
     try {
       this.sweepControl(job.id);
       const prompt = this.withSteers(job.id, this.store.read(job.id, 'prompt'), true);
-      try { unlinkSync(join(this.store.dir(job.id), 'question.json')); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      try { unlinkSync(join(this.store.dir(job.id), 'approval.json')); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      try { unlinkSync(hookMarker); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      try {
+        unlinkSync(join(this.store.dir(job.id), 'question.json'));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      try {
+        unlinkSync(join(this.store.dir(job.id), 'approval.json'));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      try {
+        unlinkSync(hookMarker);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
       atomicWrite(job.finalPath, '');
       job.finishedAt = undefined;
       job.error = undefined;
@@ -1417,15 +1999,20 @@ export class JobManager {
       job.worktreeEscape = undefined;
       const command = this.connector.build({
         ...job,
-        prompt: job.worktree && !job.commits
-          ? `${prompt}\n\nDo not commit changes; the orchestrator will collect the patch.`
-          : prompt,
+        prompt:
+          job.worktree && !job.commits
+            ? `${prompt}\n\nDo not commit changes; the orchestrator will collect the patch.`
+            : prompt,
       });
       const sampleBridge = bridgeSampler(this.store, job);
       const receive = (parsed: JobEvent | null) => {
         if (!parsed) return;
         if (parsed.toolStep) {
-          if (job.connector === 'agy' && job.approvals === 'on-request' && !agyReadOnly(job)) watchHook(`${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`, parsed.toolStep.state);
+          if (job.connector === 'agy' && job.approvals === 'on-request' && !agyReadOnly(job))
+            watchHook(
+              `${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`,
+              parsed.toolStep.state
+            );
           return;
         }
         if (parsed.reasoning) {
@@ -1443,17 +2030,34 @@ export class JobManager {
         }
         let changed = false;
         // A transient mailbox read error must never fail the job; the sampler retries.
-        try { changed = this.mailbox(job) && sampleApproval(this.store.dir(job.id), job); }
-        catch (error) { this.logger.warn(`Job ${job.id} approval sample failed`, error); }
-        if (parsed.sessionId) { job.sessionId = parsed.sessionId; changed = true; }
+        try {
+          changed = this.mailbox(job) && sampleApproval(this.store.dir(job.id), job);
+        } catch (error) {
+          this.logger.warn(`Job ${job.id} approval sample failed`, error);
+        }
+        if (parsed.sessionId) {
+          job.sessionId = parsed.sessionId;
+          changed = true;
+        }
         // Clearing an approval at turn end may leave an obsolete question in metadata. Reconcile it in the same
         // save, or the single-input removal reads as an event that wakes a watcher with a question that is gone.
         if (parsed.pendingApproval === null) {
-          try { changed = sampleBridge() || changed; }
-          catch (error) { this.logger.warn(`Job ${job.id} bridge sample failed`, error); }
+          try {
+            changed = sampleBridge() || changed;
+          } catch (error) {
+            this.logger.warn(`Job ${job.id} bridge sample failed`, error);
+          }
         }
-        if ('pendingApproval' in parsed) { job.pendingApproval = parsed.pendingApproval ?? undefined; lastGrowth = Date.now(); changed = true; }
-        if (parsed.approvalReason) { job.approvalReason = parsed.approvalReason; job.reason = parsed.approvalReason; changed = true; }
+        if ('pendingApproval' in parsed) {
+          job.pendingApproval = parsed.pendingApproval ?? undefined;
+          lastGrowth = Date.now();
+          changed = true;
+        }
+        if (parsed.approvalReason) {
+          job.approvalReason = parsed.approvalReason;
+          job.reason = parsed.approvalReason;
+          changed = true;
+        }
         if (changed) this.store.save(job, this.owner);
       };
       const onClosed = () => {
@@ -1464,11 +2068,20 @@ export class JobManager {
           await finished;
           await withLock(this.config.home, async () => {
             let current: JobMeta;
-            try { current = this.store.get(job.id); }
-            catch { return; }
+            try {
+              current = this.store.get(job.id);
+            } catch {
+              return;
+            }
             // Only this attempt's own terminal record: a retry may already hold the reservation and
             // the active entry while its worker identity is not yet recorded.
-            if (!current.reserved || !this.owns(current) || !terminal(current) || this.active.get(job.id) !== entry) return;
+            if (
+              !current.reserved ||
+              !this.owns(current) ||
+              !terminal(current) ||
+              this.active.get(job.id) !== entry
+            )
+              return;
             if (await this.treeAlive(current.process, current.descendants)) return;
             current.reserved = false;
             job.reserved = false;
@@ -1479,20 +2092,27 @@ export class JobManager {
         })().catch(error => this.logger.warn('Failed checking process cleanup', error));
       };
       // Connectors build their own allowlisted env; anything else gets the same filter.
-      const env = command.env ?? workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []);
+      const env =
+        command.env ?? workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []);
       const process = startProcess({
         ...command,
         env,
         cwd: job.cwd,
         stdout: this.store.path(job.id, 'stdout'),
         stderr: this.store.path(job.id, 'stderr'),
-        onProvisional: identity => { job.process = identity; this.store.save(job, this.owner); },
+        onProvisional: identity => {
+          job.process = identity;
+          this.store.save(job, this.owner);
+        },
         onSpawn: async identity => {
           job.state = 'running';
           job.process = identity;
           job.startedAt = Date.now();
           lastGrowth = job.startedAt;
-          sizes = [statSync(this.store.path(job.id, 'stdout')).size, statSync(this.store.path(job.id, 'stderr')).size];
+          sizes = [
+            statSync(this.store.path(job.id, 'stdout')).size,
+            statSync(this.store.path(job.id, 'stderr')).size,
+          ];
           this.store.save(job, this.owner);
           if (this.config.wakeHold) void this.hold.start();
           timer = setTimeout(() => void process.stop('timeout'), job.timeoutMin * 60000);
@@ -1508,7 +2128,11 @@ export class JobManager {
         onLine: (line, stream) => {
           if (!this.connector.isNoise?.(line)) {
             lastGrowth = Date.now();
-            if (job.stalled) { job.stalled = false; job.stalledSince = undefined; this.store.save(job, this.owner); }
+            if (job.stalled) {
+              job.stalled = false;
+              job.stalledSince = undefined;
+              this.store.save(job, this.owner);
+            }
           }
           receive(this.connector.parse(line, stream));
         },
@@ -1530,9 +2154,15 @@ export class JobManager {
           // Catch expiry even when the CLI exits between sampler ticks. Nothing samples after this, so
           // retry a transient mailbox error briefly; if it persists the job cannot be judged complete.
           for (let attempt = 1; ; attempt++) {
-            try { bridgeSampler(this.store, job, true)(); break; }
-            catch (error) {
-              if (attempt >= FINAL_SAMPLE_TRIES) { this.logger.warn(`Job ${job.id} final bridge sample failed`, error); sampleFailed = true; break; }
+            try {
+              bridgeSampler(this.store, job, true)();
+              break;
+            } catch (error) {
+              if (attempt >= FINAL_SAMPLE_TRIES) {
+                this.logger.warn(`Job ${job.id} final bridge sample failed`, error);
+                sampleFailed = true;
+                break;
+              }
               await this.sleep(25 * attempt);
             }
           }
@@ -1542,38 +2172,93 @@ export class JobManager {
             atomicWrite(job.finalPath, event.final);
           // Defense in depth: an older record (for example a requeued quota pause) could carry verify in a sandboxed mode.
           const verifyForbidden = !!job.verifyCommand && !VERIFY_MODES.includes(job.mode);
-          if (verifyForbidden && !event.error && outcome.kind === 'exit' && outcome.code === 0) event.error = VERIFY_MODE_ERROR;
-          if (job.reason !== 'question_expired' && outcome.kind === 'exit' && outcome.code === 0 && !outcome.killFailed && !sampleFailed && !event.error && !event.usageLimit && !hookInactive && job.verifyCommand && !verifyForbidden &&
-            !(this.connector.requiresResult && event.final === undefined)) {
+          if (verifyForbidden && !event.error && outcome.kind === 'exit' && outcome.code === 0)
+            event.error = VERIFY_MODE_ERROR;
+          if (
+            job.reason !== 'question_expired' &&
+            outcome.kind === 'exit' &&
+            outcome.code === 0 &&
+            !outcome.killFailed &&
+            !sampleFailed &&
+            !event.error &&
+            !event.usageLimit &&
+            !hookInactive &&
+            job.verifyCommand &&
+            !verifyForbidden &&
+            !(this.connector.requiresResult && event.final === undefined)
+          ) {
             let shell: string;
-            try { shell = await this.resolveVerifyShell(); } catch (error) {
-              if (this.active.get(job.id)?.cancelled) { await this.settle(job, { kind: 'cancel', code: null }, event); return; }
+            try {
+              shell = await this.resolveVerifyShell();
+            } catch (error) {
+              if (this.active.get(job.id)?.cancelled) {
+                await this.settle(job, { kind: 'cancel', code: null }, event);
+                return;
+              }
               throw error;
             }
-            if (this.active.get(job.id)?.cancelled) { await this.settle(job, { kind: 'cancel', code: null }, event); return; }
+            if (this.active.get(job.id)?.cancelled) {
+              await this.settle(job, { kind: 'cancel', code: null }, event);
+              return;
+            }
             const started = Date.now();
             let output = '';
             const verifyProcess = startProcess({
-              exe: shell, args: ['-c', job.verifyCommand], cwd: job.cwd,
+              exe: shell,
+              args: ['-c', job.verifyCommand],
+              cwd: job.cwd,
               env: workerEnv(globalThis.process.env, {}, this.config.workerEnv?.allow ?? []),
-              stdout: this.store.path(job.id, 'verify'), stderr: this.store.path(job.id, 'verify'),
-              onProvisional: identity => { job.process = identity; job.descendants = []; this.store.save(job, this.owner); },
-              onSpawn: async identity => { job.process = identity; job.descendants = []; this.store.save(job, this.owner); },
-              onSnapshot: identities => { job.descendants = identities; this.store.save(job, this.owner); },
+              stdout: this.store.path(job.id, 'verify'),
+              stderr: this.store.path(job.id, 'verify'),
+              onProvisional: identity => {
+                job.process = identity;
+                job.descendants = [];
+                this.store.save(job, this.owner);
+              },
+              onSpawn: async identity => {
+                job.process = identity;
+                job.descendants = [];
+                this.store.save(job, this.owner);
+              },
+              onSnapshot: identities => {
+                job.descendants = identities;
+                this.store.save(job, this.owner);
+              },
               onClosed,
-              onLine: () => {}, onData: data => { output = (output + data).slice(-65536); },
+              onLine: () => {},
+              onData: data => {
+                output = (output + data).slice(-65536);
+              },
             });
             const active = this.active.get(job.id);
             if (active) active.process = verifyProcess;
-            const verifyTimer = setTimeout(() => void verifyProcess.stop('timeout'), (job.verifyTimeoutMin ?? 10) * 60000);
+            const verifyTimer = setTimeout(
+              () => void verifyProcess.stop('timeout'),
+              (job.verifyTimeoutMin ?? 10) * 60000
+            );
             const checked = await verifyProcess.done;
             killFailed = checked.killFailed ?? false;
             clearTimeout(verifyTimer);
             // Keep a bounded output tail in the public verification file.
-            atomicWrite(this.store.path(job.id, 'verify'), output + (checked.error ? `\n${checked.error}` : ''));
-            job.verify = { command: job.verifyCommand, exitCode: checked.code, passed: checked.kind === 'exit' && checked.code === 0, durationSec: (Date.now() - started) / 1000, timedOut: checked.kind === 'timeout' };
-            if (checked.kind === 'cancel') { await this.settle(job, checked, event); return; }
-            if (checked.killFailed) { await this.settle(job, checked, event); return; }
+            atomicWrite(
+              this.store.path(job.id, 'verify'),
+              output + (checked.error ? `\n${checked.error}` : '')
+            );
+            job.verify = {
+              command: job.verifyCommand,
+              exitCode: checked.code,
+              passed: checked.kind === 'exit' && checked.code === 0,
+              durationSec: (Date.now() - started) / 1000,
+              timedOut: checked.kind === 'timeout',
+            };
+            if (checked.kind === 'cancel') {
+              await this.settle(job, checked, event);
+              return;
+            }
+            if (checked.killFailed) {
+              await this.settle(job, checked, event);
+              return;
+            }
           }
           await this.settle(job, outcome, event, stalledKill, hookInactive, sampleFailed);
         })
@@ -1600,36 +2285,70 @@ export class JobManager {
           void this.refreshUsage(); // what the job spent; resets the interval timer
           void this.pump().catch(error => this.logger.warn('Job queue error', error));
         });
-      entry = { job, process, finished, cancelled: false, sample: () => {
-        if (!workerDone && job.state === 'running') {
-          try {
-            const bridgeChanged = sampleBridge();
-            if (job.reason === 'question_expired' && !questionStopping) {
-              questionStopping = true;
-              void process.stop();
+      entry = {
+        job,
+        process,
+        finished,
+        cancelled: false,
+        sample: () => {
+          if (!workerDone && job.state === 'running') {
+            try {
+              const bridgeChanged = sampleBridge();
+              if (job.reason === 'question_expired' && !questionStopping) {
+                questionStopping = true;
+                void process.stop();
+              }
+              const approvalChanged =
+                this.mailbox(job) && sampleApproval(this.store.dir(job.id), job);
+              if (bridgeChanged || approvalChanged) this.store.save(job, this.owner);
+            } catch (error) {
+              this.logger.warn(`Job ${job.id} bridge sample failed`, error);
             }
-            const approvalChanged = this.mailbox(job) && sampleApproval(this.store.dir(job.id), job);
-            if (bridgeChanged || approvalChanged) this.store.save(job, this.owner);
           }
-          catch (error) { this.logger.warn(`Job ${job.id} bridge sample failed`, error); }
-        }
-        if (job.pendingApproval || job.awaitingInput) { lastGrowth = Date.now(); return; }
-        if (workerDone || job.state !== 'running' || !(job.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) || stalledKill) return;
-        const current = [statSync(this.store.path(job.id, 'stdout')).size, statSync(this.store.path(job.id, 'stderr')).size];
-        const now = Date.now();
-        // Connectors that classify notifications track progress on complete, non-noise lines.
-        if (!this.connector.isNoise && (current[0] > sizes[0] || current[1] > sizes[1])) {
-          lastGrowth = now;
-          if (job.stalled) { job.stalled = false; job.stalledSince = undefined; this.store.save(job, this.owner); }
-        }
-        sizes = current;
-        if (!job.stalled && now - lastGrowth >= (job.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) * 60000) {
-          job.stalled = true; job.stalledSince = lastGrowth;
-          // The stop must not depend on the save: later samples skip this branch once stalled is set.
-          try { this.store.save(job, this.owner); }
-          finally { if (job.onStall === 'kill') { stalledKill = true; void process.stop(); } }
-        }
-      } };
+          if (job.pendingApproval || job.awaitingInput) {
+            lastGrowth = Date.now();
+            return;
+          }
+          if (
+            workerDone ||
+            job.state !== 'running' ||
+            !(job.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) ||
+            stalledKill
+          )
+            return;
+          const current = [
+            statSync(this.store.path(job.id, 'stdout')).size,
+            statSync(this.store.path(job.id, 'stderr')).size,
+          ];
+          const now = Date.now();
+          // Connectors that classify notifications track progress on complete, non-noise lines.
+          if (!this.connector.isNoise && (current[0] > sizes[0] || current[1] > sizes[1])) {
+            lastGrowth = now;
+            if (job.stalled) {
+              job.stalled = false;
+              job.stalledSince = undefined;
+              this.store.save(job, this.owner);
+            }
+          }
+          sizes = current;
+          if (
+            !job.stalled &&
+            now - lastGrowth >= (job.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) * 60000
+          ) {
+            job.stalled = true;
+            job.stalledSince = lastGrowth;
+            // The stop must not depend on the save: later samples skip this branch once stalled is set.
+            try {
+              this.store.save(job, this.owner);
+            } finally {
+              if (job.onStall === 'kill') {
+                stalledKill = true;
+                void process.stop();
+              }
+            }
+          }
+        },
+      };
       this.active.set(job.id, entry);
     } catch (error) {
       this.store.save(
@@ -1646,7 +2365,14 @@ export class JobManager {
     }
   }
 
-  private async settle(job: JobMeta, outcome: ProcessOutcome, event: JobEvent, stalledKill = false, hookInactive = false, sampleFailed = false): Promise<void> {
+  private async settle(
+    job: JobMeta,
+    outcome: ProcessOutcome,
+    event: JobEvent,
+    stalledKill = false,
+    hookInactive = false,
+    sampleFailed = false
+  ): Promise<void> {
     this.sweepControl(job.id);
     job.reserved = outcome.killFailed ?? false;
     job.exitCode = outcome.code;
@@ -1662,7 +2388,8 @@ export class JobManager {
       job.reason = 'sample_error';
       // An already-observed expired question must not linger: agent_message would demand an answer that a failed record rejects.
       job.awaitingInput = undefined;
-      job.error = 'The job mailbox could not be read when the worker exited; resume the session to continue';
+      job.error =
+        'The job mailbox could not be read when the worker exited; resume the session to continue';
     } else if (job.reason === 'question_expired') {
       job.state = 'paused';
       job.resetAt = undefined;
@@ -1671,7 +2398,8 @@ export class JobManager {
     } else if (hookInactive) {
       job.state = 'failed';
       job.reason = 'approval_hook_inactive';
-      job.error = 'The agy approval hook did not run for this approvals: on-request job, so the job was stopped after a tool call may already have run. Run bash scripts/install-agy-hooks.sh, then retry.';
+      job.error =
+        'The agy approval hook did not run for this approvals: on-request job, so the job was stopped after a tool call may already have run. Run bash scripts/install-agy-hooks.sh, then retry.';
     } else if (outcome.kind === 'cancel') {
       job.state = 'killed';
       job.reason = stalledKill ? 'stalled' : 'cancelled';
@@ -1682,7 +2410,8 @@ export class JobManager {
       job.state = 'paused';
       job.reason = 'usage_limit';
       job.resetAt = event.usageLimit.resetAt;
-      job.pauseModel = event.usageLimit.model ?? (this.connector.quotaPauseScope ? job.model : undefined);
+      job.pauseModel =
+        event.usageLimit.model ?? (this.connector.quotaPauseScope ? job.model : undefined);
       await this.recordQuota(job, event.usageLimit);
     } else if (outcome.kind === 'error' || outcome.code !== 0 || event.error) {
       job.state = 'failed';
@@ -1706,10 +2435,17 @@ export class JobManager {
       job.pauseModel = undefined;
     }
     if (job.state !== 'paused') await this.checkEscape(job);
-    if (!outcome.killFailed && (job.state === 'completed' || job.state === 'failed' || job.state === 'killed'))
+    if (
+      !outcome.killFailed &&
+      (job.state === 'completed' || job.state === 'failed' || job.state === 'killed')
+    )
       this.store.writeExit(job.id, {
-        outcome: outcome.kind, code: outcome.code ?? null, signal: outcome.signal ?? null,
-        finishedAt: job.finishedAt!, state: job.state, ...(job.reason ? { reason: job.reason } : {}),
+        outcome: outcome.kind,
+        code: outcome.code ?? null,
+        signal: outcome.signal ?? null,
+        finishedAt: job.finishedAt!,
+        state: job.state,
+        ...(job.reason ? { reason: job.reason } : {}),
         ...(job.verify ? { verify: job.verify } : {}),
         ...(job.error ? { error: job.error } : {}),
         ...(job.worktreeEscape ? { worktreeEscape: job.worktreeEscape } : {}),
@@ -1736,17 +2472,34 @@ export class JobManager {
           this.store.save({ ...current, usage }, this.owner);
         }
       });
-    } catch (error) { this.logger.warn(`Job ${job.id} usage release failed`, error); }
+    } catch (error) {
+      this.logger.warn(`Job ${job.id} usage release failed`, error);
+    }
   }
 
   private async handoffInput(job: JobMeta): Promise<JobHandoffInput> {
-    const read = (name: 'prompt' | 'final') => { try { return this.store.read(job.id, name); } catch { return ''; } };
+    const read = (name: 'prompt' | 'final') => {
+      try {
+        return this.store.read(job.id, name);
+      } catch {
+        return '';
+      }
+    };
     let notes = '';
-    try { notes = this.store.tail(job.id, 'notes', 5); } catch { /* No notes file. */ }
+    try {
+      notes = this.store.tail(job.id, 'notes', 5);
+    } catch {
+      /* No notes file. */
+    }
     return {
-      job, prompt: stripHandoff(read('prompt')), final: read('final'), notes: job.progressNote ?? notes,
+      job,
+      prompt: stripHandoff(read('prompt')),
+      final: read('final'),
+      notes: job.progressNote ?? notes,
       files: await changedFiles(job, this.config.home),
-      resumeCommand: job.sessionId ? this.connectorFor(job.connector)?.resumeCommand?.(job.sessionId) : undefined,
+      resumeCommand: job.sessionId
+        ? this.connectorFor(job.connector)?.resumeCommand?.(job.sessionId)
+        : undefined,
     };
   }
 
@@ -1758,34 +2511,73 @@ export class JobManager {
   async handoffResult(jobId: string) {
     await this.initialize();
     const job = this.store.get(jobId);
-    return { jobId, state: job.state, handoff: workerToOrchestratorHandoff({ ...(await this.handoffInput(job)), question: job.awaitingInput?.question }) };
+    return {
+      jobId,
+      state: job.state,
+      handoff: workerToOrchestratorHandoff({
+        ...(await this.handoffInput(job)),
+        question: job.awaitingInput?.question,
+      }),
+    };
   }
 
-  private get collectWindows() { return join(this.config.home, 'collect-windows.json'); }
-  private readWindows(): { start: number; end: number; root: string; changed: string[]; headMoved: boolean }[] {
-    try { return JSON.parse(readFileSync(this.collectWindows, 'utf8')); } catch { return []; }
+  private get collectWindows() {
+    return join(this.config.home, 'collect-windows.json');
+  }
+  private readWindows(): {
+    start: number;
+    end: number;
+    root: string;
+    changed: string[];
+    headMoved: boolean;
+  }[] {
+    try {
+      return JSON.parse(readFileSync(this.collectWindows, 'utf8'));
+    } catch {
+      return [];
+    }
   }
 
   /** Baseline of the main checkout, taken after the queue lock is released and before spawn; bounded, skipped on timeout. */
   private async recordBaseline(job: JobMeta): Promise<void> {
     if (!job.worktree || job.worktree.removed) return;
     const path = join(this.store.dir(job.id), 'main-baseline.json');
-    try { unlinkSync(path); } catch { /* No stale baseline. */ }
+    try {
+      unlinkSync(path);
+    } catch {
+      /* No stale baseline. */
+    }
     try {
       const takenAt = Date.now();
-      const state = await bounded(mainCheckoutState(job.worktree.root, this.config.home), GIT_BOUND_MS);
-      if (!state) { this.logger.warn(`Job ${job.id} main checkout baseline timed out; escape check skipped`); return; }
+      const state = await bounded(
+        mainCheckoutState(job.worktree.root, this.config.home),
+        GIT_BOUND_MS
+      );
+      if (!state) {
+        this.logger.warn(`Job ${job.id} main checkout baseline timed out; escape check skipped`);
+        return;
+      }
       atomicWrite(path, JSON.stringify({ ...state, takenAt }));
-    } catch (error) { this.logger.warn(`Job ${job.id} main checkout baseline failed`, error); }
+    } catch (error) {
+      this.logger.warn(`Job ${job.id} main checkout baseline failed`, error);
+    }
   }
 
   /** A worktree job must not change the main checkout. Warns only; never changes the job's state. */
   private async checkEscape(job: JobMeta): Promise<void> {
     if (!job.worktree) return;
     try {
-      const before = JSON.parse(readFileSync(join(this.store.dir(job.id), 'main-baseline.json'), 'utf8')) as MainCheckoutState & { takenAt?: number };
-      const after = await bounded(mainCheckoutState(job.worktree.root, this.config.home, Object.keys(before.entries ?? {})), GIT_BOUND_MS);
-      if (!after) { this.logger.warn(`Job ${job.id} worktree escape check timed out; skipped`); return; }
+      const before = JSON.parse(
+        readFileSync(join(this.store.dir(job.id), 'main-baseline.json'), 'utf8')
+      ) as MainCheckoutState & { takenAt?: number };
+      const after = await bounded(
+        mainCheckoutState(job.worktree.root, this.config.home, Object.keys(before.entries ?? {})),
+        GIT_BOUND_MS
+      );
+      if (!after) {
+        this.logger.warn(`Job ${job.id} worktree escape check timed out; skipped`);
+        return;
+      }
       const diff = diffMainCheckout(before, after);
       // Collect windows are filtered from the moment the baseline was taken, not from the job's start.
       const since = before.takenAt ?? job.startedAt ?? job.createdAt;
@@ -1795,7 +2587,9 @@ export class JobManager {
         if (window.headMoved) diff.headMoved = false;
       }
       if (diff.changed.length || diff.headMoved) job.worktreeEscape = diff;
-    } catch (error) { this.logger.warn(`Job ${job.id} worktree escape check failed`, error); }
+    } catch (error) {
+      this.logger.warn(`Job ${job.id} worktree escape check failed`, error);
+    }
   }
 
   /**
@@ -1806,28 +2600,50 @@ export class JobManager {
    */
   private withSteers(id: string, prompt: string, consume = false): string {
     const log = join(this.store.dir(id), 'steer.log');
-    let raw: Buffer, messages: string[] = [];
-    try { raw = readFileSync(log); } catch { return prompt; }
+    let raw: Buffer,
+      messages: string[] = [];
+    try {
+      raw = readFileSync(log);
+    } catch {
+      return prompt;
+    }
     // A crash can leave one truncated line; the others still count.
     for (const line of raw.toString('utf8').split('\n').filter(Boolean)) {
-      try { const text = String(JSON.parse(line).message ?? ''); if (text.trim()) messages.push(text); } catch { /* Corrupt line. */ }
+      try {
+        const text = String(JSON.parse(line).message ?? '');
+        if (text.trim()) messages.push(text);
+      } catch {
+        /* Corrupt line. */
+      }
     }
     if (!messages.length) return prompt;
     const joined = `${prompt}\n\nFollow-up instructions from the orchestrator:\n${messages.map(text => `- ${text}`).join('\n')}`;
     if (consume) {
       try {
-        appendFileSync(join(this.store.dir(id), 'steer.delivered.log'), raw, { mode: PRIVATE_FILE });
+        appendFileSync(join(this.store.dir(id), 'steer.delivered.log'), raw, {
+          mode: PRIVATE_FILE,
+        });
         // Remove the log before the prompt carries the steers: a log that outlives the rewrite would repeat them.
         for (let attempt = 0; ; attempt++) {
-          try { unlinkSync(log); break; } catch (error) {
+          try {
+            unlinkSync(log);
+            break;
+          } catch (error) {
             const code = (error as NodeJS.ErrnoException).code ?? '';
             if (code === 'ENOENT') break;
-            if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(code) || attempt >= 20) throw error;
+            if (
+              process.platform !== 'win32' ||
+              !['EPERM', 'EACCES', 'EBUSY'].includes(code) ||
+              attempt >= 20
+            )
+              throw error;
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
           }
         }
         atomicWrite(this.store.path(id, 'prompt'), joined);
-      } catch (error) { this.logger.warn(`Job ${id} steer log not consumed`, error); }
+      } catch (error) {
+        this.logger.warn(`Job ${id} steer log not consumed`, error);
+      }
     }
     return joined;
   }
@@ -1841,16 +2657,30 @@ export class JobManager {
    */
   private duePauseProbes(): QuotaPause[] {
     const now = Date.now();
-    return this.store.pauses().filter(pause => pause.connector === this.connector.id && !pause.model &&
-      (!pause.resetAt || pause.resetAt > now) &&
-      now - Math.max(this.pauseProbes.get(JSON.stringify([pause.scope, pause.model])) ?? 0, pause.since) >= PAUSE_PROBE_MS);
+    return this.store
+      .pauses()
+      .filter(
+        pause =>
+          pause.connector === this.connector.id &&
+          !pause.model &&
+          (!pause.resetAt || pause.resetAt > now) &&
+          now -
+            Math.max(
+              this.pauseProbes.get(JSON.stringify([pause.scope, pause.model])) ?? 0,
+              pause.since
+            ) >=
+            PAUSE_PROBE_MS
+      );
   }
 
   /** The pools whose windows must all show headroom for a pause to lift: its scope's pools, else all of the connector's. */
   private pausePools(pause: QuotaPause) {
-    const names = pause.scope !== undefined && this.connector.quotaPausePools
-      ? this.connector.quotaPausePools(pause.scope)
-      : Array.from(this.usagePools).filter(([, source]) => source.connectorId === pause.connector).map(([name]) => name);
+    const names =
+      pause.scope !== undefined && this.connector.quotaPausePools
+        ? this.connector.quotaPausePools(pause.scope)
+        : Array.from(this.usagePools)
+            .filter(([, source]) => source.connectorId === pause.connector)
+            .map(([name]) => name);
     return readPools(this.config.home, this.usagePools).filter(pool => names.includes(pool.name));
   }
 
@@ -1861,23 +2691,49 @@ export class JobManager {
       await this.refreshUsage();
       const cleared = due.filter(pause => {
         const pools = this.pausePools(pause);
-        return pools.length > 0 && pools.every(pool => pool.windows.length > 0 && pool.windows.every(window => {
-          const seen = observe(this.config.home, this.usagePools, pool.name, window);
-          return seen.state === 'ok' && seen.usedPercent! < 100 && (seen.takenAt ?? 0) >= now && (seen.takenAt ?? 0) > pause.since;
-        }));
+        return (
+          pools.length > 0 &&
+          pools.every(
+            pool =>
+              pool.windows.length > 0 &&
+              pool.windows.every(window => {
+                const seen = observe(this.config.home, this.usagePools, pool.name, window);
+                return (
+                  seen.state === 'ok' &&
+                  seen.usedPercent! < 100 &&
+                  (seen.takenAt ?? 0) >= now &&
+                  (seen.takenAt ?? 0) > pause.since
+                );
+              })
+          )
+        );
       });
       if (!cleared.length) return;
       await withLock(this.config.home, () => {
-        const gone = (pause: QuotaPause) => cleared.some(c => c.scope === pause.scope && c.model === pause.model && c.since === pause.since);
-        this.store.writePauses(this.store.pauses().filter(pause => pause.connector !== this.connector.id || !gone(pause)));
+        const gone = (pause: QuotaPause) =>
+          cleared.some(
+            c => c.scope === pause.scope && c.model === pause.model && c.since === pause.since
+          );
+        this.store.writePauses(
+          this.store.pauses().filter(pause => pause.connector !== this.connector.id || !gone(pause))
+        );
       });
-    } catch (error) { this.logger.warn('Quota pause usage check failed', error); }
+    } catch (error) {
+      this.logger.warn('Quota pause usage check failed', error);
+    }
   }
 
-  private quotaMatches(pause: QuotaPause, job: Pick<JobMeta, 'connector' | 'model'>, unknownModelMatches = false): boolean {
-    return pause.connector === job.connector && (pause.scope !== undefined
-      ? pause.scope === this.connector.quotaPauseScope?.(job.model)
-      : !pause.model || (unknownModelMatches && !job.model) || pause.model === job.model);
+  private quotaMatches(
+    pause: QuotaPause,
+    job: Pick<JobMeta, 'connector' | 'model'>,
+    unknownModelMatches = false
+  ): boolean {
+    return (
+      pause.connector === job.connector &&
+      (pause.scope !== undefined
+        ? pause.scope === this.connector.quotaPauseScope?.(job.model)
+        : !pause.model || (unknownModelMatches && !job.model) || pause.model === job.model)
+    );
   }
 
   // A usage limit adds or extends its scope's pause (no reset time means until lifted). A
@@ -1888,8 +2744,10 @@ export class JobManager {
       if (limit) {
         const scope = this.connector.quotaPauseScope?.(limit.model ?? job.model);
         const model = scope === undefined ? limit.model : undefined;
-        const existing = pauses.find(pause => pause.connector === job.connector &&
-          pause.scope === scope && pause.model === model);
+        const existing = pauses.find(
+          pause =>
+            pause.connector === job.connector && pause.scope === scope && pause.model === model
+        );
         const resetAt =
           existing && (!existing.resetAt || !limit.resetAt)
             ? undefined
@@ -1898,9 +2756,7 @@ export class JobManager {
         pauses.push({ connector: job.connector, scope, model, resetAt, since: Date.now() });
       } else {
         pauses = pauses.filter(
-          pause =>
-            !this.quotaMatches(pause, job) ||
-            pause.since > (job.startedAt ?? 0)
+          pause => !this.quotaMatches(pause, job) || pause.since > (job.startedAt ?? 0)
         );
       }
       this.store.writePauses(pauses);
@@ -1909,7 +2765,10 @@ export class JobManager {
 
   async list(limit = 50) {
     await this.initialize();
-    return this.store.list().slice(0, Math.min(100, Math.max(1, limit))).map(job => this.summary(job));
+    return this.store
+      .list()
+      .slice(0, Math.min(100, Math.max(1, limit)))
+      .map(job => this.summary(job));
   }
 
   private tail(id: string, name: 'stdout' | 'stderr', count = 20): string {
@@ -1917,10 +2776,19 @@ export class JobManager {
   }
 
   private publicEvents(id: string, count = 20): string {
-    return this.tail(id, 'stdout', count).split('\n').map(line => {
-      try { const event = JSON.parse(line); return event.item?.type === 'reasoning' ? JSON.stringify({ type: event.type, item: { type: 'reasoning' } }) : line; }
-      catch { return line.endsWith('"}}') ? '' : line; }
-    }).join('\n');
+    return this.tail(id, 'stdout', count)
+      .split('\n')
+      .map(line => {
+        try {
+          const event = JSON.parse(line);
+          return event.item?.type === 'reasoning'
+            ? JSON.stringify({ type: event.type, item: { type: 'reasoning' } })
+            : line;
+        } catch {
+          return line.endsWith('"}}') ? '' : line;
+        }
+      })
+      .join('\n');
   }
 
   capabilities(job: Pick<JobMeta, 'connector' | 'transport'>) {
@@ -1930,7 +2798,9 @@ export class JobManager {
 
   private launchWarning(job: JobMeta) {
     const warnings = [
-      this.capabilities(job)?.approvals === 'experimental' && job.approvals === 'on-request' && !agyReadOnly(job)
+      this.capabilities(job)?.approvals === 'experimental' &&
+      job.approvals === 'on-request' &&
+      !agyReadOnly(job)
         ? 'Experimental agy approvals: a missing hook is detected only after one tool call has run; use Codex for approval-dependent work.'
         : undefined,
       job.mode === 'write' && this.connectorFor(job.connector)?.unsandboxedWrite
@@ -1941,31 +2811,73 @@ export class JobManager {
   }
 
   private summary(job: JobMeta) {
-    return { jobId: job.id, connector: job.connector, label: job.label, state: job.state, model: job.model,
-      ...(job.finishedAt ? { finishedAt: job.finishedAt } : { elapsedSec: ((Date.now()) - (job.startedAt ?? job.createdAt)) / 1000 }) };
+    return {
+      jobId: job.id,
+      connector: job.connector,
+      label: job.label,
+      state: job.state,
+      model: job.model,
+      ...(job.finishedAt
+        ? { finishedAt: job.finishedAt }
+        : { elapsedSec: (Date.now() - (job.startedAt ?? job.createdAt)) / 1000 }),
+    };
   }
 
   async status(jobId?: string, verbose = false): Promise<unknown> {
     await this.initialize();
-    if (!jobId) return this.store.list().filter(job => !terminal(job) || job.reserved).slice(0, 100).map(job => this.summary(job));
+    if (!jobId)
+      return this.store
+        .list()
+        .filter(job => !terminal(job) || job.reserved)
+        .slice(0, 100)
+        .map(job => this.summary(job));
     const job = this.store.get(jobId);
     const exit = this.store.readExit(jobId);
     const finishedAt = (terminal(job) ? exit?.finishedAt : undefined) ?? job.finishedAt;
-    const activity = job.progressNote ?? stdoutActivity(this.connectorFor(job.connector), this.store, jobId);
+    const activity =
+      job.progressNote ?? stdoutActivity(this.connectorFor(job.connector), this.store, jobId);
     return {
-      ...(verbose ? { ...withoutId(job), stderr: this.tail(jobId, 'stderr'), events: this.publicEvents(jobId) } : {}),
-      ...(job.handoffFrom ? { handoffFrom: handoffSource(job.handoffFrom)!.kind === 'orchestrator' ? ORCHESTRATOR : job.handoffFrom } : {}),
-      jobId: job.id, connector: job.connector, label: job.label, state: job.state, reason: job.reason,
-      model: job.model, effort: job.effort, finishedAt, supersededBy: job.supersededBy, seq: job.seq ?? 0, capabilities: this.capabilities(job),
+      ...(verbose
+        ? {
+            ...withoutId(job),
+            stderr: this.tail(jobId, 'stderr'),
+            events: this.publicEvents(jobId),
+          }
+        : {}),
+      ...(job.handoffFrom
+        ? {
+            handoffFrom:
+              handoffSource(job.handoffFrom)!.kind === 'orchestrator'
+                ? ORCHESTRATOR
+                : job.handoffFrom,
+          }
+        : {}),
+      jobId: job.id,
+      connector: job.connector,
+      label: job.label,
+      state: job.state,
+      reason: job.reason,
+      model: job.model,
+      effort: job.effort,
+      finishedAt,
+      supersededBy: job.supersededBy,
+      seq: job.seq ?? 0,
+      capabilities: this.capabilities(job),
       elapsedSec: ((finishedAt ?? Date.now()) - (job.startedAt ?? job.createdAt)) / 1000,
-      awaitingInput: job.awaitingInput, pendingApproval: job.pendingApproval,
+      awaitingInput: job.awaitingInput,
+      pendingApproval: job.pendingApproval,
       ...(pauseNote(job) ? { pauseNote: pauseNote(job) } : {}),
       worktree: job.worktree?.path,
       lastActivity: activity.replace(/\s+/g, ' ').slice(0, 200),
     };
   }
 
-  async result(jobId: string, waitSec = 0, includeReasoning = false, options: { markCollected?: boolean } = {}) {
+  async result(
+    jobId: string,
+    waitSec = 0,
+    includeReasoning = false,
+    options: { markCollected?: boolean } = {}
+  ) {
     await this.initialize();
     const deadline = Date.now() + Math.min(10, Math.max(0, waitSec)) * 1000;
     let job = this.store.get(jobId);
@@ -1976,7 +2888,11 @@ export class JobManager {
     const final = await this.store.page(jobId, 'final', 0, 20000);
     let reasoningTail: string | undefined;
     if (includeReasoning) {
-      try { reasoningTail = readFileSync(this.store.path(jobId, 'reasoning'), 'utf8').slice(-4000); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      try {
+        reasoningTail = readFileSync(this.store.path(jobId, 'reasoning'), 'utf8').slice(-4000);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
     }
     const result = {
       ...(includeReasoning && reasoningTail ? { reasoningTail } : {}),
@@ -2002,7 +2918,8 @@ export class JobManager {
       final: final.text,
       truncated: final.total > 20000,
       finalPath: job.finalPath,
-      finishedAt: (terminal(job) ? this.store.readExit(jobId)?.finishedAt : undefined) ?? job.finishedAt,
+      finishedAt:
+        (terminal(job) ? this.store.readExit(jobId)?.finishedAt : undefined) ?? job.finishedAt,
       worktreeEscape: job.worktreeEscape,
       warning: job.worktreeEscape
         ? `Main checkout changed during this worktree job (may be unrelated): ${[...job.worktreeEscape.changed.slice(0, 5), ...(job.worktreeEscape.headMoved ? ['HEAD moved'] : [])].join(', ')}${job.worktreeEscape.changed.length > 5 ? `, +${job.worktreeEscape.changed.length - 5} more` : ''}.`
@@ -2015,13 +2932,19 @@ export class JobManager {
           ? undefined
           : compactDiagnostics(this.tail(jobId, 'stderr', 30), this.publicEvents(jobId, 30)),
     };
-    if (options.markCollected && !['queued', 'running'].includes(result.state)) this.markCollected(jobId);
+    if (options.markCollected && !['queued', 'running'].includes(result.state))
+      this.markCollected(jobId);
     return result;
   }
 
   private resumeLine(job: JobMeta) {
-    if (!job.sessionId || job.connector !== this.connector.id || !this.connector.resumeCommand) return undefined;
-    return { command: this.connector.resumeCommand(job.sessionId), sessionId: job.sessionId, cwd: job.cwd };
+    if (!job.sessionId || job.connector !== this.connector.id || !this.connector.resumeCommand)
+      return undefined;
+    return {
+      command: this.connector.resumeCommand(job.sessionId),
+      sessionId: job.sessionId,
+      cwd: job.cwd,
+    };
   }
 
   /** Called only after an explicit tool has successfully built its result. */
@@ -2035,9 +2958,17 @@ export class JobManager {
     this.store.get(jobId);
     const start = Math.max(0, Math.floor(offset));
     if (name === 'reasoning') {
-      try { statSync(this.store.path(jobId, name)); } catch (error) {
+      try {
+        statSync(this.store.path(jobId, name));
+      } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        return { text: '', offset: start, nextOffset: 0, total: 0, path: this.store.path(jobId, name) };
+        return {
+          text: '',
+          offset: start,
+          nextOffset: 0,
+          total: 0,
+          path: this.store.path(jobId, name),
+        };
       }
     }
     return this.store.page(jobId, name, start, Math.min(20000, Math.max(1, Math.floor(limit))));
@@ -2046,21 +2977,43 @@ export class JobManager {
   async cancel(jobId: string) {
     await this.initialize();
     const current = this.store.get(jobId);
-    if (!this.owns(current) && !terminal(current) && current.owner && (await ownerAlive(current.owner))) {
+    if (
+      !this.owns(current) &&
+      !terminal(current) &&
+      current.owner &&
+      (await ownerAlive(current.owner))
+    ) {
       // A queued or paused job has no process yet: any server may end it under the shared lock.
       const ended = await withLock(this.config.home, () => {
         const job = this.store.get(jobId);
         if (!((job.state === 'queued' && !job.reserved) || job.state === 'paused')) return false;
-        this.store.write({ ...job, state: 'killed', reserved: false, reason: 'cancelled', awaitingInput: undefined, resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() });
+        this.store.write({
+          ...job,
+          state: 'killed',
+          reserved: false,
+          reason: 'cancelled',
+          awaitingInput: undefined,
+          resetAt: undefined,
+          pauseModel: undefined,
+          finishedAt: Date.now(),
+        });
         return true;
       });
       if (ended) return this.status(jobId);
       // Another live server runs it: ask that server to stop it and wait for the stop.
-      const ack = await this.requestControl(jobId, { kind: 'stop' }, CONTROL_STOP_WAIT_MS, 'The owning server did not stop this job in time; check agent_status');
-      if (ack.status !== 'applied') throw new Error('The owning server did not stop this job in time; check agent_status');
+      const ack = await this.requestControl(
+        jobId,
+        { kind: 'stop' },
+        CONTROL_STOP_WAIT_MS,
+        'The owning server did not stop this job in time; check agent_status'
+      );
+      if (ack.status !== 'applied')
+        throw new Error('The owning server did not stop this job in time; check agent_status');
       return this.status(jobId);
     }
-    let active: { process: RunningProcess; finished: Promise<void>; cancelled: boolean } | undefined;
+    let active:
+      | { process: RunningProcess; finished: Promise<void>; cancelled: boolean }
+      | undefined;
     let retry: JobMeta | undefined;
     await withLock(this.config.home, () => {
       const job = this.store.get(jobId);
@@ -2069,13 +3022,25 @@ export class JobManager {
       // active entry lingers through its usage refresh; end the record itself so it cannot retry.
       if (job.state === 'paused' || (job.state === 'queued' && !job.reserved)) {
         this.store.save(
-          { ...job, state: 'killed', reserved: false, reason: 'cancelled', awaitingInput: undefined, resetAt: undefined, pauseModel: undefined, finishedAt: Date.now() },
+          {
+            ...job,
+            state: 'killed',
+            reserved: false,
+            reason: 'cancelled',
+            awaitingInput: undefined,
+            resetAt: undefined,
+            pauseModel: undefined,
+            finishedAt: Date.now(),
+          },
           this.owner
         );
         return;
       }
       if ((job.reason === 'kill-failed' || job.state === 'lost') && job.reserved) retry = job;
-      else { active = this.active.get(jobId); if (active) active.cancelled = true; }
+      else {
+        active = this.active.get(jobId);
+        if (active) active.cancelled = true;
+      }
       if (!active && !retry && !terminal(job)) {
         this.store.save(
           { ...job, state: 'killed', reserved: false, reason: 'cancelled', finishedAt: Date.now() },
@@ -2091,7 +3056,11 @@ export class JobManager {
           new Promise<never>((_, reject) => {
             deadline = setTimeout(
               () =>
-                reject(new Error(`kill-failed: termination did not complete within ${KILL_TIMEOUT_MS / 1000} seconds`)),
+                reject(
+                  new Error(
+                    `kill-failed: termination did not complete within ${KILL_TIMEOUT_MS / 1000} seconds`
+                  )
+                ),
               KILL_TIMEOUT_MS
             );
           }),
@@ -2133,8 +3102,11 @@ export class JobManager {
     } else {
       const target = this.connectorFor(agent);
       if (target) {
-        try { await target.refreshUsage?.(); }
-        catch (error) { this.logger.warn('Usage refresh failed', error); }
+        try {
+          await target.refreshUsage?.();
+        } catch (error) {
+          this.logger.warn('Usage refresh failed', error);
+        }
         const detected = await target.detect();
         if (!detected.available)
           throw new Error(
@@ -2143,10 +3115,17 @@ export class JobManager {
       }
     }
     const source = this.store.get(jobId);
-    const handoff = agent !== source.connector && !source.worktree?.removed ? await this.failoverText(source) : '';
+    const handoff =
+      agent !== source.connector && !source.worktree?.removed
+        ? await this.failoverText(source)
+        : '';
     const result = await withLock(this.config.home, () => {
       const original = this.store.get(jobId);
-      if (!['paused', 'lost', 'failed'].includes(original.state) && !(original.state === 'killed' && original.reason === 'stalled') && !(original.state === 'completed' && original.verify?.passed === false))
+      if (
+        !['paused', 'lost', 'failed'].includes(original.state) &&
+        !(original.state === 'killed' && original.reason === 'stalled') &&
+        !(original.state === 'completed' && original.verify?.passed === false)
+      )
         throw new Error('Only paused, lost, failed or stalled jobs can be requeued');
       if (original.reserved)
         throw new Error(
@@ -2179,7 +3158,12 @@ export class JobManager {
         // A native session belongs to one CLI; another connector must start fresh.
         resumeSession: agent === original.connector ? original.resumeSession : undefined,
         ownSession: agent === original.connector ? ownSession(original) : true,
-        transport: agent === original.connector ? original.transport : (this.config.connectors[agent]?.defaultTransport ?? this.connectorFor(agent)?.defaultTransport ?? 'exec'),
+        transport:
+          agent === original.connector
+            ? original.transport
+            : (this.config.connectors[agent]?.defaultTransport ??
+              this.connectorFor(agent)?.defaultTransport ??
+              'exec'),
         orphanPreserved: undefined,
         pendingApproval: undefined,
         awaitingInput: undefined,
@@ -2207,17 +3191,39 @@ export class JobManager {
       if (handoff) meta.handoffFrom = original.id;
       meta.pauseCleared = false;
       const targetConnector = this.connectorFor(agent);
-      Object.assign(meta, targetConnector?.normalizeOptions?.({ model: this.selectModel(meta.model, agent), effort: meta.effort }));
+      Object.assign(
+        meta,
+        targetConnector?.normalizeOptions?.({
+          model: this.selectModel(meta.model, agent),
+          effort: meta.effort,
+        })
+      );
       // Stamp after normalization so the usage key carries the target connector's model and effort.
       meta.usage = stampUsage(this.config.home, this.usagePools, meta, original.usage?.category);
       targetConnector?.validateLaunch?.(meta);
       meta.manualRequeue = true;
       meta.requeuedFrom = original.id;
-      this.store.create(meta, handoff + this.withSteers(jobId, handoff ? stripHandoff(this.store.read(jobId, 'prompt')) : this.store.read(jobId, 'prompt')));
+      this.store.create(
+        meta,
+        handoff +
+          this.withSteers(
+            jobId,
+            handoff
+              ? stripHandoff(this.store.read(jobId, 'prompt'))
+              : this.store.read(jobId, 'prompt')
+          )
+      );
       // Publishing the replacement and suppressing the original's retry are one critical section.
       if (original.state === 'paused') this.supersede(original, id);
       this.supersedeQuotaPaused(original, id);
-      return { jobId: id, state: meta.state, model: meta.model, effort: meta.effort, capabilities: this.capabilities(meta), warning: this.launchWarning(meta) };
+      return {
+        jobId: id,
+        state: meta.state,
+        model: meta.model,
+        effort: meta.effort,
+        capabilities: this.capabilities(meta),
+        warning: this.launchWarning(meta),
+      };
     });
     void this.pump().catch(error => this.logger.warn('Job queue error', error));
     return result;
@@ -2235,14 +3241,20 @@ export class JobManager {
       if (job.state === 'running' || job.reserved || job.state === 'queued')
         throw new Error('Wait for the job to stop before collecting its worktree');
       if (job.connector !== this.connector.id || (!this.owns(job) && !terminal(job)))
-        throw new Error('Only the same connector can collect a terminal job; non-terminal jobs require the owning server');
+        throw new Error(
+          'Only the same connector can collect a terminal job; non-terminal jobs require the owning server'
+        );
       // Requeue copies the worktree reference, so every job that points at it must be idle.
       // A paused job that was requeued will never resume and does not count.
-      const busy = this.store.list().find(
-        other =>
-          other.id !== job.id && other.worktree?.path === job.worktree!.path &&
-          (other.reserved || (!terminal(other) && !(other.state === 'paused' && other.pauseCleared)))
-      );
+      const busy = this.store
+        .list()
+        .find(
+          other =>
+            other.id !== job.id &&
+            other.worktree?.path === job.worktree!.path &&
+            (other.reserved ||
+              (!terminal(other) && !(other.state === 'paused' && other.pauseCleared)))
+        );
       if (busy)
         throw new Error(`Job ${busy.id} still uses this worktree; wait for it to stop first`);
       if ((await this.liveCollects(true)).has(job.worktree.path))
@@ -2250,7 +3262,16 @@ export class JobManager {
       mark.path = job.worktree.path;
       mark.file = this.collectMark(mark.path);
       mkdirPrivate(dirname(mark.file));
-      atomicWrite(mark.file, JSON.stringify({ path: mark.path, jobId, owner: this.owner, token: mark.token, ts: Date.now() }));
+      atomicWrite(
+        mark.file,
+        JSON.stringify({
+          path: mark.path,
+          jobId,
+          owner: this.owner,
+          token: mark.token,
+          ts: Date.now(),
+        })
+      );
       collectClaims.set(mark.file, mark.token);
       return job;
     });
@@ -2259,15 +3280,31 @@ export class JobManager {
       const root = worktree.root;
       const start = Date.now();
       const before = await mainCheckoutState(root, this.config.home).catch(() => undefined);
-      const result = await collectWorktree(worktree, this.store.path(jobId, 'patch'), remove, this.config.home);
-      if (result.gitDirTampered && result.warning) this.logger.warn(`Job ${jobId}: ${result.warning}`);
-      const after = before && await mainCheckoutState(root, this.config.home, Object.keys(before.entries)).catch(() => undefined);
+      const result = await collectWorktree(
+        worktree,
+        this.store.path(jobId, 'patch'),
+        remove,
+        this.config.home
+      );
+      if (result.gitDirTampered && result.warning)
+        this.logger.warn(`Job ${jobId}: ${result.warning}`);
+      const after =
+        before &&
+        (await mainCheckoutState(root, this.config.home, Object.keys(before.entries)).catch(
+          () => undefined
+        ));
       return await withLock(this.config.home, async () => {
         if (before && after) {
           const diff = diffMainCheckout(before, after);
           if (diff.changed.length || diff.headMoved) {
             const horizon = start - 7 * 86400000;
-            atomicWrite(this.collectWindows, JSON.stringify([...this.readWindows().filter(window => window.end > horizon), { start, end: Date.now(), root, ...diff }]));
+            atomicWrite(
+              this.collectWindows,
+              JSON.stringify([
+                ...this.readWindows().filter(window => window.end > horizon),
+                { start, end: Date.now(), root, ...diff },
+              ])
+            );
           }
         }
         // Re-read: other fields may have changed while the git calls ran; only the worktree is ours.
@@ -2290,8 +3327,13 @@ export class JobManager {
       if (collectClaims.get(mark.file) === mark.token) collectClaims.delete(mark.file);
       // Remove only this claim's marker; a failed unlink (a scanner holding the file) is retried by the next reap.
       try {
-        if ((JSON.parse(readFileSync(mark.file, 'utf8')) as { token?: string }).token === mark.token) unlinkSync(mark.file);
-      } catch { /* Reaped, never written, or reaped later. */ }
+        if (
+          (JSON.parse(readFileSync(mark.file, 'utf8')) as { token?: string }).token === mark.token
+        )
+          unlinkSync(mark.file);
+      } catch {
+        /* Reaped, never written, or reaped later. */
+      }
     }
   }
 

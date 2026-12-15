@@ -9,7 +9,12 @@ import type { UnifiedTool } from './registry.js';
 export type ConnectorState = 'ready' | 'needs_login' | 'cli_missing' | 'cli_unusable' | 'error';
 
 /** Turns a detection result into one explicit state with the next step for the user. */
-export function describeState({ id, loginHint }: Pick<Connector, 'id' | 'loginHint'>, available: boolean, detected: ConnectorDetectState | undefined, reason?: string) {
+export function describeState(
+  { id, loginHint }: Pick<Connector, 'id' | 'loginHint'>,
+  available: boolean,
+  detected: ConnectorDetectState | undefined,
+  reason?: string
+) {
   const state: ConnectorState = available ? 'ready' : (detected ?? 'error');
   const nextStep =
     state === 'ready'
@@ -37,13 +42,21 @@ export async function buildHealthStatus(
         defaultModel?: string;
         reviewModel?: string;
       };
-      const capabilities = connector.capabilitiesFor?.({ transport: settings?.defaultTransport ?? connector.defaultTransport }) ?? connector.capabilities;
+      const capabilities =
+        connector.capabilitiesFor?.({
+          transport: settings?.defaultTransport ?? connector.defaultTransport,
+        }) ?? connector.capabilities;
       try {
         const detected = await connector.detect({ explicit: true });
         const jobsEnabled = settings?.enabled !== false;
         if (!detected.available && jobsEnabled)
           issues.push(`${entry.id}: ${detected.reason ?? 'CLI unavailable'}`);
-        const described = describeState(connector, detected.available, detected.state, detected.reason);
+        const described = describeState(
+          connector,
+          detected.available,
+          detected.state,
+          detected.reason
+        );
         return [
           entry.id,
           {
@@ -55,7 +68,10 @@ export async function buildHealthStatus(
               described.state === 'ready' ? true : described.state === 'needs_login' ? false : null,
             launchable: detected.available && jobsEnabled,
             models: await connector.models(),
-            reviewModel: settings?.reviewModel ?? registryReviewModel(config.home, entry.id) ?? connector.reviewModel,
+            reviewModel:
+              settings?.reviewModel ??
+              registryReviewModel(config.home, entry.id) ??
+              connector.reviewModel,
             defaultModel: settings?.defaultModel ?? connector.defaultModel ?? null,
             jobsEnabled: settings?.enabled !== false,
           },
@@ -90,7 +106,9 @@ export async function buildHealthStatus(
     status,
     summary: Object.entries(reports).map(([id, report]) => {
       const r = report as { state: string; message: string; nextStep?: string };
-      return r.state === 'ready' ? `${id}: ready` : `${id}: ${r.state}: ${r.message}${r.nextStep ? ` ${r.nextStep}` : ''}`;
+      return r.state === 'ready'
+        ? `${id}: ready`
+        : `${id}: ${r.state}: ${r.message}${r.nextStep ? ` ${r.nextStep}` : ''}`;
     }),
     connectors: reports,
     issues,
@@ -105,7 +123,10 @@ export const healthTool: UnifiedTool = {
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   execute: async () => {
     try {
-      const health = { ...(await buildHealthStatus()), client: clientInfo(id => connectors.find(entry => entry.id === id)?.prefix) };
+      const health = {
+        ...(await buildHealthStatus()),
+        client: clientInfo(id => connectors.find(entry => entry.id === id)?.prefix),
+      };
       return { text: JSON.stringify(health), structuredContent: health };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

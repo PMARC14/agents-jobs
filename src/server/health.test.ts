@@ -45,9 +45,15 @@ test('health reports detection, model IDs and effective job configuration with f
       jobsEnabled: false,
     });
     writeFileSync(join(f.home, 'config.json'), '{}');
-    writeFileSync(join(f.home, 'models.json'), JSON.stringify({ categories: { 'frontier-review': { agy: ['registry-review', 'second'] } } }));
+    writeFileSync(
+      join(f.home, 'models.json'),
+      JSON.stringify({ categories: { 'frontier-review': { agy: ['registry-review', 'second'] } } })
+    );
     const fromRegistry = await buildHealthStatus([entry], readConfig({ AGENTS_JOBS_HOME: f.home }));
-    assert.equal((fromRegistry.connectors.agy as { reviewModel?: string }).reviewModel, 'registry-review');
+    assert.equal(
+      (fromRegistry.connectors.agy as { reviewModel?: string }).reviewModel,
+      'registry-review'
+    );
     assert.deepEqual(await connector.health(), {
       available: true,
       exe: 'fake-agy',
@@ -127,8 +133,12 @@ test('health ignores missing CLIs: only claude installed and ready is healthy', 
         state: 'cli_missing' as const,
         reason: `${entry.id} CLI not found`,
       }));
-    for (const entry of [claude, codex, agy]) t.mock.method(entry.connector, 'models', async () => []);
-    const status = await buildHealthStatus([claude, codex, agy], readConfig({ AGENTS_JOBS_HOME: f.home }));
+    for (const entry of [claude, codex, agy])
+      t.mock.method(entry.connector, 'models', async () => []);
+    const status = await buildHealthStatus(
+      [claude, codex, agy],
+      readConfig({ AGENTS_JOBS_HOME: f.home })
+    );
     assert.equal(status.status, 'healthy');
     assert.equal(status.issues.length, 2);
     assert.ok(status.summary.some(line => line.startsWith('codex: cli_missing')));
@@ -194,7 +204,10 @@ test('health ignores disabled connectors and is unhealthy only when none is laun
     }));
     t.mock.method(codex.connector, 'models', async () => []);
     t.mock.method(agy.connector, 'models', async () => []);
-    const detect = t.mock.method(codex.connector, 'detect', async () => ({ available: true, exe: 'fake' }));
+    const detect = t.mock.method(codex.connector, 'detect', async () => ({
+      available: true,
+      exe: 'fake',
+    }));
     const config = readConfig({ AGENTS_JOBS_HOME: f.home });
     const ok = await buildHealthStatus([codex, agy], config);
     assert.equal(ok.status, 'healthy');

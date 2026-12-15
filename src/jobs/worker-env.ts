@@ -68,7 +68,11 @@ const DENIED_PREFIXES = [
   'npm_package_',
 ] as const;
 
-function findEnv(env: NodeJS.ProcessEnv, name: string, caseInsensitive: boolean): string | undefined {
+function findEnv(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  caseInsensitive: boolean
+): string | undefined {
   if (!caseInsensitive) return env[name];
   const target = name.toLowerCase();
   for (const [key, value] of Object.entries(env)) {

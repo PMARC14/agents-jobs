@@ -10,10 +10,10 @@ If private reporting is unavailable, open a minimal public issue that asks for a
 
 ## Supported versions
 
-| Branch / Release | Supported |
-| --- | --- |
-| Latest `main` | Yes |
-| Older commits and forks | No |
+| Branch / Release        | Supported |
+| ----------------------- | --------- |
+| Latest `main`           | Yes       |
+| Older commits and forks | No        |
 
 ## Execution boundaries
 

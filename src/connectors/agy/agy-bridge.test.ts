@@ -34,9 +34,13 @@ function expectedFnmNodePath(execPath: string, fnmDir: string | undefined): stri
   if (!fnmDir) return null;
   const versionsDir = resolve(fnmDir, 'node-versions') + sep;
   const underFnm =
-    /[\\/]fnm_multishells[\\/]/i.test(execPath) || resolve(execPath).toLowerCase().startsWith(versionsDir.toLowerCase());
+    /[\\/]fnm_multishells[\\/]/i.test(execPath) ||
+    resolve(execPath).toLowerCase().startsWith(versionsDir.toLowerCase());
   if (!underFnm) return null;
-  for (const candidate of [join(fnmDir, 'aliases', 'default', 'node.exe'), join(fnmDir, 'aliases', 'default', 'bin', 'node')]) {
+  for (const candidate of [
+    join(fnmDir, 'aliases', 'default', 'node.exe'),
+    join(fnmDir, 'aliases', 'default', 'bin', 'node'),
+  ]) {
     try {
       if (statSync(candidate).isFile()) return resolve(candidate);
     } catch {
@@ -75,7 +79,10 @@ function expectedNodePath(execPath = process.execPath, env = process.env): strin
   return execPath;
 }
 
-function envWithPrependedPath(dir: string, extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+function envWithPrependedPath(
+  dir: string,
+  extra: Record<string, string | undefined> = {}
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   let currentPath = '';
   for (const [key, value] of Object.entries(process.env)) {
@@ -152,7 +159,10 @@ test('global bridge installer leaves unrelated servers alone, even under pre-ren
     });
   const servers = {
     other: { command: 'user-command' },
-    old_repo: { command: 'node', args: [`C:\\Users\\test\\Git\\${oldRepo}\\dist\\bridge\\agent-bridge.js`] },
+    old_repo: {
+      command: 'node',
+      args: [`C:\\Users\\test\\Git\\${oldRepo}\\dist\\bridge\\agent-bridge.js`],
+    },
     old_home: { command: `C:/Users/test/.${oldRepo}/bridge/agent-bridge.js`, args: [] },
   };
   const seed = () => writeFileSync(config, JSON.stringify({ mcpServers: servers }));
@@ -161,7 +171,10 @@ test('global bridge installer leaves unrelated servers alone, even under pre-ren
     assert.equal(run().status, 0);
     const { agent_bridge: bridge, ...rest } = JSON.parse(readFileSync(config, 'utf8')).mcpServers;
     assert.deepEqual(rest, servers);
-    assert.equal(bridge.args[0], fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url)));
+    assert.equal(
+      bridge.args[0],
+      fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url))
+    );
     seed();
     assert.equal(run('--uninstall').status, 0);
     assert.deepEqual(JSON.parse(readFileSync(config, 'utf8')).mcpServers, servers);
@@ -183,7 +196,10 @@ test('global bridge installer never overwrites or removes an agent_bridge entry 
   mkdirSync(join(dir, 'else'));
   writeFileSync(foreignBridge, '');
   const seeded = JSON.stringify({
-    mcpServers: { agent_bridge: { command: 'node', args: [foreignBridge] }, other: { command: 'user-command' } },
+    mcpServers: {
+      agent_bridge: { command: 'node', args: [foreignBridge] },
+      other: { command: 'user-command' },
+    },
   });
   try {
     writeFileSync(config, seeded);
@@ -192,7 +208,10 @@ test('global bridge installer never overwrites or removes an agent_bridge entry 
     assert.match(result.stderr, /agent_bridge MCP entry that does not run this checkout/);
     assert.match(result.stderr, /else[\\/]bridge\.js/);
     assert.equal(readFileSync(config, 'utf8'), seeded);
-    assert.equal(readdirSync(dir).some(name => name.includes('.backup-')), false);
+    assert.equal(
+      readdirSync(dir).some(name => name.includes('.backup-')),
+      false
+    );
     result = run('--uninstall');
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Kept an agent_bridge entry/);
@@ -214,7 +233,15 @@ test('global bridge installer replaces an agent_bridge entry whose target file n
     });
   const stale = join(dir, 'moved-checkout', 'dist', 'bridge', 'agent-bridge.js');
   try {
-    writeFileSync(config, JSON.stringify({ mcpServers: { agent_bridge: { command: 'node', args: [stale] }, other: { command: 'user-command' } } }));
+    writeFileSync(
+      config,
+      JSON.stringify({
+        mcpServers: {
+          agent_bridge: { command: 'node', args: [stale] },
+          other: { command: 'user-command' },
+        },
+      })
+    );
     // Uninstall leaves a stale entry alone: it is not provably ours.
     let result = run('--uninstall');
     assert.equal(result.status, 0, result.stderr);
@@ -223,7 +250,10 @@ test('global bridge installer replaces an agent_bridge entry whose target file n
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Replacing a stale agent_bridge entry/);
     const servers = JSON.parse(readFileSync(config, 'utf8')).mcpServers;
-    assert.equal(servers.agent_bridge.args[0], fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url)));
+    assert.equal(
+      servers.agent_bridge.args[0],
+      fileURLToPath(new URL('../../bridge/agent-bridge.js', import.meta.url))
+    );
     assert.deepEqual(servers.other, { command: 'user-command' });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -414,7 +444,11 @@ if (process.platform === 'win32') {
     const symlinkDir = join(dir, 'nvm-symlink');
     const dotNodejsDir = join(dir, '.nodejs');
     const junctions: string[] = [];
-    const runWith = (nodeDir: string, extra: Record<string, string | undefined>, ...args: string[]) =>
+    const runWith = (
+      nodeDir: string,
+      extra: Record<string, string | undefined>,
+      ...args: string[]
+    ) =>
       spawn.sync(bash, [installer, ...args], {
         env: envWithPrependedPath(nodeDir, { AGY_MCP_CONFIG_PATH: config, ...extra }),
         encoding: 'utf8',
@@ -467,21 +501,37 @@ if (process.platform === 'win32') {
       symlinkSync(dirname(process.execPath), fnmVersionDir, 'junction');
       junctions.push(fnmVersionDir);
       writeFileSync(join(fnmDir, 'aliases', 'default', 'node.exe'), '');
-      result = runWith(fnmVersionDir, { NVM_SYMLINK: undefined, FNM_DIR: fnmDir }, '--with-orchestrator');
+      result = runWith(
+        fnmVersionDir,
+        { NVM_SYMLINK: undefined, FNM_DIR: fnmDir },
+        '--with-orchestrator'
+      );
       assert.equal(result.status, 0, result.stderr);
       installed = JSON.parse(readFileSync(config, 'utf8'));
-      assert.equal(installed.mcpServers.agent_bridge.command, join(fnmDir, 'aliases', 'default', 'node.exe'));
-      assert.equal(installed.mcpServers.agents.command, join(fnmDir, 'aliases', 'default', 'node.exe'));
+      assert.equal(
+        installed.mcpServers.agent_bridge.command,
+        join(fnmDir, 'aliases', 'default', 'node.exe')
+      );
+      assert.equal(
+        installed.mcpServers.agents.command,
+        join(fnmDir, 'aliases', 'default', 'node.exe')
+      );
       // FNM_DIR unset: fnm's default location under APPDATA is found.
       result = runWith(fnmVersionDir, { NVM_SYMLINK: undefined, FNM_DIR: undefined, APPDATA: dir });
       assert.equal(result.status, 0, result.stderr);
       installed = JSON.parse(readFileSync(config, 'utf8'));
-      assert.equal(installed.mcpServers.agent_bridge.command, join(fnmDir, 'aliases', 'default', 'node.exe'));
+      assert.equal(
+        installed.mcpServers.agent_bridge.command,
+        join(fnmDir, 'aliases', 'default', 'node.exe')
+      );
       unlinkSync(join(fnmDir, 'aliases', 'default', 'node.exe'));
       result = runWith(fnmVersionDir, { NVM_SYMLINK: undefined, FNM_DIR: fnmDir });
       assert.equal(result.status, 0, result.stderr);
       installed = JSON.parse(readFileSync(config, 'utf8'));
-      assert.equal(installed.mcpServers.agent_bridge.command, realpathSync(join(fnmVersionDir, 'node.exe')));
+      assert.equal(
+        installed.mcpServers.agent_bridge.command,
+        realpathSync(join(fnmVersionDir, 'node.exe'))
+      );
     } finally {
       for (const junction of junctions) {
         try {

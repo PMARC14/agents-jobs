@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import spawn from 'cross-spawn';
@@ -10,10 +19,29 @@ function project() {
   mkdirSync(join(root, 'scripts'));
   mkdirSync(join(root, 'src'));
   copyFileSync(resolve('scripts/build.mjs'), join(root, 'scripts', 'build.mjs'));
-  writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: { outDir: 'dist', rootDir: 'src', module: 'nodenext', target: 'es2022', skipLibCheck: true, types: [] }, include: ['src'] }));
+  writeFileSync(
+    join(root, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        outDir: 'dist',
+        rootDir: 'src',
+        module: 'nodenext',
+        target: 'es2022',
+        skipLibCheck: true,
+        types: [],
+      },
+      include: ['src'],
+    })
+  );
   writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 1;\n');
   symlinkSync(resolve('node_modules'), join(root, 'node_modules'), 'junction');
-  const build = () => spawn.sync(process.execPath, [join(root, 'scripts', 'build.mjs')], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+  const build = () =>
+    spawn.sync(process.execPath, [join(root, 'scripts', 'build.mjs')], {
+      cwd: root,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 120000,
+    });
   return { root, build, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 

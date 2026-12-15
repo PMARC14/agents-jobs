@@ -35,9 +35,13 @@ export type JobFile = keyof typeof files;
 export const terminal = (job: JobMeta) =>
   ['completed', 'failed', 'killed', 'lost'].includes(job.state);
 /** The one place a quota pause is explained to callers: until when, the re-check cadence, and the override. */
-export function pauseNote(job: Pick<JobMeta, 'state' | 'reason' | 'resetAt' | 'pauseCleared'>): string | undefined {
+export function pauseNote(
+  job: Pick<JobMeta, 'state' | 'reason' | 'resetAt' | 'pauseCleared'>
+): string | undefined {
   if (job.state !== 'paused' || job.reason !== 'usage_limit' || job.pauseCleared) return undefined;
-  const until = job.resetAt ? `until ${new Date(job.resetAt).toLocaleString()}` : 'until the usage limit resets (reset time unknown)';
+  const until = job.resetAt
+    ? `until ${new Date(job.resetAt).toLocaleString()}`
+    : 'until the usage limit resets (reset time unknown)';
   return `Paused by a usage limit ${until}; usage is re-checked every 5 minutes; agent_retry starts it now.`;
 }
 export const sameOwner = (a: Owner | undefined, b: Owner) =>
@@ -92,17 +96,45 @@ export interface ExitSentinel {
 }
 
 export function failureReason(job: JobMeta): FailureReason | undefined {
-  if (job.state === 'queued' || job.state === 'running' || (job.state === 'paused' && job.reason === 'question_expired')) return undefined;
+  if (
+    job.state === 'queued' ||
+    job.state === 'running' ||
+    (job.state === 'paused' && job.reason === 'question_expired')
+  )
+    return undefined;
   if (job.verify && !job.verify.passed && job.state === 'completed') return 'verify_failed';
   if (job.state === 'completed') return undefined;
-  const reasons: Record<string, FailureReason> = { usage_limit: 'quota_exhausted', timeout: 'timeout', cancelled: 'cancelled', stalled: 'stalled', 'kill-failed': 'kill_failed', owner_gone: 'lost', no_result: 'cli_error', superseded: 'superseded', approval_hook_inactive: 'approval_hook_inactive', sample_error: 'cli_error' };
+  const reasons: Record<string, FailureReason> = {
+    usage_limit: 'quota_exhausted',
+    timeout: 'timeout',
+    cancelled: 'cancelled',
+    stalled: 'stalled',
+    'kill-failed': 'kill_failed',
+    owner_gone: 'lost',
+    no_result: 'cli_error',
+    superseded: 'superseded',
+    approval_hook_inactive: 'approval_hook_inactive',
+    sample_error: 'cli_error',
+  };
   const known = reasons[job.reason ?? ''] ?? (job.state === 'lost' ? 'lost' : undefined);
   if (known) return known;
-  if (/\b(?:sign[-_ ]?in|log[-_ ]?in|auth|auth(?:enticat|oriz)\w*|unauthori[sz]ed|credentials|api[-_ ]?key)\b/i.test(job.error ?? '')) return 'auth';
+  if (
+    /\b(?:sign[-_ ]?in|log[-_ ]?in|auth|auth(?:enticat|oriz)\w*|unauthori[sz]ed|credentials|api[-_ ]?key)\b/i.test(
+      job.error ?? ''
+    )
+  )
+    return 'auth';
   return 'cli_error';
 }
 
-function fstatSize(path: string): number { const fd = openSync(path, 'r'); try { return fstatSync(fd).size; } finally { closeSync(fd); } }
+function fstatSize(path: string): number {
+  const fd = openSync(path, 'r');
+  try {
+    return fstatSync(fd).size;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 // Only observable job events advance seq; output/progress writes and input removal do not.
 function startsEvent(job: JobMeta, previous?: JobMeta): boolean {
@@ -111,11 +143,13 @@ function startsEvent(job: JobMeta, previous?: JobMeta): boolean {
   if (job.state !== 'running') return false;
   // Answering one of several pending inputs leaves the rest as a new event; a watch already claimed the old seq.
   const pending = (item: JobMeta) => (item.awaitingInput ? 1 : 0) + (item.pendingApproval ? 1 : 0);
-  if (previous?.state === 'running' && pending(job) > 0 && pending(job) < pending(previous)) return true;
+  if (previous?.state === 'running' && pending(job) > 0 && pending(job) < pending(previous))
+    return true;
   return !!(
     (job.awaitingInput && job.awaitingInput.qid !== previous?.awaitingInput?.qid) ||
-    (job.pendingApproval && (job.pendingApproval.id !== previous?.pendingApproval?.id ||
-      job.pendingApproval.requestedAt !== previous?.pendingApproval?.requestedAt))
+    (job.pendingApproval &&
+      (job.pendingApproval.id !== previous?.pendingApproval?.id ||
+        job.pendingApproval.requestedAt !== previous?.pendingApproval?.requestedAt))
   );
 }
 
@@ -134,12 +168,13 @@ export class JobStore {
     mkdirPrivate(join(home, 'jobs'));
     tightenHome(home);
     let listeners = listenersByHome.get(home);
-    if (!listeners) listenersByHome.set(home, listeners = new Set());
+    if (!listeners) listenersByHome.set(home, (listeners = new Set()));
     this.listeners = listeners;
   }
 
   dir(id: string): string {
-    if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new JobError('invalid_arguments', `Invalid jobId: ${id}`);
+    if (!/^[a-zA-Z0-9-]+$/.test(id))
+      throw new JobError('invalid_arguments', `Invalid jobId: ${id}`);
     return join(this.home, 'jobs', id);
   }
 
@@ -157,8 +192,13 @@ export class JobStore {
   readExit(id: string): ExitSentinel | undefined {
     try {
       const value = JSON.parse(readFileSync(join(this.dir(id), 'exit.json'), 'utf8'));
-      return ['completed', 'failed', 'killed'].includes(value?.state) && Number.isFinite(value.finishedAt) ? value : undefined;
-    } catch { return undefined; }
+      return ['completed', 'failed', 'killed'].includes(value?.state) &&
+        Number.isFinite(value.finishedAt)
+        ? value
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -195,7 +235,8 @@ export class JobStore {
       if (meta.id !== id) throw new JobError('unknown_job', `Unknown jobId: ${id}`);
       return meta;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new JobError('unknown_job', `Unknown jobId: ${id}`);
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+        throw new JobError('unknown_job', `Unknown jobId: ${id}`);
       throw error;
     }
   }
@@ -253,14 +294,26 @@ export class JobStore {
     }
     meta.seq = (current?.seq ?? meta.seq ?? 0) + (startsEvent(meta, current) ? 1 : 0);
     if ((meta.state === 'queued' || meta.state === 'running') && previous !== meta.state) {
-      for (const marker of ['woken', 'collected']) rmSync(join(this.dir(meta.id), marker), { force: true });
+      for (const marker of ['woken', 'collected'])
+        rmSync(join(this.dir(meta.id), marker), { force: true });
     }
     meta.failureReason = failureReason(meta);
     if (meta.state === 'queued' || meta.state === 'running') meta.partial = undefined;
     else {
       const final = readFileSync(this.path(meta.id, 'final'), 'utf8').trim();
-      const output = ['stdout', 'stderr'].some(name => { try { return fstatSize(this.path(meta.id, name as 'stdout' | 'stderr')) > 0; } catch { return false; } });
-      meta.partial = ((!final && output) || meta.reason === 'timeout' || (meta.state === 'killed' && !!meta.startedAt && meta.reason !== 'superseded')) ? true : undefined;
+      const output = ['stdout', 'stderr'].some(name => {
+        try {
+          return fstatSize(this.path(meta.id, name as 'stdout' | 'stderr')) > 0;
+        } catch {
+          return false;
+        }
+      });
+      meta.partial =
+        (!final && output) ||
+        meta.reason === 'timeout' ||
+        (meta.state === 'killed' && !!meta.startedAt && meta.reason !== 'superseded')
+          ? true
+          : undefined;
     }
     meta.updatedAt = Date.now();
     peekCache.delete(this.home);
@@ -312,7 +365,12 @@ export class JobStore {
     return { text, offset, nextOffset: Math.min(offset + text.length, total), total, path };
   }
 
-  tail(id: string, name: 'stdout' | 'stderr' | 'reasoning' | 'notes', count: number, completeLines = false): string {
+  tail(
+    id: string,
+    name: 'stdout' | 'stderr' | 'reasoning' | 'notes',
+    count: number,
+    completeLines = false
+  ): string {
     const fd = openSync(this.path(id, name), 'r');
     try {
       const size = fstatSync(fd).size;
@@ -357,15 +415,21 @@ export class JobStore {
     for (const file of readdirSync(tasks)) {
       if (!/^[a-zA-Z0-9-]+\.[0-9a-f-]{36}\.tmp$/.test(file)) continue;
       try {
-        if (now - statSync(join(tasks, file)).mtimeMs > STALE_TASK_TMP_MS) rmSync(join(tasks, file), { force: true });
-      } catch { /* Gone already. */ }
+        if (now - statSync(join(tasks, file)).mtimeMs > STALE_TASK_TMP_MS)
+          rmSync(join(tasks, file), { force: true });
+      } catch {
+        /* Gone already. */
+      }
     }
     if (!pruned.size) return removed;
     for (const file of readdirSync(tasks)) {
       if (file.endsWith('.json')) {
         let jobId: string;
-        try { jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId; }
-        catch { continue; }
+        try {
+          jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId;
+        } catch {
+          continue;
+        }
         if (pruned.has(jobId)) {
           rmSync(join(tasks, file), { force: true });
           rmSync(join(tasks, `${file.slice(0, -5)}.terminal`), { force: true });
@@ -373,8 +437,9 @@ export class JobStore {
       } else if (file.endsWith('.terminal')) {
         const id = file.slice(0, -'.terminal'.length);
         let jobId: string | undefined;
-        try { jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId; }
-        catch {}
+        try {
+          jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId;
+        } catch {}
         if ((jobId && pruned.has(jobId)) || !existsSync(join(tasks, `${id}.json`)))
           rmSync(join(tasks, file), { force: true });
       }

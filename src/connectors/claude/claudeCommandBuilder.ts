@@ -20,7 +20,15 @@ export const claudeUserLine = (text: string): string =>
 
 const SHELL_TOOLS = ['Bash', 'PowerShell'];
 // Agent (formerly Task) starts subagents, which read workers must not do.
-const READ_DENIED_TOOLS = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Agent', 'Task', ...SHELL_TOOLS];
+const READ_DENIED_TOOLS = [
+  'Edit',
+  'MultiEdit',
+  'Write',
+  'NotebookEdit',
+  'Agent',
+  'Task',
+  ...SHELL_TOOLS,
+];
 
 /**
  * Arguments after the executable. The prompt goes on stdin, not argv. With on-request approvals,
@@ -31,12 +39,18 @@ export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
   const ask = opts.approvals === 'on-request' && opts.mode !== 'full';
   const args = [
     '-p',
-    '--input-format', 'stream-json',
-    '--output-format', 'stream-json',
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
     '--verbose',
-    '--settings', JSON.stringify({ disableAllHooks: true }),
-    ...(ask ? ['--permission-prompts', 'host', '--permission-prompt-tool', APPROVAL_TOOL] : ['--permission-prompts', 'none']),
-    '--mcp-config', opts.mcpConfigPath,
+    '--settings',
+    JSON.stringify({ disableAllHooks: true }),
+    ...(ask
+      ? ['--permission-prompts', 'host', '--permission-prompt-tool', APPROVAL_TOOL]
+      : ['--permission-prompts', 'none']),
+    '--mcp-config',
+    opts.mcpConfigPath,
     '--strict-mcp-config',
   ];
   if (opts.model) args.push('--model', opts.model);
@@ -47,14 +61,23 @@ export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
       // the allowed bridge tools and denies the rest; the explicit deny list (which beats allow) keeps edits and
       // shell out of read mode, matching agy. With on-request, default mode sends other prompts to the orchestrator.
       args.push(
-        '--permission-mode', ask ? 'default' : 'dontAsk',
-        '--disallowedTools', ...READ_DENIED_TOOLS,
-        '--allowedTools', ...BRIDGE_TOOLS
+        '--permission-mode',
+        ask ? 'default' : 'dontAsk',
+        '--disallowedTools',
+        ...READ_DENIED_TOOLS,
+        '--allowedTools',
+        ...BRIDGE_TOOLS
       );
       break;
     case 'write':
     case 'trusted':
-      args.push('--permission-mode', 'acceptEdits', '--allowedTools', ...SHELL_TOOLS, ...BRIDGE_TOOLS);
+      args.push(
+        '--permission-mode',
+        'acceptEdits',
+        '--allowedTools',
+        ...SHELL_TOOLS,
+        ...BRIDGE_TOOLS
+      );
       break;
     case 'full':
       args.push('--dangerously-skip-permissions');
@@ -80,7 +103,11 @@ export function bridgeMcpConfig(opts: {
       agent_bridge: {
         command: opts.nodePath,
         args: [opts.bridgeEntry],
-        env: { AGENTS_JOBS_HOME: opts.home, AGENT_JOB_ID: opts.jobId, ...(opts.approvals ? { AGENTS_JOBS_APPROVALS: '1' } : {}) },
+        env: {
+          AGENTS_JOBS_HOME: opts.home,
+          AGENT_JOB_ID: opts.jobId,
+          ...(opts.approvals ? { AGENTS_JOBS_APPROVALS: '1' } : {}),
+        },
       },
     },
   });
@@ -90,7 +117,9 @@ export function bridgeMcpConfig(opts: {
  * The synthetic `result` the CLI emits for a background-task notification (for example `unfinished_at_resume`
  * on a resumed session). It ends no turn of ours; treating it as the answer closed stdin before the prompt ran.
  */
-export function isNotificationResult(data: { origin?: { kind?: unknown } } | null | undefined): boolean {
+export function isNotificationResult(
+  data: { origin?: { kind?: unknown } } | null | undefined
+): boolean {
   return data?.origin?.kind === 'task-notification';
 }
 
@@ -115,7 +144,10 @@ export function createClaudeStdinPlan(): StdinPlan {
       const next = queued.shift();
       // The parser records this turn's result as the job's final after the handler returns; clear it then, so a
       // later turn that exits without a result is not completed with this one's answer.
-      if (next !== undefined) { queueMicrotask(() => context.emit({ final: undefined })); return { write: claudeUserLine(next) }; }
+      if (next !== undefined) {
+        queueMicrotask(() => context.emit({ final: undefined }));
+        return { write: claudeUserLine(next) };
+      }
       return { close: true, done: true };
     };
 

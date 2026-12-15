@@ -12,12 +12,18 @@ for (const entry of connectors) {
     validate: args => validateOptions(entry, args),
     managerForJob,
     connectorIds: connectors.map(candidate => candidate.id) as [string, ...string[]],
-    managerForConnector: id => Object.hasOwn(jobManagers, id) ? jobManagers[id] : undefined,
+    managerForConnector: id => (Object.hasOwn(jobManagers, id) ? jobManagers[id] : undefined),
     validateRetry: (source, args) => {
       const job = source.store.get(args.jobId);
-      const target = connectors.find(candidate => candidate.id === (args.connector ?? job.connector));
+      const target = connectors.find(
+        candidate => candidate.id === (args.connector ?? job.connector)
+      );
       if (!target) throw new JobError('unknown_connector', `Unknown connector: ${args.connector}`);
-      validateOptions(target, { ...job, model: args.model ?? job.model, transport: target.id === job.connector ? job.transport : undefined });
+      validateOptions(target, {
+        ...job,
+        model: args.model ?? job.model,
+        transport: target.id === job.connector ? job.transport : undefined,
+      });
     },
   });
   toolRegistry.push(createUsageTool(entry));

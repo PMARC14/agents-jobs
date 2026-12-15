@@ -19,31 +19,54 @@ const codex = new CodexConnector();
 const agy = new AgyConnector();
 const claude = new ClaudeConnector();
 export const connectors: ConnectorEntry[] = [
-  { id: 'codex', prefix: 'codex', connector: codex, unsupported: {}, usage: args => codex.usage({ explicit: !args.automatic }) },
+  {
+    id: 'codex',
+    prefix: 'codex',
+    connector: codex,
+    unsupported: {},
+    usage: args => codex.usage({ explicit: !args.automatic }),
+  },
   {
     id: 'agy',
     prefix: 'agy',
     connector: agy,
     unsupported: agy.unsupportedOptions,
     async usage(args) {
-      const quota = await fetchAgyQuota({ refresh: args.refresh, explicit: !args.automatic, automatic: args.automatic });
+      const quota = await fetchAgyQuota({
+        refresh: args.refresh,
+        explicit: !args.automatic,
+        automatic: args.automatic,
+      });
       return args.tallies ? { ...quota, tallies: computeAgyUsage() } : quota;
     },
   },
   // `refresh` is a compatibility flag: the shared cache and failure backoff always apply.
-  { id: 'claude', prefix: 'claude', connector: claude, unsupported: claude.unsupportedOptions, usage: args => claude.usage({ explicit: !args.automatic }) },
+  {
+    id: 'claude',
+    prefix: 'claude',
+    connector: claude,
+    unsupported: claude.unsupportedOptions,
+    usage: args => claude.usage({ explicit: !args.automatic }),
+  },
 ];
 export function createUsagePoolLookup(entries: readonly ConnectorEntry[]): UsagePoolLookup {
-  return new Map(entries.flatMap(({ id, connector }) =>
-    Object.entries(connector.usagePools ?? {}).map(([pool, source]) => [pool, { ...source, connectorId: id }] as const)
-  ));
+  return new Map(
+    entries.flatMap(({ id, connector }) =>
+      Object.entries(connector.usagePools ?? {}).map(
+        ([pool, source]) => [pool, { ...source, connectorId: id }] as const
+      )
+    )
+  );
 }
 export const usagePools = createUsagePoolLookup(connectors);
 export const jobManagers = Object.fromEntries(
-  connectors.map(entry => [entry.id, new JobManager(entry.connector, startupConfig(), Logger, {
-    connectorFor: id => connectors.find(candidate => candidate.id === id)?.connector,
-    usagePools,
-  })])
+  connectors.map(entry => [
+    entry.id,
+    new JobManager(entry.connector, startupConfig(), Logger, {
+      connectorFor: id => connectors.find(candidate => candidate.id === id)?.connector,
+      usagePools,
+    }),
+  ])
 );
 export function validateOptions(entry: ConnectorEntry, args: Record<string, unknown>) {
   for (const [option, values] of Object.entries(entry.unsupported)) {

@@ -1,4 +1,12 @@
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import { basename, isAbsolute, join, matchesGlob, relative, resolve, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { z } from 'zod';
@@ -33,7 +41,8 @@ const key = (name: string) => (WINDOWS ? name.replace(/[. ]+$/, '').toLowerCase(
 const SKIPPED = new Set([...SKIP_DIRS].map(key));
 const isSkipped = (name: string) => SKIPPED.has(key(name));
 
-const escapes = (child: string) => child === '..' || child.startsWith(`..${sep}`) || isAbsolute(child);
+const escapes = (child: string) =>
+  child === '..' || child.startsWith(`..${sep}`) || isAbsolute(child);
 
 /**
  * The folder or file to search, as segments below the real root. Rejects anything outside `cwd`
@@ -53,7 +62,8 @@ function target(cwd: string, root: string, path: string): string[] {
       stat = lstatSync(current);
     } catch (error) {
       // Windows may refuse a skipped folder's alias (`.git.`) as missing; say why instead.
-      if (isSkipped(segment)) throw new Error(`path is in a folder that is never searched: ${segment}`);
+      if (isSkipped(segment))
+        throw new Error(`path is in a folder that is never searched: ${segment}`);
       throw error;
     }
     if (stat.isSymbolicLink()) throw new Error(`path goes through a symlink or junction: ${path}`);

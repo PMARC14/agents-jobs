@@ -6,7 +6,11 @@ import { JobStore } from '../jobs/store.js';
 import { talliesUsageSchema, usageSchema } from './schemas.js';
 import type { UnifiedTool } from './registry.js';
 
-export function createUsageTool(entry: ConnectorEntry, pools: UsagePoolLookup = usagePools, config = startupConfig()): UnifiedTool {
+export function createUsageTool(
+  entry: ConnectorEntry,
+  pools: UsagePoolLookup = usagePools,
+  config = startupConfig()
+): UnifiedTool {
   const schema = entry.id === 'agy' ? talliesUsageSchema : usageSchema;
   return {
     name: `${entry.prefix}_usage`,
@@ -16,14 +20,25 @@ export function createUsageTool(entry: ConnectorEntry, pools: UsagePoolLookup = 
     execute: async args => {
       if (config.connectors[entry.id]?.enabled === false)
         throw new Error(`${entry.id} is disabled in agents-jobs config`);
-      const usage: any = await entry.usage({ refresh: false, tallies: (schema.parse(args) as { tallies?: boolean }).tallies ?? false });
+      const usage: any = await entry.usage({
+        refresh: false,
+        tallies: (schema.parse(args) as { tallies?: boolean }).tallies ?? false,
+      });
       let scheduling: unknown;
       try {
         const home = config.home;
         const names = poolNamesFor(home, pools, entry.id);
         scheduling = advisory(home, pools, new JobStore(home).list(), names);
-      } catch { /* Advisory only; the raw usage still returns. */ }
-      return JSON.stringify(scheduling && usage && typeof usage === 'object' && !Array.isArray(usage) ? { ...usage, scheduling } : usage, null, 2);
+      } catch {
+        /* Advisory only; the raw usage still returns. */
+      }
+      return JSON.stringify(
+        scheduling && usage && typeof usage === 'object' && !Array.isArray(usage)
+          ? { ...usage, scheduling }
+          : usage,
+        null,
+        2
+      );
     },
   };
 }

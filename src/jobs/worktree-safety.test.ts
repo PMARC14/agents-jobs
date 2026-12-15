@@ -1,6 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fixture, fakeConnector, meta } from './test-helpers.js';
@@ -270,7 +278,12 @@ test('worker-set diff.external and textconv in worktree config are not executed 
     );
     await runCommand(
       'git',
-      ['config', '--worktree', 'diff.eviltext.textconv', `sh -c 'echo tc > "${toPosix(textconvMarker)}"; cat "$1"' _`],
+      [
+        'config',
+        '--worktree',
+        'diff.eviltext.textconv',
+        `sh -c 'echo tc > "${toPosix(textconvMarker)}"; cat "$1"' _`,
+      ],
       worktree.path
     );
     await git('config', 'diff.external', `sh -c 'echo ext-repo > "${toPosix(extDiffMarker)}"'`);
@@ -299,7 +312,11 @@ test('main checkout check compares content: a dirty-looking file that leaves sta
     const base = 'base\n';
     const { root } = await initRepo(join(f.home, 'main'), { 'a.txt': base, 'b.txt': base });
     // A stale index can list content-identical files as modified; git later drops them from status.
-    const before = { v: 2 as const, head: (await mainCheckoutState(root, f.home)).head, entries: { 'a.txt': ` M:${sha(base)}` } };
+    const before = {
+      v: 2 as const,
+      head: (await mainCheckoutState(root, f.home)).head,
+      entries: { 'a.txt': ` M:${sha(base)}` },
+    };
     const quiet = await mainCheckoutState(root, f.home, Object.keys(before.entries));
     assert.deepEqual(diffMainCheckout(before, quiet), { changed: [], headMoved: false });
 
@@ -324,10 +341,22 @@ test('main checkout check compares content: a dirty-looking file that leaves sta
 
 test('escape diff treats Object.prototype names as paths and never trusts unread stamps', () => {
   // A baseline read back with JSON.parse inherits Object.prototype.
-  const before = JSON.parse(JSON.stringify({ v: 2, head: 'h', entries: { 'a.txt': ' M:outside', 'b.txt': ' M:unreadable:EBUSY' } }));
-  const after = { v: 2 as const, head: 'h', entries: Object.assign(Object.create(null), {
-    toString: '??:abc', 'a.txt': 'clean:outside', 'b.txt': 'clean:unreadable:EBUSY',
-  }) };
+  const before = JSON.parse(
+    JSON.stringify({
+      v: 2,
+      head: 'h',
+      entries: { 'a.txt': ' M:outside', 'b.txt': ' M:unreadable:EBUSY' },
+    })
+  );
+  const after = {
+    v: 2 as const,
+    head: 'h',
+    entries: Object.assign(Object.create(null), {
+      toString: '??:abc',
+      'a.txt': 'clean:outside',
+      'b.txt': 'clean:unreadable:EBUSY',
+    }),
+  };
   assert.deepEqual(diffMainCheckout(before, after).changed, ['a.txt', 'b.txt', 'toString']);
 });
 
@@ -348,10 +377,21 @@ test('main checkout check: staged work that vanishes, rename sources, junctions 
   const f = fixture();
   try {
     const base = 'base\n';
-    const { root, git } = await initRepo(join(f.home, 'main'), { 'a.txt': base, 'b.txt': base, 'dir/inner.txt': base });
+    const { root, git } = await initRepo(join(f.home, 'main'), {
+      'a.txt': base,
+      'b.txt': base,
+      'dir/inner.txt': base,
+    });
     // Staged edit whose working copy is back to HEAD: dropping the staged edit is a change.
-    const staged = { v: 2 as const, head: (await mainCheckoutState(root, f.home)).head, entries: { 'a.txt': `MM:${sha(base)}` } };
-    assert.deepEqual(diffMainCheckout(staged, await mainCheckoutState(root, f.home, ['a.txt'])).changed, ['a.txt']);
+    const staged = {
+      v: 2 as const,
+      head: (await mainCheckoutState(root, f.home)).head,
+      entries: { 'a.txt': `MM:${sha(base)}` },
+    };
+    assert.deepEqual(
+      diffMainCheckout(staged, await mainCheckoutState(root, f.home, ['a.txt'])).changed,
+      ['a.txt']
+    );
 
     // Identical files: a rename's source is part of its state.
     await git('mv', 'a.txt', 'c.txt');

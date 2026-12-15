@@ -21,16 +21,20 @@ test('the shell lookup runs once and is cached', () => {
   assert.deepEqual(asked, ['bash']);
 });
 
-test('onPath finds an executable file in a PATH directory', { skip: process.platform === 'win32' }, () => {
-  const dir = mkdtempSync(join(tmpdir(), 'shell-'));
-  try {
-    mkdirSync(join(dir, 'bin'));
-    writeFileSync(join(dir, 'bin', 'fakebash'), '#!/bin/sh\n');
-    chmodSync(join(dir, 'bin', 'fakebash'), 0o755);
-    assert.equal(onPath('fakebash', `/nonexistent${delimiter}${join(dir, 'bin')}`), true);
-    assert.equal(onPath('missing', join(dir, 'bin')), false);
-    assert.equal(onPath('fakebash', ''), false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+test(
+  'onPath finds an executable file in a PATH directory',
+  { skip: process.platform === 'win32' },
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), 'shell-'));
+    try {
+      mkdirSync(join(dir, 'bin'));
+      writeFileSync(join(dir, 'bin', 'fakebash'), '#!/bin/sh\n');
+      chmodSync(join(dir, 'bin', 'fakebash'), 0o755);
+      assert.equal(onPath('fakebash', `/nonexistent${delimiter}${join(dir, 'bin')}`), true);
+      assert.equal(onPath('missing', join(dir, 'bin')), false);
+      assert.equal(onPath('fakebash', ''), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
-});
+);

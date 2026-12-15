@@ -2,11 +2,11 @@
 
 `agents` is a stdio MCP server for persistent background jobs. Any MCP client (Claude Code, agy, Codex) can launch and manage workers on three connectors:
 
-| Connector | Launch tool | Usage tool |
-| --- | --- | --- |
-| Codex | `codex_agent` | `codex_usage` |
-| agy | `agy_agent` | `agy_usage` |
-| Claude | `claude_agent` | `claude_usage` |
+| Connector | Launch tool    | Usage tool     |
+| --------- | -------------- | -------------- |
+| Codex     | `codex_agent`  | `codex_usage`  |
+| agy       | `agy_agent`    | `agy_usage`    |
+| Claude    | `claude_agent` | `claude_usage` |
 
 Shared tools manage any job by `jobId`: `agent_status`, `agent_result`, `agent_follow`, `agent_message` (steers or resumes), `agent_answer`, `agent_stop`, `agent_list`, `agent_read`, `agent_retry`, `agent_collect`. Also `health`, `selftest` and `debug_log`.
 
@@ -67,6 +67,7 @@ Call `health` to check which connectors are ready. For agy worker questions, [in
    ```
 
    The call returns a `jobId`. A client that is itself one of these CLIs does not see its own connector; use another one.
+
 4. Call `agent_follow` with the `jobId` to wait for the job to stop, then `agent_result` to read its final text.
 
 ## Modes and safety

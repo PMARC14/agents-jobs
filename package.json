@@ -41,7 +41,9 @@
     "nodejs"
   ],
   "author": "PMARC14",
-  "contributors": ["Taras Trishchuk"],
+  "contributors": [
+    "Taras Trishchuk"
+  ],
   "license": "MIT",
   "mcpName": "io.github.PMARC14/agents-jobs",
   "repository": {

@@ -8,7 +8,11 @@ import type { JobMeta, UsagePoolLookup } from './connector.js';
  * `models.json` in the agents-jobs home can override; observed usage comes from the shared connector caches.
  */
 
-export interface Pool { name: string; models: string[]; windows: string[] }
+export interface Pool {
+  name: string;
+  models: string[];
+  windows: string[];
+}
 export interface JobUsage {
   category?: string;
   model?: string;
@@ -28,7 +32,11 @@ export interface Observation {
 }
 
 const readJson = (path: string): any => {
-  try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return undefined; }
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return undefined;
+  }
 };
 const globToRegExp = (pattern: string) =>
   new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
@@ -46,11 +54,17 @@ function parsePools(models: any): Pool[] {
 }
 
 /** One read of `models.json`: its pools, and the connector defaults whose names it does not define. */
-function loadPools(home: string, sources: UsagePoolLookup): { configured: Pool[]; defaults: Pool[] } {
+function loadPools(
+  home: string,
+  sources: UsagePoolLookup
+): { configured: Pool[]; defaults: Pool[] } {
   const configured = parsePools(readJson(join(home, 'models.json')));
   const taken = new Set(configured.map(pool => pool.name));
   const defaults = Array.from(sources).flatMap(([name, { models, windows }]) =>
-    !taken.has(name) && models && windows ? [{ name, models: [...models], windows: [...windows] }] : []);
+    !taken.has(name) && models && windows
+      ? [{ name, models: [...models], windows: [...windows] }]
+      : []
+  );
   return { configured, defaults };
 }
 
@@ -68,11 +82,21 @@ export function registryReviewModel(home: string, connector: string): string | u
 }
 
 /** Prefer declared pools for model matches. A model-less launch uses the pool named for its connector. */
-export function poolsFor(home: string, sources: UsagePoolLookup, connector: string, model?: string): Pool[] {
+export function poolsFor(
+  home: string,
+  sources: UsagePoolLookup,
+  connector: string,
+  model?: string
+): Pool[] {
   return resolvePools(loadPools(home, sources), sources, connector, model);
 }
 
-function resolvePools({ configured, defaults }: { configured: Pool[]; defaults: Pool[] }, sources: UsagePoolLookup, connector: string, model?: string): Pool[] {
+function resolvePools(
+  { configured, defaults }: { configured: Pool[]; defaults: Pool[] },
+  sources: UsagePoolLookup,
+  connector: string,
+  model?: string
+): Pool[] {
   if (!model) return [...configured, ...defaults].filter(pool => pool.name === connector);
   // Configured pools the connector declares win, then configured pools named for it (`claude-team`),
   // then its remaining defaults, then any other configured match. A pool another connector declares
@@ -80,9 +104,15 @@ function resolvePools({ configured, defaults }: { configured: Pool[]; defaults: 
   const declared = (pool: Pool) => sources.get(pool.name)?.connectorId === connector;
   const named = (pool: Pool) => pool.name === connector || pool.name.startsWith(`${connector}-`);
   const hits = (pool: Pool) => pool.models.some(pattern => matches(pattern, model));
-  const foreign = (pool: Pool) => { const owner = sources.get(pool.name)?.connectorId; return owner !== undefined && owner !== connector; };
-  const found = configured.filter(declared).find(hits) ?? configured.filter(named).find(hits)
-    ?? defaults.filter(declared).find(hits) ?? configured.filter(pool => !foreign(pool)).find(hits);
+  const foreign = (pool: Pool) => {
+    const owner = sources.get(pool.name)?.connectorId;
+    return owner !== undefined && owner !== connector;
+  };
+  const found =
+    configured.filter(declared).find(hits) ??
+    configured.filter(named).find(hits) ??
+    defaults.filter(declared).find(hits) ??
+    configured.filter(pool => !foreign(pool)).find(hits);
   return found ? [found] : [];
 }
 
@@ -97,20 +127,33 @@ export function poolNamesFor(home: string, sources: UsagePoolLookup, connector: 
   if (categories && typeof categories === 'object') {
     for (const category of Object.values<any>(categories)) {
       const entry = category?.[connector];
-      for (const model of Array.isArray(entry) ? entry : [entry]) if (typeof model === 'string' && model) models.add(model);
+      for (const model of Array.isArray(entry) ? entry : [entry])
+        if (typeof model === 'string' && model) models.add(model);
     }
   }
   const names = new Set<string>();
   for (const pool of [...loaded.configured, ...loaded.defaults])
-    if (sources.get(pool.name)?.connectorId === connector || pool.name === connector || pool.name.startsWith(`${connector}-`)) names.add(pool.name);
-  for (const model of models) for (const pool of resolvePools(loaded, sources, connector, model)) names.add(pool.name);
+    if (
+      sources.get(pool.name)?.connectorId === connector ||
+      pool.name === connector ||
+      pool.name.startsWith(`${connector}-`)
+    )
+      names.add(pool.name);
+  for (const model of models)
+    for (const pool of resolvePools(loaded, sources, connector, model)) names.add(pool.name);
   return [...names];
 }
 
-const windowKey = (window: string) => (window === '5h' ? 'fiveHour' : window === 'weekly' ? 'weekly' : undefined);
+const windowKey = (window: string) =>
+  window === '5h' ? 'fiveHour' : window === 'weekly' ? 'weekly' : undefined;
 
 /** Raw cached window for a pool, or undefined when no source exists. */
-function cachedWindow(home: string, sources: UsagePoolLookup, pool: string, window: string): { usedPercent: number; resetsAt: number; takenAt: number } | undefined {
+function cachedWindow(
+  home: string,
+  sources: UsagePoolLookup,
+  pool: string,
+  window: string
+): { usedPercent: number; resetsAt: number; takenAt: number } | undefined {
   const key = windowKey(window);
   if (!key) return undefined;
   const source = sources.get(pool);
@@ -123,43 +166,88 @@ function cachedWindow(home: string, sources: UsagePoolLookup, pool: string, wind
   return { usedPercent: win.usedPercent, resetsAt: win.resetsAt, takenAt: snapshot.takenAt };
 }
 
-export function observe(home: string, sources: UsagePoolLookup, pool: string, window: string, now = Date.now()): Observation {
+export function observe(
+  home: string,
+  sources: UsagePoolLookup,
+  pool: string,
+  window: string,
+  now = Date.now()
+): Observation {
   const win = cachedWindow(home, sources, pool, window);
   if (!win) return { state: 'unavailable' };
-  const base = { snapshotAgeSec: Math.max(0, Math.round((now - win.takenAt) / 1000)), resetsAt: win.resetsAt, takenAt: win.takenAt };
-  if (win.resetsAt * 1000 <= now) return { state: 'unknown — reset passed', lastObservedPercent: win.usedPercent, ...base };
+  const base = {
+    snapshotAgeSec: Math.max(0, Math.round((now - win.takenAt) / 1000)),
+    resetsAt: win.resetsAt,
+    takenAt: win.takenAt,
+  };
+  if (win.resetsAt * 1000 <= now)
+    return { state: 'unknown — reset passed', lastObservedPercent: win.usedPercent, ...base };
   const minutes = Math.floor((win.resetsAt * 1000 - now) / 60000);
-  return { state: 'ok', usedPercent: win.usedPercent, resetIn: `in ${Math.floor(minutes / 60)}h ${minutes % 60}m`, ...base };
+  return {
+    state: 'ok',
+    usedPercent: win.usedPercent,
+    resetIn: `in ${Math.floor(minutes / 60)}h ${minutes % 60}m`,
+    ...base,
+  };
 }
 
 /** Builds the advisory label and pool record. Never throws. */
-export function stampUsage(home: string, sources: UsagePoolLookup, job: Pick<JobMeta, 'connector' | 'model' | 'effort'>, category?: string): JobUsage {
+export function stampUsage(
+  home: string,
+  sources: UsagePoolLookup,
+  job: Pick<JobMeta, 'connector' | 'model' | 'effort'>,
+  category?: string
+): JobUsage {
   let pools: string[] = [];
-  try { pools = poolsFor(home, sources, job.connector, job.model).map(pool => pool.name); }
-  catch { /* Malformed pools must never fail a launch. */ }
+  try {
+    pools = poolsFor(home, sources, job.connector, job.model).map(pool => pool.name);
+  } catch {
+    /* Malformed pools must never fail a launch. */
+  }
   return { category, model: job.model, effort: job.effort, pools };
 }
 
-const isActive = (job: JobMeta) => !!job.usage && !job.usage.released && (job.state === 'queued' || job.state === 'running' || !!job.reserved);
+const isActive = (job: JobMeta) =>
+  !!job.usage &&
+  !job.usage.released &&
+  (job.state === 'queued' || job.state === 'running' || !!job.reserved);
 
 /** Advisory summary per pool window. `proposed` is the job about to start (already included in `jobs`). */
-export function advisory(home: string, sources: UsagePoolLookup, jobs: JobMeta[], poolNames: string[], proposed?: JobMeta, now = Date.now()) {
+export function advisory(
+  home: string,
+  sources: UsagePoolLookup,
+  jobs: JobMeta[],
+  poolNames: string[],
+  proposed?: JobMeta,
+  now = Date.now()
+) {
   const pools = readPools(home, sources).filter(pool => poolNames.includes(pool.name));
   const warnings: string[] = [];
-  const windows = pools.flatMap(pool => pool.windows.map(window => {
-    const observed = observe(home, sources, pool.name, window, now);
-    const active = jobs.filter(job => isActive(job) && job.usage!.pools.includes(pool.name) && job.id !== proposed?.id);
-    const label = `${pool.name} ${window}`;
-    if (observed.state === 'unknown — reset passed') warnings.push(`${label}: observed usage unknown — reset passed (last read ${observed.lastObservedPercent}% before the reset).`);
-    else if (observed.state === 'unavailable') warnings.push(`${label}: no usage snapshot for this pool.`);
-    else if ((observed.snapshotAgeSec ?? 0) > 1800) warnings.push(`${label}: snapshot is ${Math.round(observed.snapshotAgeSec! / 60)} min old.`);
-    return {
-      pool: pool.name,
-      window,
-      observed,
-      activeJobs: active.length,
-    };
-  }));
+  const windows = pools.flatMap(pool =>
+    pool.windows.map(window => {
+      const observed = observe(home, sources, pool.name, window, now);
+      const active = jobs.filter(
+        job => isActive(job) && job.usage!.pools.includes(pool.name) && job.id !== proposed?.id
+      );
+      const label = `${pool.name} ${window}`;
+      if (observed.state === 'unknown — reset passed')
+        warnings.push(
+          `${label}: observed usage unknown — reset passed (last read ${observed.lastObservedPercent}% before the reset).`
+        );
+      else if (observed.state === 'unavailable')
+        warnings.push(`${label}: no usage snapshot for this pool.`);
+      else if ((observed.snapshotAgeSec ?? 0) > 1800)
+        warnings.push(
+          `${label}: snapshot is ${Math.round(observed.snapshotAgeSec! / 60)} min old.`
+        );
+      return {
+        pool: pool.name,
+        window,
+        observed,
+        activeJobs: active.length,
+      };
+    })
+  );
   return {
     note: 'Advisory only; launches are never blocked. Active jobs are counts per pool window, with no cost projection.',
     windows,

@@ -17,7 +17,8 @@ export interface JobTool {
 
 const sharedSchemas = new Map<string, ToolSchema>();
 
-const WAIT_HINT = 'Clients with MCP Tasks: leave wait unset (the task returns at once and wakes you). Clients without: the call returns at once with jobId and state; poll with agent_follow (maxWaitSec below your tool timeout) or agent_status, or pass wait: true to block.';
+const WAIT_HINT =
+  'Clients with MCP Tasks: leave wait unset (the task returns at once and wakes you). Clients without: the call returns at once with jobId and state; poll with agent_follow (maxWaitSec below your tool timeout) or agent_status, or pass wait: true to block.';
 const waitField = z
   .boolean()
   .optional()
@@ -26,16 +27,23 @@ const waitField = z
   );
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
-const EFFORT_NOTE = 'Reasoning effort; the accepted values depend on the connector (a connector rejects values it does not support).';
+const EFFORT_NOTE =
+  'Reasoning effort; the accepted values depend on the connector (a connector rejects values it does not support).';
 
 /** The options a connector accepts: the full list minus what its `unsupportedOptions` names. */
-function supported<const T extends readonly [string, ...string[]]>(all: T, unsupported: readonly unknown[] = []): [T[number], ...T[number][]] {
+function supported<const T extends readonly [string, ...string[]]>(
+  all: T,
+  unsupported: readonly unknown[] = []
+): [T[number], ...T[number][]] {
   const values = all.filter(value => !unsupported.includes(value));
   return (values.length ? values : [all[0]]) as [T[number], ...T[number][]];
 }
 
 export function registerJobTools(
-  registry: { push(...tools: JobTool[]): unknown; some(predicate: (tool: { name: string }) => boolean): boolean },
+  registry: {
+    push(...tools: JobTool[]): unknown;
+    some(predicate: (tool: { name: string }) => boolean): boolean;
+  },
   prefix: string,
   manager: JobManager,
   options: {
@@ -53,16 +61,18 @@ export function registerJobTools(
   let single: string | undefined;
   // A connector with one transport has no transport option; refuse any other value instead of silently dropping it.
   const checkTransport = (args: unknown) => {
-    const value = args && typeof args === 'object' ? (args as { transport?: unknown }).transport : undefined;
+    const value =
+      args && typeof args === 'object' ? (args as { transport?: unknown }).transport : undefined;
     if (single && value !== undefined && value !== single)
-      throw new JobError('invalid_arguments', `${connector.id} does not support transport: ${String(value)}`);
+      throw new JobError(
+        'invalid_arguments',
+        `${connector.id} does not support transport: ${String(value)}`
+      );
   };
   const jobId = z
     .string()
     .min(1)
-    .describe(
-      'Job ID returned by agent or agent_retry. Jobs persist across client reconnects.'
-    );
+    .describe('Job ID returned by agent or agent_retry. Jobs persist across client reconnects.');
   const { connector } = manager;
   const { label } = connector;
   const add = (
@@ -80,7 +90,10 @@ export function registerJobTools(
     // The launch schema is per connector; every other tool shares one schema across connectors.
     if (name !== 'agent') {
       // agent_retry's connector enum depends on the registered connectors, so key it by them.
-      const key = name === 'agent_retry' && options.connectorIds ? `${name}:${options.connectorIds.join(',')}` : name;
+      const key =
+        name === 'agent_retry' && options.connectorIds
+          ? `${name}:${options.connectorIds.join(',')}`
+          : name;
       if (!sharedSchemas.has(key)) sharedSchemas.set(key, schema);
       schema = sharedSchemas.get(key)!;
     }
@@ -94,10 +107,12 @@ export function registerJobTools(
         const parsed = schema.parse(args);
         if (name === 'agent') checkTransport(args);
         if (name === 'agent') options.validate?.(parsed);
-        let selected = name === 'agent' ? manager : (options.managerForJob?.(parsed.jobId) ?? manager);
+        let selected =
+          name === 'agent' ? manager : (options.managerForJob?.(parsed.jobId) ?? manager);
         if (name === 'agent_retry') {
           options.validateRetry?.(selected, parsed);
-          if (parsed.connector) selected = options.managerForConnector?.(parsed.connector) ?? selected;
+          if (parsed.connector)
+            selected = options.managerForConnector?.(parsed.connector) ?? selected;
         }
         await selected.initialize();
         // wait only steers the server-side watch; it never reaches the manager.
@@ -176,24 +191,58 @@ export function registerJobTools(
           .optional()
           .describe('Native CLI session ID to resume, from an earlier result.'),
 
-          // A connector with one transport gets no transport option.
-          ...(transports.length > 1
-            ? { transport: z.enum(transports).optional().describe(`Use app-server for steering and interactive approvals; omitted uses the configured default (${connector.defaultTransport ?? 'exec'}).`) }
-            : {}),
-          approvalTimeoutMin: z.number().positive().default(30),
-          approvals: z.enum(approvalValues).default('never').describe(approvalsText),
+        // A connector with one transport gets no transport option.
+        ...(transports.length > 1
+          ? {
+              transport: z
+                .enum(transports)
+                .optional()
+                .describe(
+                  `Use app-server for steering and interactive approvals; omitted uses the configured default (${connector.defaultTransport ?? 'exec'}).`
+                ),
+            }
+          : {}),
+        approvalTimeoutMin: z.number().positive().default(30),
+        approvals: z.enum(approvalValues).default('never').describe(approvalsText),
 
         wait: waitField,
         idempotencyKey: z.string().min(1).optional(),
-        category: z.string().min(1).optional().describe('Recorded category label (for example frontier-review).'),
-        handoff: z.object({
-          summary: z.string().min(1).max(20000),
-          transcriptPath: z.string().min(1).optional().describe('Existing local file the worker may read for detail; read-only, never copied.'),
-        }).optional().describe('Hand-off from the orchestrator (the agent or client launching this job): the summary is prepended to the prompt and the job records handoffFrom: orchestrator.'),
-        handoffFrom: z.string().min(1).optional().describe('Stopped, paused or failed job to continue. Another connector gets a compact hand-off summary; the same connector resumes its native session.'),
+        category: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Recorded category label (for example frontier-review).'),
+        handoff: z
+          .object({
+            summary: z.string().min(1).max(20000),
+            transcriptPath: z
+              .string()
+              .min(1)
+              .optional()
+              .describe(
+                'Existing local file the worker may read for detail; read-only, never copied.'
+              ),
+          })
+          .optional()
+          .describe(
+            'Hand-off from the orchestrator (the agent or client launching this job): the summary is prepended to the prompt and the job records handoffFrom: orchestrator.'
+          ),
+        handoffFrom: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Stopped, paused or failed job to continue. Another connector gets a compact hand-off summary; the same connector resumes its native session.'
+          ),
         stallTimeoutMin: z.number().min(0).default(15),
         onStall: z.enum(['report', 'kill']).default('report'),
-        verify: z.string().min(1).optional().describe('Shell command to run on the host after successful completion. It is unsandboxed, so it requires mode trusted or full; read and write jobs reject it.'),
+        verify: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Shell command to run on the host after successful completion. It is unsandboxed, so it requires mode trusted or full; read and write jobs reject it.'
+          ),
         verifyTimeoutMin: z.number().positive().default(10),
         timeoutMin: z
           .number()
@@ -218,7 +267,12 @@ export function registerJobTools(
     z.object({
       jobId,
       includeReasoning: z.boolean().default(false),
-      handoff: z.boolean().default(false).describe('Return a compact hand-off (about 2 KB: state, work done, files changed, open questions, resume line) for the orchestrator to continue the work.'),
+      handoff: z
+        .boolean()
+        .default(false)
+        .describe(
+          'Return a compact hand-off (about 2 KB: state, work done, files changed, open questions, resume line) for the orchestrator to continue the work.'
+        ),
       waitSec: z
         .number()
         .min(0)
@@ -227,8 +281,16 @@ export function registerJobTools(
         .describe('Seconds to wait for a quick job, 0 to poll immediately.'),
     }),
     async (manager, args) => {
-      if (!args.handoff) return manager.result(args.jobId, args.waitSec, args.includeReasoning, { markCollected: true });
-      const { state, seq, capabilities, connector } = await manager.result(args.jobId, args.waitSec, false, { markCollected: true });
+      if (!args.handoff)
+        return manager.result(args.jobId, args.waitSec, args.includeReasoning, {
+          markCollected: true,
+        });
+      const { state, seq, capabilities, connector } = await manager.result(
+        args.jobId,
+        args.waitSec,
+        false,
+        { markCollected: true }
+      );
       return { ...(await manager.handoffResult(args.jobId)), state, seq, capabilities, connector };
     }
   );
@@ -277,10 +339,30 @@ export function registerJobTools(
   add(
     'agent_answer',
     `Answer an agent question with answer and optional qid, or a pending approval with decision and the approvalId from pendingApproval (a stale or missing id is refused). Returns a new task when supported; otherwise returns at once (wait: true blocks until the next stop, pause, question or approval). ${WAIT_HINT} Inspect awaitingInput/pendingApproval in agent_status first.`,
-    z.object({ jobId, wait: waitField, decision: z.enum(['accept', 'acceptForSession', 'decline', 'cancel']).optional(), approvalId: z.union([z.string(), z.number()]).optional().describe('id from pendingApproval in agent_status; required with decision while an approval is pending, refused if it is not the current one'), answer: z.string().trim().min(1).max(20000).optional(), qid: z.string().optional() })
-      .refine(args => (args.decision === undefined) !== (args.answer === undefined), { message: 'Provide exactly one of answer or decision' }),
+    z
+      .object({
+        jobId,
+        wait: waitField,
+        decision: z.enum(['accept', 'acceptForSession', 'decline', 'cancel']).optional(),
+        approvalId: z
+          .union([z.string(), z.number()])
+          .optional()
+          .describe(
+            'id from pendingApproval in agent_status; required with decision while an approval is pending, refused if it is not the current one'
+          ),
+        answer: z.string().trim().min(1).max(20000).optional(),
+        qid: z.string().optional(),
+      })
+      .refine(args => (args.decision === undefined) !== (args.answer === undefined), {
+        message: 'Provide exactly one of answer or decision',
+      }),
     async (manager, args) => {
-      const response = await manager.respond(args.jobId, args.answer !== undefined ? { answer: args.answer, qid: args.qid } : args.decision, args.approvalId, args.qid);
+      const response = await manager.respond(
+        args.jobId,
+        args.answer !== undefined ? { answer: args.answer, qid: args.qid } : args.decision,
+        args.approvalId,
+        args.qid
+      );
       return { ...response, ...(response.resumedJobId ? { jobId: response.resumedJobId } : {}) };
     }
   );
@@ -332,9 +414,7 @@ export function registerJobTools(
       model: z.string().optional().describe('Explicit replacement model.'),
       connector: (options.connectorIds ? z.enum(options.connectorIds) : z.string())
         .optional()
-        .describe(
-          'Optional target connector ID for a handoff. Omitted stays on this connector.'
-        ),
+        .describe('Optional target connector ID for a handoff. Omitted stays on this connector.'),
     }),
     (manager, args) => manager.requeue(args.jobId, args.model, args.connector)
   );

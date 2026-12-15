@@ -7,26 +7,33 @@ import { pathToFileURL } from 'node:url';
 import { fixture, meta } from './test-helpers.js';
 import { JobStore } from './store.js';
 
-const smokeModule = () => import(pathToFileURL(resolve('scripts/smoke.mjs')).href) as Promise<{
-  remainingProcessesScript(jobId: string, rootPid?: number, smokePid?: number): string;
-  findRemainingProcesses(
-    jobId: string,
-    rootPid?: number,
-    runPs?: (script: string) => Promise<{ stdout: string }>
-  ): Promise<Array<{ ProcessId: number; Name?: string; ParentProcessId?: number }>>;
-  waitForTreeDead(
-    home: string,
-    jobId: string,
-    preStopMeta: unknown,
-    deps?: {
-      now?: () => number;
-      sleep?: (ms: number) => Promise<void>;
-      timeoutMs?: number;
-      treeAlive?: () => Promise<boolean>;
-      findRemaining?: (jobId: string, rootPid?: number) => Promise<unknown[]>;
-    }
-  ): Promise<{ dead: boolean; alive: boolean; reserved: boolean; remaining: unknown[]; probeError?: string }>;
-}>;
+const smokeModule = () =>
+  import(pathToFileURL(resolve('scripts/smoke.mjs')).href) as Promise<{
+    remainingProcessesScript(jobId: string, rootPid?: number, smokePid?: number): string;
+    findRemainingProcesses(
+      jobId: string,
+      rootPid?: number,
+      runPs?: (script: string) => Promise<{ stdout: string }>
+    ): Promise<Array<{ ProcessId: number; Name?: string; ParentProcessId?: number }>>;
+    waitForTreeDead(
+      home: string,
+      jobId: string,
+      preStopMeta: unknown,
+      deps?: {
+        now?: () => number;
+        sleep?: (ms: number) => Promise<void>;
+        timeoutMs?: number;
+        treeAlive?: () => Promise<boolean>;
+        findRemaining?: (jobId: string, rootPid?: number) => Promise<unknown[]>;
+      }
+    ): Promise<{
+      dead: boolean;
+      alive: boolean;
+      reserved: boolean;
+      remaining: unknown[];
+      probeError?: string;
+    }>;
+  }>;
 
 test('Windows smoke probe script parses cleanly and detects live untracked descendants', async () => {
   const smoke = await smokeModule();
@@ -58,7 +65,10 @@ test('Windows smoke probe script parses cleanly and detects live untracked desce
 test('smoke cleanup check fails on probe errors and retains the reserved check on the final poll', async () => {
   const smoke = await smokeModule();
   await assert.rejects(
-    () => smoke.findRemainingProcesses('job-1', 1, async () => { throw new Error('ps failed'); }),
+    () =>
+      smoke.findRemainingProcesses('job-1', 1, async () => {
+        throw new Error('ps failed');
+      }),
     /ps failed/
   );
 
@@ -69,7 +79,9 @@ test('smoke cleanup check fails on probe errors and retains the reserved check o
     store.create(job, 'p');
 
     let clock = 0;
-    const stepClock = async (ms: number) => { clock += ms; };
+    const stepClock = async (ms: number) => {
+      clock += ms;
+    };
 
     // Probe errors never silently pass cleanup.
     const failedProbe = await smoke.waitForTreeDead(f.home, job.id, job, {
@@ -77,7 +89,9 @@ test('smoke cleanup check fails on probe errors and retains the reserved check o
       sleep: stepClock,
       timeoutMs: 400,
       treeAlive: async () => false,
-      findRemaining: async () => { throw new Error('CIM query failed'); },
+      findRemaining: async () => {
+        throw new Error('CIM query failed');
+      },
     });
     assert.equal(failedProbe.dead, false);
     assert.match(failedProbe.probeError ?? '', /CIM query failed/);

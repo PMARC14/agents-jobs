@@ -75,7 +75,10 @@ test('watch wakes immediately on transitions and emits heartbeat summaries cappe
       controller.signal
     );
     await until(() => messages.length >= 2, 'initial progress and heartbeat');
-    assert.match(messages[0], /^codex test-job default \u00b7 job \| running \| \d+s \| Step one x/);
+    assert.match(
+      messages[0],
+      /^codex test-job default \u00b7 job \| running \| \d+s \| Step one x/
+    );
     assert.ok(messages.every(text => text.length <= 120 && !text.includes('\n')));
     const before = messages.length;
     s.manager.store.write({ ...job, state: 'paused' });
@@ -142,10 +145,15 @@ test('cancelling a watch removes transition/abort listeners and both timers with
     };
     const messages: string[] = [];
     let started!: () => void;
-    const ready = new Promise<void>(resolve => { started = resolve; });
+    const ready = new Promise<void>(resolve => {
+      started = resolve;
+    });
     const pending = s.watch.execute(
       { jobId: job.id, maxWaitSec: 0.08 },
-      text => { messages.push(text); started(); },
+      text => {
+        messages.push(text);
+        started();
+      },
       controller.signal
     );
     await ready;
@@ -219,26 +227,50 @@ test('new approval wakes a watch while its answered question remains pending', a
   const controller = new AbortController();
   try {
     await s.manager.initialize();
-    const job = meta(s.f.home, { state: 'running', awaitingInput: { qid: 'answered', question: 'Question?', askedAt: Date.now() } });
+    const job = meta(s.f.home, {
+      state: 'running',
+      awaitingInput: { qid: 'answered', question: 'Question?', askedAt: Date.now() },
+    });
     s.manager.store.create(job, 'p');
     let samples = 0;
-    const pending = s.manager.watch(job.id, 5, { untilNextEvent: { qid: 'answered' }, signal: controller.signal, onProgress() { samples++; } });
+    const pending = s.manager.watch(job.id, 5, {
+      untilNextEvent: { qid: 'answered' },
+      signal: controller.signal,
+      onProgress() {
+        samples++;
+      },
+    });
     void pending.catch(() => {});
     await until(() => samples > 0);
     const before = samples;
-    s.manager.store.write({ ...job, pendingApproval: { id: 'new', kind: 'command', summary: 'Approve?', requestedAt: Date.now() } });
-    assert.equal(samples, before + 1, 'approval must be sampled synchronously, before the heartbeat');
+    s.manager.store.write({
+      ...job,
+      pendingApproval: { id: 'new', kind: 'command', summary: 'Approve?', requestedAt: Date.now() },
+    });
+    assert.equal(
+      samples,
+      before + 1,
+      'approval must be sampled synchronously, before the heartbeat'
+    );
     const result = await pending;
     assert.equal(result.event, 'approval');
     assert.equal(result.pendingApproval?.id, 'new');
-  } finally { controller.abort(); await s.cleanup(); }
+  } finally {
+    controller.abort();
+    await s.cleanup();
+  }
 });
 
 test('a direct follow returns a question claimed by another watch once, then waits', async () => {
   const s = setup();
   try {
     await s.manager.initialize();
-    const job = meta(s.f.home, { id: 'claimed-question', connector: 'codex', state: 'running', awaitingInput: { qid: 'q1', question: 'Choose?', askedAt: Date.now() } });
+    const job = meta(s.f.home, {
+      id: 'claimed-question',
+      connector: 'codex',
+      state: 'running',
+      awaitingInput: { qid: 'q1', question: 'Choose?', askedAt: Date.now() },
+    });
     s.manager.store.create(job, 'p');
     const task = await s.manager.watch(job.id, 1, { untilNextEvent: {} });
     assert.equal(task.event, 'question');
@@ -251,5 +283,7 @@ test('a direct follow returns a question claimed by another watch once, then wai
     assert.equal(second.timedOut, true);
     const sibling = await s.manager.watch(job.id, 0, { untilNextEvent: {} });
     assert.equal(sibling.event, undefined, 'the task claim still holds');
-  } finally { await s.cleanup(); }
+  } finally {
+    await s.cleanup();
+  }
 });

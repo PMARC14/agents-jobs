@@ -97,7 +97,9 @@ export function buildAppServer(
         });
         return;
       }
-      const timeoutMs = elicitation ? (job.approvalTimeoutMin ?? 30) * 60000 : options.questionTimeoutMs ?? 1800000;
+      const timeoutMs = elicitation
+        ? (job.approvalTimeoutMin ?? 30) * 60000
+        : (options.questionTimeoutMs ?? 1800000);
       const questions = elicitation
         ? [{ id: 'elicitation', question: elicitation.question }]
         : message.params?.questions;
@@ -437,7 +439,11 @@ export function buildAppServer(
           const currentTurn = turnId;
           if (currentTurn) {
             try {
-              await request('turn/steer', { threadId, expectedTurnId: currentTurn, input: input(text) });
+              await request('turn/steer', {
+                threadId,
+                expectedTurnId: currentTurn,
+                input: input(text),
+              });
               return { delivered: 'mid-turn' };
             } catch (error) {
               if (
@@ -461,7 +467,11 @@ export function buildAppServer(
     handler.onRespond = (decision, approvalId) => {
       // The decision names the approval it answers; a late reply for an expired one must not take the next.
       if (approvalId === undefined || !approvals.has(approvalId))
-        throw new Error(approvals.size ? `approvalId ${approvalId ?? '(missing)'} is not a pending approval; no decision delivered` : 'No pending approval for this job');
+        throw new Error(
+          approvals.size
+            ? `approvalId ${approvalId ?? '(missing)'} is not a pending approval; no decision delivered`
+            : 'No pending approval for this job'
+        );
       answer(approvalId, decision);
       return {};
     };

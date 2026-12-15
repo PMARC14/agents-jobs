@@ -8,7 +8,10 @@ import { ownerAlive, startTimeCacheSize } from './proc.js';
 // The idle pump calling detect() is covered with fake timers in stability-b.test.ts.
 
 test('ownerAlive caches another process start time, so repeated checks start no new process', async () => {
-  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
   try {
     await new Promise(resolve => child.once('spawn', resolve));
     const other = { pid: child.pid!, startTime: 'not-its-start-time' };

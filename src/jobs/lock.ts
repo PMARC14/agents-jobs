@@ -1,4 +1,14 @@
-import { linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdirPrivate } from './private-fs.js';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -52,7 +62,9 @@ export function mutexAddress(key: string, home?: string): string {
   if (process.platform === 'linux') {
     return `\0agents-jobs-${sha8}`;
   }
-  const baseDir = home ?? (key.includes('/') || key.includes('\\') ? dirname(key) : join(homedir(), '.agents-jobs'));
+  const baseDir =
+    home ??
+    (key.includes('/') || key.includes('\\') ? dirname(key) : join(homedir(), '.agents-jobs'));
   return join(baseDir, `.agents-jobs-${sha8}.sock`);
 }
 
@@ -379,7 +391,7 @@ export async function withLock<T>(
   let content: string | undefined;
   let acquired = false;
   try {
-    content = JSON.stringify({ ...await currentOwner(), token: randomUUID(), time: Date.now() });
+    content = JSON.stringify({ ...(await currentOwner()), token: randomUUID(), time: Date.now() });
     // Keep the legacy protocol until no pre-69cdd0a server can run; those servers only take this file lock.
     let delay = 5;
     while (!(acquired = tryAcquire(path, content))) {
