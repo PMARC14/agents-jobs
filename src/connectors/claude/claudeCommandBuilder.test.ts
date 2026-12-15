@@ -10,8 +10,21 @@ import {
 import { BRIDGE_TOOLS } from './constants.js';
 
 const base = { mcpConfigPath: '/job/claude-mcp.json' } as const;
-const BASE_FLAGS = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
-const RESULT = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's' });
+const BASE_FLAGS = [
+  '-p',
+  '--input-format',
+  'stream-json',
+  '--output-format',
+  'stream-json',
+  '--verbose',
+];
+const RESULT = JSON.stringify({
+  type: 'result',
+  subtype: 'success',
+  is_error: false,
+  result: 'ok',
+  session_id: 's',
+});
 
 /** Values following a flag up to the next flag (variadic lists). */
 function values(args: string[], flag: string): string[] {
@@ -40,11 +53,23 @@ test('buildClaudeArgs maps each mode', () => {
   const read = buildClaudeArgs({ ...base, mode: 'read' });
   assert.equal(read[read.indexOf('--permission-mode') + 1], 'dontAsk');
   assert.deepEqual(values(read, '--allowedTools'), [...BRIDGE_TOOLS]);
-  assert.deepEqual(values(read, '--disallowedTools'), ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Agent', 'Task', 'Bash', 'PowerShell']);
+  assert.deepEqual(values(read, '--disallowedTools'), [
+    'Edit',
+    'MultiEdit',
+    'Write',
+    'NotebookEdit',
+    'Agent',
+    'Task',
+    'Bash',
+    'PowerShell',
+  ]);
 
   const write = buildClaudeArgs({ ...base, mode: 'write' });
   // No OS sandbox for Claude, so write gets the shell like trusted.
-  assert.deepEqual(write.slice(write.indexOf('--permission-mode')), buildClaudeArgs({ ...base, mode: 'trusted' }).slice(write.indexOf('--permission-mode')));
+  assert.deepEqual(
+    write.slice(write.indexOf('--permission-mode')),
+    buildClaudeArgs({ ...base, mode: 'trusted' }).slice(write.indexOf('--permission-mode'))
+  );
 
   const trusted = buildClaudeArgs({ ...base, mode: 'trusted' });
   assert.equal(trusted[trusted.indexOf('--permission-mode') + 1], 'acceptEdits');
@@ -86,7 +111,12 @@ test('claudeUserLine is one stream-json user message', () => {
 
 test('bridgeMcpConfig contains only agent_bridge', () => {
   const cfg = JSON.parse(
-    bridgeMcpConfig({ nodePath: '/n/node', bridgeEntry: '/b/agent-bridge.js', home: '/h', jobId: 'j1' })
+    bridgeMcpConfig({
+      nodePath: '/n/node',
+      bridgeEntry: '/b/agent-bridge.js',
+      home: '/h',
+      jobId: 'j1',
+    })
   );
   assert.deepEqual(Object.keys(cfg.mcpServers), ['agent_bridge']);
   assert.deepEqual(cfg.mcpServers.agent_bridge, {
@@ -114,7 +144,7 @@ test('stdin plan delivers a steer after the running turn', () => {
   assert.deepEqual(handler(RESULT, 'stdout'), { close: true, done: true });
 });
 
-test('stdin plan clears the finished turn\'s final when it writes the next turn', async () => {
+test("stdin plan clears the finished turn's final when it writes the next turn", async () => {
   const events: unknown[] = [];
   const handler = createClaudeStdinPlan()({ apply() {}, emit: event => events.push(event) });
   handler.onSteer!('x');
@@ -152,15 +182,32 @@ test('buildClaudeArgs routes prompts to the bridge approve tool with on-request 
   const full = buildClaudeArgs({ ...base, mode: 'full' });
   assert.equal(at(full, '--permission-prompts'), 'none');
   assert.ok(!full.includes('--permission-prompt-tool'), 'full mode never prompts');
-  assert.equal(at(buildClaudeArgs({ mode: 'write', mcpConfigPath: 'c.json' }), '--permission-prompts'), 'none');
-  const env = (approvals?: boolean) => JSON.parse(bridgeMcpConfig({ nodePath: 'n', bridgeEntry: 'b', home: 'h', jobId: 'j', approvals })).mcpServers.agent_bridge.env;
+  assert.equal(
+    at(buildClaudeArgs({ mode: 'write', mcpConfigPath: 'c.json' }), '--permission-prompts'),
+    'none'
+  );
+  const env = (approvals?: boolean) =>
+    JSON.parse(
+      bridgeMcpConfig({ nodePath: 'n', bridgeEntry: 'b', home: 'h', jobId: 'j', approvals })
+    ).mcpServers.agent_bridge.env;
   assert.equal(env(true).AGENTS_JOBS_APPROVALS, '1');
   assert.equal(env().AGENTS_JOBS_APPROVALS, undefined);
 });
 
 test('stdin plan ignores the synthetic result of a resume task notification', () => {
-  const lines = readFileSync(new URL('../../../src/connectors/claude/fixtures/claude-resume-notification.ndjson', import.meta.url), 'utf8').trim().split('\n');
+  const lines = readFileSync(
+    new URL(
+      '../../../src/connectors/claude/fixtures/claude-resume-notification.ndjson',
+      import.meta.url
+    ),
+    'utf8'
+  )
+    .trim()
+    .split('\n');
   const handler = createClaudeStdinPlan()({ apply() {}, emit() {} });
-  assert.deepEqual(lines.map(line => handler(line, 'stdout')), lines.map(() => undefined));
+  assert.deepEqual(
+    lines.map(line => handler(line, 'stdout')),
+    lines.map(() => undefined)
+  );
   assert.deepEqual(handler(RESULT, 'stdout'), { close: true, done: true });
 });

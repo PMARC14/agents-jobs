@@ -38,8 +38,13 @@ test('reconnected same-connector server collects terminal jobs but refuses forei
     await manager.initialize();
     const { root } = await repo(f.home);
     const worktree = await createWorktree(root, 'reconnect', 'reconnect', 'codex', f.home);
-    const job = meta(f.home, { id: 'old-server', state: 'completed', worktree,
-      owner: { pid: 2147483647, startTime: 'old' }, managerId: 'previous-server' });
+    const job = meta(f.home, {
+      id: 'old-server',
+      state: 'completed',
+      worktree,
+      owner: { pid: 2147483647, startTime: 'old' },
+      managerId: 'previous-server',
+    });
     manager.store.create(job, 'first');
     writeFileSync(join(worktree.path, 'tracked.txt'), 'collected after reconnect\n');
     const result = await manager.collect(job.id);
@@ -52,7 +57,10 @@ test('reconnected same-connector server collects terminal jobs but refuses forei
     await assert.rejects(manager.collect(job.id), /stop before collecting/);
     manager.store.write({ ...manager.store.get(job.id), reserved: false });
     await manager.collect(job.id, 'worktree+branch');
-  } finally { await manager.dispose(); f.cleanup(); }
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
 });
 
 test('create and collect preserve new files, binary files and worker commits before removal', async () => {
@@ -157,7 +165,6 @@ test('saved patch keeps trailing whitespace and multi-byte text byte for byte', 
   }
 });
 
-
 test('worktree operations disable hooks and configured filters while preserving the patch', async () => {
   const f = fixture();
   try {
@@ -167,7 +174,9 @@ test('worktree operations disable hooks and configured filters while preserving 
     const hookMarker = join(f.home, 'hook-marker');
     const filterMarker = join(f.home, 'filter-marker');
     // Relative marker paths avoid shell quoting and platform-specific path syntax.
-    writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\necho hook > ../../hook-marker\n', { mode: 0o755 });
+    writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\necho hook > ../../hook-marker\n', {
+      mode: 0o755,
+    });
     await git('config', 'core.hooksPath', hooks);
     writeFileSync(join(root, '.gitattributes'), 'tracked.txt filter=evil\n');
     await git('add', '.gitattributes');
@@ -179,11 +188,18 @@ test('worktree operations disable hooks and configured filters while preserving 
     assert.equal(existsSync(hookMarker), false);
     assert.equal(existsSync(filterMarker), false);
     writeFileSync(join(worktree.path, 'tracked.txt'), 'safe change\n');
-    const result = await collectWorktree(worktree, join(f.home, 'guard.patch'), 'worktree+branch', f.home);
+    const result = await collectWorktree(
+      worktree,
+      join(f.home, 'guard.patch'),
+      'worktree+branch',
+      f.home
+    );
     assert.match(result.patch, /\+safe change/);
     assert.equal(existsSync(hookMarker), false);
     assert.equal(existsSync(filterMarker), false);
-  } finally { f.cleanup(); }
+  } finally {
+    f.cleanup();
+  }
 });
 
 test('a collect marker reserves its worktree; markers of exited servers are reaped', async () => {
@@ -193,29 +209,58 @@ test('a collect marker reserves its worktree; markers of exited servers are reap
     await manager.initialize();
     const { root } = await repo(f.home);
     const worktree = await createWorktree(root, 'marked', 'marked', 'codex', f.home);
-    manager.store.create(meta(f.home, { id: 'done', state: 'failed', worktree, owner: (manager as any).owner }), 'first');
+    manager.store.create(
+      meta(f.home, { id: 'done', state: 'failed', worktree, owner: (manager as any).owner }),
+      'first'
+    );
     const mark = (manager as any).collectMark(worktree.path) as string;
     mkdirSync(join(f.home, 'collecting'), { recursive: true });
     // A live collect elsewhere: requeue, a second collect and promotion all treat the worktree as busy.
     const elsewhere = { pid: process.ppid, startTime: (await processStartTime(process.ppid))! };
-    writeFileSync(mark, JSON.stringify({ path: worktree.path, jobId: 'done', owner: elsewhere, ts: Date.now() }));
+    writeFileSync(
+      mark,
+      JSON.stringify({ path: worktree.path, jobId: 'done', owner: elsewhere, ts: Date.now() })
+    );
     await assert.rejects(manager.requeue('done'), /being collected/);
     await assert.rejects(manager.collect('done'), /already being collected/);
     manager.store.create(meta(f.home, { id: 'waiting', state: 'queued', worktree }), 'second');
     await new Promise(resolve => setTimeout(resolve, 1500));
-    assert.equal(manager.store.get('waiting').state, 'queued', 'promotion skips a worktree being collected');
+    assert.equal(
+      manager.store.get('waiting').state,
+      'queued',
+      'promotion skips a worktree being collected'
+    );
     await manager.cancel('waiting');
     // This server's own marker with no collect running (a failed unlink) is reaped.
-    writeFileSync(mark, JSON.stringify({ path: worktree.path, jobId: 'done', owner: (manager as any).owner, ts: Date.now() }));
+    writeFileSync(
+      mark,
+      JSON.stringify({
+        path: worktree.path,
+        jobId: 'done',
+        owner: (manager as any).owner,
+        ts: Date.now(),
+      })
+    );
     assert.equal((await (manager as any).liveCollects(true)).size, 0);
     assert.equal(existsSync(mark), false);
     // A marker left by a server that exited mid-collect does not block the next collect.
-    writeFileSync(mark, JSON.stringify({ path: worktree.path, jobId: 'done', owner: { pid: 2147483647, startTime: 'gone' }, ts: Date.now() }));
+    writeFileSync(
+      mark,
+      JSON.stringify({
+        path: worktree.path,
+        jobId: 'done',
+        owner: { pid: 2147483647, startTime: 'gone' },
+        ts: Date.now(),
+      })
+    );
     writeFileSync(join(worktree.path, 'tracked.txt'), 'collected past a dead marker\n');
     const result = await manager.collect('done');
     assert.match(result.patch, /collected past a dead marker/);
     assert.equal(existsSync(mark), false, 'collect removes its marker');
-  } finally { await manager.dispose(); f.cleanup(); }
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
 });
 
 test('collect runs its git calls without holding the shared lock', async () => {
@@ -232,13 +277,18 @@ test('collect runs its git calls without holding the shared lock', async () => {
     await git('config', 'core.fsmonitor', hook.replace(/\\/g, '/'));
     writeFileSync(join(worktree.path, 'tracked.txt'), 'slow collect\n');
     let finished = false;
-    const collecting = manager.collect('slow').finally(() => { finished = true; });
+    const collecting = manager.collect('slow').finally(() => {
+      finished = true;
+    });
     const mark = (manager as any).collectMark(worktree.path) as string;
     await until(() => existsSync(mark), 'collect claimed its worktree');
     await withLock(f.home, async () => {});
     assert.equal(finished, false, 'the shared lock was free while collect ran git');
     assert.match((await collecting).patch, /slow collect/);
-  } finally { await manager.dispose(); f.cleanup(); }
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
 });
 
 test('a sibling manager in the same process does not reap a live collect marker', async () => {
@@ -263,5 +313,9 @@ test('a sibling manager in the same process does not reap a live collect marker'
     assert.equal(existsSync(mark), true, 'the live claim survives a sibling reap');
     assert.match((await collecting).patch, /shared collect/);
     assert.equal(existsSync(mark), false, 'the claimant removes its own marker');
-  } finally { await collector.dispose(); await sibling.dispose(); f.cleanup(); }
+  } finally {
+    await collector.dispose();
+    await sibling.dispose();
+    f.cleanup();
+  }
 });

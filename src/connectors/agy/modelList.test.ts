@@ -87,8 +87,11 @@ test('known models and defaults include Hydrogen effort variants', () => {
 });
 
 test('retired and unknown model ids still parse', () => {
-  assert.deepEqual(parseModelList('gemini-3.8-flash-high\tGemini 3.8 Flash (High)\nunknown-id\tUnknown Model'), [
-    { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-    { id: 'unknown-id', label: 'Unknown Model' },
-  ]);
+  assert.deepEqual(
+    parseModelList('gemini-3.8-flash-high\tGemini 3.8 Flash (High)\nunknown-id\tUnknown Model'),
+    [
+      { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
+      { id: 'unknown-id', label: 'Unknown Model' },
+    ]
+  );
 });

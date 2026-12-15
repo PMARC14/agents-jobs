@@ -69,7 +69,9 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
       assert.deepEqual(
         tools.map(tool => tool.name).sort(),
         [
-          ...['codex', 'agy', 'claude'].flatMap(prefix => ['agent', 'usage'].map(suffix => `${prefix}_${suffix}`)),
+          ...['codex', 'agy', 'claude'].flatMap(prefix =>
+            ['agent', 'usage'].map(suffix => `${prefix}_${suffix}`)
+          ),
           ...suffixes.filter(suffix => suffix !== 'agent' && suffix !== 'usage'),
           'health',
           'selftest',
@@ -77,18 +79,23 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
         ].sort()
       );
       // Codex and Claude usage take no options; agy usage takes only tallies. Launch tools are built per connector.
-      const usageProps = (prefix: string) => Object.keys((tools.find(tool => tool.name === `${prefix}_usage`)!.inputSchema as any).properties ?? {});
+      const usageProps = (prefix: string) =>
+        Object.keys(
+          (tools.find(tool => tool.name === `${prefix}_usage`)!.inputSchema as any).properties ?? {}
+        );
       assert.deepEqual(usageProps('codex'), []);
       assert.deepEqual(usageProps('claude'), []);
       assert.deepEqual(usageProps('agy'), ['tallies']);
-      const launchProps = (prefix: string) => (tools.find(tool => tool.name === `${prefix}_agent`)!.inputSchema as any).properties;
+      const launchProps = (prefix: string) =>
+        (tools.find(tool => tool.name === `${prefix}_agent`)!.inputSchema as any).properties;
       assert.deepEqual(launchProps('codex').transport.enum, ['exec', 'app-server']);
       assert.deepEqual(launchProps('codex').effort.enum.slice(-1), ['ultra']);
       assert.equal(launchProps('agy').transport, undefined);
       assert.ok(!launchProps('agy').effort.enum.includes('ultra'));
       assert.deepEqual(launchProps('claude').approvals.enum, ['never', 'on-request']);
       assert.ok(!launchProps('claude').effort.enum.includes('ultra'));
-      for (const prefix of ['codex', 'agy', 'claude']) assert.ok(launchProps(prefix).wait, `${prefix}_agent keeps wait`);
+      for (const prefix of ['codex', 'agy', 'claude'])
+        assert.ok(launchProps(prefix).wait, `${prefix}_agent keeps wait`);
       for (const prefix of ['codex', 'agy']) {
         const result = await client.callTool({
           name: `${prefix}_agent`,
@@ -107,7 +114,10 @@ test('node dist/index.js lists identical tool sets with disabled or missing CLIs
         });
         // The per-connector schema already excludes the value; the server-side check stays as a second line.
         assert.equal(unsupported.isError, true);
-        assert.match(JSON.stringify(unsupported.content), new RegExp(`${option}|does not support ${option}: ${value}`));
+        assert.match(
+          JSON.stringify(unsupported.content),
+          new RegExp(`${option}|does not support ${option}: ${value}`)
+        );
       }
     } finally {
       await client.close();
@@ -231,72 +241,79 @@ test('selftest runs both connector prefixes without a CLI', async () => {
 });
 
 for (const marker of ['AGENT_JOB_ID', 'AGENTS_JOBS_PROBE'] as const)
-test(`dist/index.js advertises zero tools, creates no store files, and exits quietly on EOF when ${marker} is set`, async () => {
-  const tempHome = mkdtempSync(join(tmpdir(), 'agents-stub-home-'));
-  const env: NodeJS.ProcessEnv = { ...process.env, AGENTS_JOBS_HOME: tempHome };
-  delete env.AGENTS_JOBS_ALLOW_NESTED;
-  delete env.AGENT_JOB_ID;
-  delete env.AGENTS_JOBS_PROBE;
-  if (marker === 'AGENT_JOB_ID') env.AGENT_JOB_ID = 'worker-job-1';
-  else env.AGENTS_JOBS_PROBE = '1';
-  const child = spawn(
-    process.execPath,
-    [fileURLToPath(new URL('../index.js', import.meta.url))],
-    {
-      env,
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
+  test(`dist/index.js advertises zero tools, creates no store files, and exits quietly on EOF when ${marker} is set`, async () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'agents-stub-home-'));
+    const env: NodeJS.ProcessEnv = { ...process.env, AGENTS_JOBS_HOME: tempHome };
+    delete env.AGENTS_JOBS_ALLOW_NESTED;
+    delete env.AGENT_JOB_ID;
+    delete env.AGENTS_JOBS_PROBE;
+    if (marker === 'AGENT_JOB_ID') env.AGENT_JOB_ID = 'worker-job-1';
+    else env.AGENTS_JOBS_PROBE = '1';
+    const child = spawn(
+      process.execPath,
+      [fileURLToPath(new URL('../index.js', import.meta.url))],
+      {
+        env,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      }
+    );
+    const hardTimeout = setTimeout(() => {
+      if (child.exitCode === null) child.kill();
+    }, 10000);
+    hardTimeout.unref();
+    let out = '';
+    let err = '';
+    child.stdout!.on('data', chunk => (out += chunk));
+    child.stderr!.on('data', chunk => (err += chunk));
+    const lines = () => out.split(/\r?\n/).filter(Boolean);
+    try {
+      child.stdin!.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-11-25',
+            capabilities: {},
+            clientInfo: { name: 'test', version: '1' },
+          },
+        }) + '\n'
+      );
+      await until(() => lines().length >= 1, 'initialize reply', 5000);
+      assert.equal(JSON.parse(lines()[0]).result.serverInfo.name, 'agents');
+
+      child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
+      await until(() => lines().length >= 2, 'empty tools reply', 5000);
+      assert.deepEqual(JSON.parse(lines()[1]).result.tools, []);
+
+      child.stdin!.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'agy_agent', arguments: { cwd: tempHome, prompt: 'nested' } },
+        }) + '\n'
+      );
+      await until(() => lines().length >= 3, 'call rejection reply', 5000);
+      assert.ok(JSON.parse(lines()[2]).error);
+      assert.match(JSON.parse(lines()[2]).error.message, /disabled inside a worker job/i);
+
+      child.stdin!.end();
+      await until(() => child.exitCode !== null, 'stub server exit', 5000);
+      assert.equal(child.exitCode, 0);
+      assert.match(
+        err,
+        /^agents: AGENT_JOB_ID or AGENTS_JOBS_PROBE is set, so this server exposes no tools/
+      );
+      assert.equal(err.trim().split(/\r?\n/).length, 1);
+      assert.deepEqual(readdirSync(tempHome), []);
+    } finally {
+      clearTimeout(hardTimeout);
+      if (child.exitCode === null) child.kill();
+      rmSync(tempHome, { recursive: true, force: true });
     }
-  );
-  const hardTimeout = setTimeout(() => {
-    if (child.exitCode === null) child.kill();
-  }, 10000);
-  hardTimeout.unref();
-  let out = '';
-  let err = '';
-  child.stdout!.on('data', chunk => (out += chunk));
-  child.stderr!.on('data', chunk => (err += chunk));
-  const lines = () => out.split(/\r?\n/).filter(Boolean);
-  try {
-    child.stdin!.write(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
-      }) + '\n'
-    );
-    await until(() => lines().length >= 1, 'initialize reply', 5000);
-    assert.equal(JSON.parse(lines()[0]).result.serverInfo.name, 'agents');
-
-    child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n');
-    await until(() => lines().length >= 2, 'empty tools reply', 5000);
-    assert.deepEqual(JSON.parse(lines()[1]).result.tools, []);
-
-    child.stdin!.write(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: 3,
-        method: 'tools/call',
-        params: { name: 'agy_agent', arguments: { cwd: tempHome, prompt: 'nested' } },
-      }) + '\n'
-    );
-    await until(() => lines().length >= 3, 'call rejection reply', 5000);
-    assert.ok(JSON.parse(lines()[2]).error);
-    assert.match(JSON.parse(lines()[2]).error.message, /disabled inside a worker job/i);
-
-    child.stdin!.end();
-    await until(() => child.exitCode !== null, 'stub server exit', 5000);
-    assert.equal(child.exitCode, 0);
-    assert.match(err, /^agents: AGENT_JOB_ID or AGENTS_JOBS_PROBE is set, so this server exposes no tools/);
-    assert.equal(err.trim().split(/\r?\n/).length, 1);
-    assert.deepEqual(readdirSync(tempHome), []);
-  } finally {
-    clearTimeout(hardTimeout);
-    if (child.exitCode === null) child.kill();
-    rmSync(tempHome, { recursive: true, force: true });
-  }
-});
+  });
 
 test('dist/index.js exposes orchestrator tools when AGENT_JOB_ID is set with AGENTS_JOBS_ALLOW_NESTED=1', async () => {
   const f = fixture();

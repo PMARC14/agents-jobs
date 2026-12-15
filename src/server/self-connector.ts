@@ -17,7 +17,11 @@ export function selfConnectorOf(clientName: string | undefined): string | undefi
 }
 
 /** Tool names hidden from this client: its own connector's launch and usage tools. */
-export function hiddenToolsFor(clientName: string | undefined, prefixOf: (connector: string) => string | undefined, show = startupConfig().showSelfConnector): Set<string> {
+export function hiddenToolsFor(
+  clientName: string | undefined,
+  prefixOf: (connector: string) => string | undefined,
+  show = startupConfig().showSelfConnector
+): Set<string> {
   const self = selfConnectorOf(clientName);
   const prefix = self && prefixOf(self);
   return show || !prefix ? new Set() : new Set([`${prefix}_agent`, `${prefix}_usage`]);
@@ -25,9 +29,15 @@ export function hiddenToolsFor(clientName: string | undefined, prefixOf: (connec
 
 let clientName: string | undefined;
 /** Recorded at initialize; health reports it so the detection can be checked per client. */
-export function setClientName(name: string | undefined) { clientName = name; }
+export function setClientName(name: string | undefined) {
+  clientName = name;
+}
 export function clientInfo(prefixOf: (connector: string) => string | undefined) {
-  return { name: clientName ?? null, connector: selfConnectorOf(clientName) ?? null, hiddenTools: [...hiddenToolsFor(clientName, prefixOf)] };
+  return {
+    name: clientName ?? null,
+    connector: selfConnectorOf(clientName) ?? null,
+    hiddenTools: [...hiddenToolsFor(clientName, prefixOf)],
+  };
 }
 export function hiddenForCurrentClient(prefixOf: (connector: string) => string | undefined) {
   return hiddenToolsFor(clientName, prefixOf);

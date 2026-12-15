@@ -252,202 +252,350 @@ test('POSIX group kill reports kill-failed when a descendant keeps the group ali
   );
 });
 
-test('Windows Job Object launcher forwards arguments, streams and exit code', { skip: process.platform !== 'win32' }, async () => {
-  const f = fixture();
-  try {
-    assert.ok(jobWrapper(), 'the Job Object launcher is available');
-    const args = ['', 'space here', 'a"b', 'ends with slash\\', 'slashes\\\\"quote', 'λ'];
-    const script = 'let s="";process.stdin.setEncoding("utf8");process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{console.log(JSON.stringify([s,process.argv.slice(1)]));console.error("stderr passed");process.exitCode=23})';
-    const proc = startProcess({ exe: process.execPath, args: ['-e', script, ...args], stdin: 'input λ', cwd: f.home,
-      stdout: join(f.home, 'out'), stderr: join(f.home, 'err'), async onSpawn() {}, onSnapshot() {}, onLine() {} });
-    const outcome = await proc.done;
-    assert.equal(outcome.code, 23);
-    assert.deepEqual(JSON.parse(readFileSync(join(f.home, 'out'), 'utf8')), ['input λ', args]);
-    assert.equal(readFileSync(join(f.home, 'err'), 'utf8').trim(), 'stderr passed');
-  } finally { f.cleanup(); }
-});
+test(
+  'Windows Job Object launcher forwards arguments, streams and exit code',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    const f = fixture();
+    try {
+      assert.ok(jobWrapper(), 'the Job Object launcher is available');
+      const args = ['', 'space here', 'a"b', 'ends with slash\\', 'slashes\\\\"quote', 'λ'];
+      const script =
+        'let s="";process.stdin.setEncoding("utf8");process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{console.log(JSON.stringify([s,process.argv.slice(1)]));console.error("stderr passed");process.exitCode=23})';
+      const proc = startProcess({
+        exe: process.execPath,
+        args: ['-e', script, ...args],
+        stdin: 'input λ',
+        cwd: f.home,
+        stdout: join(f.home, 'out'),
+        stderr: join(f.home, 'err'),
+        async onSpawn() {},
+        onSnapshot() {},
+        onLine() {},
+      });
+      const outcome = await proc.done;
+      assert.equal(outcome.code, 23);
+      assert.deepEqual(JSON.parse(readFileSync(join(f.home, 'out'), 'utf8')), ['input λ', args]);
+      assert.equal(readFileSync(join(f.home, 'err'), 'utf8').trim(), 'stderr passed');
+    } finally {
+      f.cleanup();
+    }
+  }
+);
 
-test('Windows Job Object launcher creates the child inside its job, with no suspended gap', { skip: process.platform !== 'win32' }, () => {
-  const wrapper = jobWrapper();
-  assert.ok(wrapper, 'the Job Object launcher is available');
-  const run = spawnSync(wrapper, [process.execPath, '-e', 'process.exit(7)'], {
-    env: { ...process.env, AGENTS_JOBS_LAUNCHER_TRACE: '1' }, encoding: 'utf8', windowsHide: true, timeout: 30000,
-  });
-  assert.equal(run.status, 7);
-  assert.equal(run.stderr.trim(), 'agents-jobs launcher: job-list');
-});
+test(
+  'Windows Job Object launcher creates the child inside its job, with no suspended gap',
+  { skip: process.platform !== 'win32' },
+  () => {
+    const wrapper = jobWrapper();
+    assert.ok(wrapper, 'the Job Object launcher is available');
+    const run = spawnSync(wrapper, [process.execPath, '-e', 'process.exit(7)'], {
+      env: { ...process.env, AGENTS_JOBS_LAUNCHER_TRACE: '1' },
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 30000,
+    });
+    assert.equal(run.status, 7);
+    assert.equal(run.stderr.trim(), 'agents-jobs launcher: job-list');
+  }
+);
 
-test('Windows Job Object launcher falls back when the compiler is unavailable', { skip: process.platform !== 'win32' }, () => {
-  const f = fixture();
-  try {
-    const warnings: string[] = [];
-    assert.equal(jobWrapper({ compiler: join(f.home, 'missing-csc.exe'), cacheDir: f.home, warn: message => warnings.push(message) }), undefined);
-    assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /using process-tree cleanup/);
-  } finally { f.cleanup(); }
-});
+test(
+  'Windows Job Object launcher falls back when the compiler is unavailable',
+  { skip: process.platform !== 'win32' },
+  () => {
+    const f = fixture();
+    try {
+      const warnings: string[] = [];
+      assert.equal(
+        jobWrapper({
+          compiler: join(f.home, 'missing-csc.exe'),
+          cacheDir: f.home,
+          warn: message => warnings.push(message),
+        }),
+        undefined
+      );
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /using process-tree cleanup/);
+    } finally {
+      f.cleanup();
+    }
+  }
+);
 
-test('Windows cancellation kills detached and orphaned Node descendants', { skip: process.platform !== 'win32', timeout: 60000 }, async () => {
-  const f = fixture();
-  const pidFile = join(f.home, 'pids');
-  const worker = join(f.home, 'worker.cjs');
-  const childScript = join(f.home, 'child.cjs');
-  const sleeper = join(f.home, 'sleeper.cjs');
-  writeFileSync(sleeper, 'setTimeout(() => {}, 60000);');
-  writeFileSync(childScript, `const {spawn}=require('node:child_process'); const fs=require('node:fs');
+test(
+  'Windows cancellation kills detached and orphaned Node descendants',
+  { skip: process.platform !== 'win32', timeout: 60000 },
+  async () => {
+    const f = fixture();
+    const pidFile = join(f.home, 'pids');
+    const worker = join(f.home, 'worker.cjs');
+    const childScript = join(f.home, 'child.cjs');
+    const sleeper = join(f.home, 'sleeper.cjs');
+    writeFileSync(sleeper, 'setTimeout(() => {}, 60000);');
+    writeFileSync(
+      childScript,
+      `const {spawn}=require('node:child_process'); const fs=require('node:fs');
     const p=spawn(process.execPath,[process.argv[2]],{detached:true,stdio:'ignore',windowsHide:true});
-    fs.appendFileSync(process.argv[3],p.pid+'\\n'); p.unref();`);
-  writeFileSync(worker, `const {spawn}=require('node:child_process'); const fs=require('node:fs');
+    fs.appendFileSync(process.argv[3],p.pid+'\\n'); p.unref();`
+    );
+    writeFileSync(
+      worker,
+      `const {spawn}=require('node:child_process'); const fs=require('node:fs');
     const p=spawn(process.execPath,[process.argv[2]],{detached:true,stdio:'ignore',windowsHide:true});
     fs.appendFileSync(process.argv[4],p.pid+'\\n'); p.unref();
     const c=spawn(process.execPath,[process.argv[3],process.argv[2],process.argv[4]],{stdio:'ignore',windowsHide:true});
-    fs.appendFileSync(process.argv[4],c.pid+'\\n'); setInterval(()=>{},1000);`);
-  const identities: Owner[] = [];
-  let proc: ReturnType<typeof startProcess> | undefined;
-  try {
-    proc = startProcess({ exe: process.execPath, args: [worker, sleeper, childScript, pidFile], cwd: process.cwd(),
-      stdout: join(f.home, 'out'), stderr: join(f.home, 'err'), async onSpawn() {}, onSnapshot() {}, onLine() {} });
-    let pids: number[] = [];
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      try { pids = readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number); } catch { /* worker starting */ }
-      if (pids.length === 3) break;
-      await new Promise(resolve => setTimeout(resolve, 50));
+    fs.appendFileSync(process.argv[4],c.pid+'\\n'); setInterval(()=>{},1000);`
+    );
+    const identities: Owner[] = [];
+    let proc: ReturnType<typeof startProcess> | undefined;
+    try {
+      proc = startProcess({
+        exe: process.execPath,
+        args: [worker, sleeper, childScript, pidFile],
+        cwd: process.cwd(),
+        stdout: join(f.home, 'out'),
+        stderr: join(f.home, 'err'),
+        async onSpawn() {},
+        onSnapshot() {},
+        onLine() {},
+      });
+      let pids: number[] = [];
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        try {
+          pids = readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
+        } catch {
+          /* worker starting */
+        }
+        if (pids.length === 3) break;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.equal(pids.length, 3, 'worker started all descendants');
+      while (Date.now() < deadline && (await processStartTime(pids[1])))
+        await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(await processStartTime(pids[1]), undefined, 'intermediate child exited');
+      for (const pid of [pids[0], pids[2]]) {
+        const startTime = await processStartTime(pid);
+        assert.ok(startTime);
+        identities.push({ pid, startTime });
+      }
+      const started = Date.now();
+      const result = await proc.stop();
+      assert.ok(
+        Date.now() - started <= KILL_TIMEOUT_MS + 1000,
+        'cancellation stays within the cleanup budget'
+      );
+      assert.equal(result.killFailed, undefined);
+      for (const identity of identities)
+        assert.equal(await isAlive(identity), false, `descendant ${identity.pid} survived`);
+    } finally {
+      if (proc) await proc.stop();
+      for (const identity of identities)
+        if (await isAlive(identity)) {
+          process.kill(identity.pid);
+        }
+      await new Promise(resolve => setTimeout(resolve, 500));
+      f.cleanup();
     }
-    assert.equal(pids.length, 3, 'worker started all descendants');
-    while (Date.now() < deadline && await processStartTime(pids[1]))
-      await new Promise(resolve => setTimeout(resolve, 50));
-    assert.equal(await processStartTime(pids[1]), undefined, 'intermediate child exited');
-    for (const pid of [pids[0], pids[2]]) {
-      const startTime = await processStartTime(pid);
-      assert.ok(startTime);
-      identities.push({ pid, startTime });
-    }
-    const started = Date.now();
-    const result = await proc.stop();
-    assert.ok(Date.now() - started <= KILL_TIMEOUT_MS + 1000, 'cancellation stays within the cleanup budget');
-    assert.equal(result.killFailed, undefined);
-    for (const identity of identities) assert.equal(await isAlive(identity), false, `descendant ${identity.pid} survived`);
-  } finally {
-    if (proc) await proc.stop();
-    for (const identity of identities) if (await isAlive(identity)) { process.kill(identity.pid); }
-    await new Promise(resolve => setTimeout(resolve, 500));
-    f.cleanup();
   }
-});
+);
 
 test('snapshot follows a dead known parent but rejects a reused parent PID', () => {
   const root = { pid: 10, startTime: '1000' };
   const known = [{ pid: 20, startTime: '1100' }];
   const rows = [{ ProcessId: 30, ParentProcessId: 20, Start: '1200' }];
   // Dead known entries still act as parents but are dropped from the result.
-  assert.deepEqual(snapshotDescendants(rows, root, known).map(p => p.pid), [30]);
-  assert.deepEqual(snapshotDescendants([...rows, { ProcessId: 20, ParentProcessId: 1, Start: '1300' }], root, known).map(p => p.pid), []);
-  assert.deepEqual(snapshotDescendants([{ ...rows[0], Start: '900' }], root, known).map(p => p.pid), []);
-  assert.deepEqual(snapshotDescendants([...rows, { ProcessId: 20, ParentProcessId: 10, Start: '1100' }], root, known).map(p => p.pid), [20, 30]);
+  assert.deepEqual(
+    snapshotDescendants(rows, root, known).map(p => p.pid),
+    [30]
+  );
+  assert.deepEqual(
+    snapshotDescendants(
+      [...rows, { ProcessId: 20, ParentProcessId: 1, Start: '1300' }],
+      root,
+      known
+    ).map(p => p.pid),
+    []
+  );
+  assert.deepEqual(
+    snapshotDescendants([{ ...rows[0], Start: '900' }], root, known).map(p => p.pid),
+    []
+  );
+  assert.deepEqual(
+    snapshotDescendants(
+      [...rows, { ProcessId: 20, ParentProcessId: 10, Start: '1100' }],
+      root,
+      known
+    ).map(p => p.pid),
+    [20, 30]
+  );
 });
 
 test('liveIn matches PID and start time from one snapshot', () => {
-  const rows = [{ ProcessId: 1, ParentProcessId: 0, Start: '5' }, { ProcessId: 2, ParentProcessId: 1, Start: '6' }];
-  assert.deepEqual(liveIn(rows, [{ pid: 1, startTime: '5' }, { pid: 2, startTime: '7' }, { pid: 3, startTime: '8' }, { pid: 1, startTime: '' }]), [{ pid: 1, startTime: '5' }]);
+  const rows = [
+    { ProcessId: 1, ParentProcessId: 0, Start: '5' },
+    { ProcessId: 2, ParentProcessId: 1, Start: '6' },
+  ];
+  assert.deepEqual(
+    liveIn(rows, [
+      { pid: 1, startTime: '5' },
+      { pid: 2, startTime: '7' },
+      { pid: 3, startTime: '8' },
+      { pid: 1, startTime: '' },
+    ]),
+    [{ pid: 1, startTime: '5' }]
+  );
 });
 
 for (const [name, script] of [
-  ['a child that keeps running after its stdin closes', 'process.stdin.resume(); process.stdin.on("data", d => { if (String(d).includes("done")) console.log("turn-completed"); }); setInterval(() => {}, 1000);'],
-  ['a child whose grandchild holds its pipes after it exits', 'process.stdin.resume(); process.stdin.on("data", d => { if (String(d).includes("done")) { require("child_process").spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], { stdio: "inherit" }); console.log("turn-completed"); setTimeout(() => process.exit(0), 200); } });'],
-] as const) test(`close grace finishes ${name} as a clean exit`, async () => {
-  const f = fixture();
-  const saved = closeGrace.ms;
-  closeGrace.ms = 500;
-  try {
-    const started = Date.now();
-    const proc = startProcess({
-      exe: process.execPath,
-      args: ['-e', script],
-      stdin: 'done\n',
-      stdinPlan: () => (line: string) => (line === 'turn-completed' ? { close: true, done: true } : undefined),
-      cwd: f.home,
-      stdout: join(f.home, 'out'),
-      stderr: join(f.home, 'err'),
-      async onSpawn() {},
-      onSnapshot() {},
-      onLine() {},
-    });
-    const outcome = await proc.done;
-    assert.equal(outcome.kind, 'exit');
-    assert.equal(outcome.code, 0);
-    assert.ok(Date.now() - started < 20_000, 'finishes well before any job timeout');
-  } finally {
-    closeGrace.ms = saved;
-    f.cleanup();
-  }
-});
-
-test('closing stdin lets the final turn run longer than close grace', { timeout: 20000 }, async t => {
-  const f = fixture();
-  const saved = closeGrace.ms;
-  closeGrace.ms = 100;
-  const realTimeout = setTimeout;
-  let graceArms = 0;
-  let armsAtClose = -1;
-  t.mock.method(globalThis, 'setTimeout', (callback: (...args: any[]) => void, ms: number, ...args: any[]) => {
-    if (ms === closeGrace.ms) graceArms++;
-    return realTimeout(callback, ms, ...args);
+  [
+    'a child that keeps running after its stdin closes',
+    'process.stdin.resume(); process.stdin.on("data", d => { if (String(d).includes("done")) console.log("turn-completed"); }); setInterval(() => {}, 1000);',
+  ],
+  [
+    'a child whose grandchild holds its pipes after it exits',
+    'process.stdin.resume(); process.stdin.on("data", d => { if (String(d).includes("done")) { require("child_process").spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], { stdio: "inherit" }); console.log("turn-completed"); setTimeout(() => process.exit(0), 200); } });',
+  ],
+] as const)
+  test(`close grace finishes ${name} as a clean exit`, async () => {
+    const f = fixture();
+    const saved = closeGrace.ms;
+    closeGrace.ms = 500;
+    try {
+      const started = Date.now();
+      const proc = startProcess({
+        exe: process.execPath,
+        args: ['-e', script],
+        stdin: 'done\n',
+        stdinPlan: () => (line: string) =>
+          line === 'turn-completed' ? { close: true, done: true } : undefined,
+        cwd: f.home,
+        stdout: join(f.home, 'out'),
+        stderr: join(f.home, 'err'),
+        async onSpawn() {},
+        onSnapshot() {},
+        onLine() {},
+      });
+      const outcome = await proc.done;
+      assert.equal(outcome.kind, 'exit');
+      assert.equal(outcome.code, 0);
+      assert.ok(Date.now() - started < 20_000, 'finishes well before any job timeout');
+    } finally {
+      closeGrace.ms = saved;
+      f.cleanup();
+    }
   });
-  let proc: ReturnType<typeof startProcess> | undefined;
-  try {
-    proc = startProcess({
-      exe: process.execPath,
-      args: ['-e', 'console.log("ready"); process.stdin.resume(); process.stdin.on("end", () => setTimeout(() => console.log("final turn completed"), 700));'],
-      stdin: '',
-      stdinPlan: () => line => line === 'ready' ? { write: 'final turn\n', close: true } : undefined,
-      cwd: f.home, stdout: join(f.home, 'out'), stderr: join(f.home, 'err'),
-      async onSpawn() {}, onSnapshot() {}, onLine(line) { if (line === 'ready') armsAtClose = graceArms; },
-    });
-    assert.equal((await proc.done).code, 0);
-    assert.equal(armsAtClose, 0, 'closing stdin cannot arm the work-done grace');
-    assert.match(readFileSync(join(f.home, 'out'), 'utf8'), /final turn completed/);
-  } finally { if (proc) await proc.stop(); closeGrace.ms = saved; f.cleanup(); }
-});
 
-for (const trigger of ['done', 'exit'] as const) test(`${trigger} grace kills a grandchild holding the pipes`, { timeout: 30000 }, async () => {
-  const f = fixture();
-  const saved = closeGrace.ms;
-  const noJob = process.env.AGENTS_JOBS_NO_JOBOBJECT;
-  process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
-  closeGrace.ms = 1500;
-  const exitGate = join(f.home, 'exit');
-  let spawned = false;
-  let proc: ReturnType<typeof startProcess> | undefined;
-  let grandchild: Owner | undefined;
-  try {
-    proc = startProcess({
-      exe: process.execPath,
-      args: ['-e', `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true, detached: process.platform === 'win32' }); console.log(p.pid); ${trigger === 'exit' ? `setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(exitGate)})) process.exit(0); }, 20);` : 'setInterval(() => {}, 1000);'}`],
-      ...(trigger === 'done' ? { stdin: '', stdinPlan: () => (line: string) => /^\d+$/.test(line) ? { done: true } : undefined } : {}),
-      cwd: f.home, stdout: join(f.home, 'out'), stderr: join(f.home, 'err'),
-      async onSpawn() { spawned = true; }, onSnapshot() {},
-      onLine(line) { if (/^\d+$/.test(line)) grandchild = { pid: Number(line), startTime: '' }; },
-    });
-    await until(() => !!grandchild && spawned, 'grandchild started and root identified');
-    grandchild!.startTime = (await processStartTime(grandchild!.pid))!;
-    assert.ok(grandchild!.startTime);
-    assert.equal(await isAlive(grandchild!), true, 'grandchild is running before root exit');
-    const released = Date.now();
-    writeFileSync(exitGate, '');
-    const outcome = await proc.done;
-    if (trigger === 'exit') assert.ok(Date.now() - released >= closeGrace.ms, 'inherited pipes require the exit-triggered grace');
-    assert.equal(outcome.kind, 'exit');
-    assert.equal(outcome.code, 0);
-    assert.equal(outcome.killFailed, undefined);
-    assert.equal(await isAlive(grandchild!), false, 'grandchild must be dead before completion');
-  } finally {
-    if (proc) await proc.stop();
-    if (grandchild && await isAlive(grandchild)) process.kill(grandchild.pid, 'SIGKILL');
-    if (noJob === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT; else process.env.AGENTS_JOBS_NO_JOBOBJECT = noJob;
-    closeGrace.ms = saved; f.cleanup();
+test(
+  'closing stdin lets the final turn run longer than close grace',
+  { timeout: 20000 },
+  async t => {
+    const f = fixture();
+    const saved = closeGrace.ms;
+    closeGrace.ms = 100;
+    const realTimeout = setTimeout;
+    let graceArms = 0;
+    let armsAtClose = -1;
+    t.mock.method(
+      globalThis,
+      'setTimeout',
+      (callback: (...args: any[]) => void, ms: number, ...args: any[]) => {
+        if (ms === closeGrace.ms) graceArms++;
+        return realTimeout(callback, ms, ...args);
+      }
+    );
+    let proc: ReturnType<typeof startProcess> | undefined;
+    try {
+      proc = startProcess({
+        exe: process.execPath,
+        args: [
+          '-e',
+          'console.log("ready"); process.stdin.resume(); process.stdin.on("end", () => setTimeout(() => console.log("final turn completed"), 700));',
+        ],
+        stdin: '',
+        stdinPlan: () => line =>
+          line === 'ready' ? { write: 'final turn\n', close: true } : undefined,
+        cwd: f.home,
+        stdout: join(f.home, 'out'),
+        stderr: join(f.home, 'err'),
+        async onSpawn() {},
+        onSnapshot() {},
+        onLine(line) {
+          if (line === 'ready') armsAtClose = graceArms;
+        },
+      });
+      assert.equal((await proc.done).code, 0);
+      assert.equal(armsAtClose, 0, 'closing stdin cannot arm the work-done grace');
+      assert.match(readFileSync(join(f.home, 'out'), 'utf8'), /final turn completed/);
+    } finally {
+      if (proc) await proc.stop();
+      closeGrace.ms = saved;
+      f.cleanup();
+    }
   }
-});
+);
+
+for (const trigger of ['done', 'exit'] as const)
+  test(`${trigger} grace kills a grandchild holding the pipes`, { timeout: 30000 }, async () => {
+    const f = fixture();
+    const saved = closeGrace.ms;
+    const noJob = process.env.AGENTS_JOBS_NO_JOBOBJECT;
+    process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
+    closeGrace.ms = 1500;
+    const exitGate = join(f.home, 'exit');
+    let spawned = false;
+    let proc: ReturnType<typeof startProcess> | undefined;
+    let grandchild: Owner | undefined;
+    try {
+      proc = startProcess({
+        exe: process.execPath,
+        args: [
+          '-e',
+          `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true, detached: process.platform === 'win32' }); console.log(p.pid); ${trigger === 'exit' ? `setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(exitGate)})) process.exit(0); }, 20);` : 'setInterval(() => {}, 1000);'}`,
+        ],
+        ...(trigger === 'done'
+          ? {
+              stdin: '',
+              stdinPlan: () => (line: string) => (/^\d+$/.test(line) ? { done: true } : undefined),
+            }
+          : {}),
+        cwd: f.home,
+        stdout: join(f.home, 'out'),
+        stderr: join(f.home, 'err'),
+        async onSpawn() {
+          spawned = true;
+        },
+        onSnapshot() {},
+        onLine(line) {
+          if (/^\d+$/.test(line)) grandchild = { pid: Number(line), startTime: '' };
+        },
+      });
+      await until(() => !!grandchild && spawned, 'grandchild started and root identified');
+      grandchild!.startTime = (await processStartTime(grandchild!.pid))!;
+      assert.ok(grandchild!.startTime);
+      assert.equal(await isAlive(grandchild!), true, 'grandchild is running before root exit');
+      const released = Date.now();
+      writeFileSync(exitGate, '');
+      const outcome = await proc.done;
+      if (trigger === 'exit')
+        assert.ok(
+          Date.now() - released >= closeGrace.ms,
+          'inherited pipes require the exit-triggered grace'
+        );
+      assert.equal(outcome.kind, 'exit');
+      assert.equal(outcome.code, 0);
+      assert.equal(outcome.killFailed, undefined);
+      assert.equal(await isAlive(grandchild!), false, 'grandchild must be dead before completion');
+    } finally {
+      if (proc) await proc.stop();
+      if (grandchild && (await isAlive(grandchild))) process.kill(grandchild.pid, 'SIGKILL');
+      if (noJob === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
+      else process.env.AGENTS_JOBS_NO_JOBOBJECT = noJob;
+      closeGrace.ms = saved;
+      f.cleanup();
+    }
+  });
 
 test('POSIX reservation liveness includes root groups, permission failures and verified descendants', async () => {
   const root = { pid: 77, startTime: '42' };
@@ -460,7 +608,8 @@ test('POSIX reservation liveness includes root groups, permission failures and v
     ownerAlive: async (identity: Owner) => identity.pid === livePid,
     startTime: async () => current,
     kill(pid: number, signal: 0) {
-      probes.push(pid); assert.equal(signal, 0);
+      probes.push(pid);
+      assert.equal(signal, 0);
       if (groupError) throw Object.assign(new Error(groupError), { code: groupError });
     },
   };
@@ -470,83 +619,136 @@ test('POSIX reservation liveness includes root groups, permission failures and v
   assert.equal(await processTreeAlive(root, [], deps), true, 'denied inspection keeps the slot');
   groupError = 'ESRCH';
   assert.equal(await processTreeAlive(root, [], deps), false);
-  groupError = undefined; current = 'reused';
+  groupError = undefined;
+  current = 'reused';
   const before = probes.length;
-  assert.equal(await processTreeAlive(root, [], deps), false, 'reused root identity does not own the group');
+  assert.equal(
+    await processTreeAlive(root, [], deps),
+    false,
+    'reused root identity does not own the group'
+  );
   assert.equal(probes.length, before);
   livePid = 88;
   assert.equal(await processTreeAlive(root, [{ pid: 88, startTime: '43' }], deps), true);
-  livePid = undefined; current = undefined;
+  livePid = undefined;
+  current = undefined;
   assert.equal(await processTreeAlive(root, [], { ...deps, platform: 'win32' }), false);
   assert.equal(probes.length, before, 'Windows does not probe negative PIDs');
 });
 
-test('POSIX close ends a background child that no longer holds the pipes', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
-  const f = fixture();
-  const gate = join(f.home, 'exit');
-  let proc: ReturnType<typeof startProcess> | undefined;
-  let grandchild: Owner | undefined;
-  let identity: string | undefined;
-  try {
-    proc = startProcess({
-      exe: process.execPath,
-      // The root exits only after the test has recorded the background child's identity.
-      args: ['-e', `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); p.unref(); console.log(p.pid); const t = setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(gate)})) process.exit(0); }, 20);`],
-      cwd: f.home, stdout: join(f.home, 'out'), stderr: join(f.home, 'err'),
-      async onSpawn() {}, onSnapshot() {},
-      onLine(line) { if (/^\d+$/.test(line)) grandchild = { pid: Number(line), startTime: '' }; },
-    });
-    await until(() => !!grandchild, 'background child started');
-    identity = await processStartTime(grandchild!.pid);
-    assert.ok(identity);
-    grandchild!.startTime = identity!;
-    assert.equal(await isAlive(grandchild!), true);
-    writeFileSync(gate, '');
-    const outcome = await proc.done;
-    assert.equal(outcome.kind, 'exit');
-    assert.equal(outcome.code, 0);
-    assert.equal(outcome.killFailed, undefined);
-    assert.equal(await isAlive(grandchild!), false, 'the background child is gone once the job is reported done');
-  } finally {
-    if (proc) await proc.stop();
-    if (grandchild && identity && await isAlive(grandchild)) process.kill(grandchild.pid, 'SIGKILL');
-    f.cleanup();
+test(
+  'POSIX close ends a background child that no longer holds the pipes',
+  { skip: process.platform === 'win32', timeout: 30000 },
+  async () => {
+    const f = fixture();
+    const gate = join(f.home, 'exit');
+    let proc: ReturnType<typeof startProcess> | undefined;
+    let grandchild: Owner | undefined;
+    let identity: string | undefined;
+    try {
+      proc = startProcess({
+        exe: process.execPath,
+        // The root exits only after the test has recorded the background child's identity.
+        args: [
+          '-e',
+          `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); p.unref(); console.log(p.pid); const t = setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(gate)})) process.exit(0); }, 20);`,
+        ],
+        cwd: f.home,
+        stdout: join(f.home, 'out'),
+        stderr: join(f.home, 'err'),
+        async onSpawn() {},
+        onSnapshot() {},
+        onLine(line) {
+          if (/^\d+$/.test(line)) grandchild = { pid: Number(line), startTime: '' };
+        },
+      });
+      await until(() => !!grandchild, 'background child started');
+      identity = await processStartTime(grandchild!.pid);
+      assert.ok(identity);
+      grandchild!.startTime = identity!;
+      assert.equal(await isAlive(grandchild!), true);
+      writeFileSync(gate, '');
+      const outcome = await proc.done;
+      assert.equal(outcome.kind, 'exit');
+      assert.equal(outcome.code, 0);
+      assert.equal(outcome.killFailed, undefined);
+      assert.equal(
+        await isAlive(grandchild!),
+        false,
+        'the background child is gone once the job is reported done'
+      );
+    } finally {
+      if (proc) await proc.stop();
+      if (grandchild && identity && (await isAlive(grandchild)))
+        process.kill(grandchild.pid, 'SIGKILL');
+      f.cleanup();
+    }
   }
-});
+);
 
-test('POSIX killTree never reports success for a live group it cannot identify', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
-  const child = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
-  child.unref();
-  try {
-    await new Promise<void>((resolve, reject) => { child.once('spawn', () => resolve()); child.once('error', reject); });
-    // A retry has only the recorded pid: no handle to signal and no start time to check a group signal against.
-    await assert.rejects(() => killTree({ pid: child.pid!, startTime: '' }), /kill-failed/);
-    process.kill(-child.pid!, 0); // the group was left alone and still exists
-  } finally {
-    try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* Already gone. */ }
+test(
+  'POSIX killTree never reports success for a live group it cannot identify',
+  { skip: process.platform === 'win32', timeout: 30000 },
+  async () => {
+    const child = nodeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.once('spawn', () => resolve());
+        child.once('error', reject);
+      });
+      // A retry has only the recorded pid: no handle to signal and no start time to check a group signal against.
+      await assert.rejects(() => killTree({ pid: child.pid!, startTime: '' }), /kill-failed/);
+      process.kill(-child.pid!, 0); // the group was left alone and still exists
+    } finally {
+      try {
+        process.kill(-child.pid!, 'SIGKILL');
+      } catch {
+        /* Already gone. */
+      }
+    }
   }
-});
+);
 
 test('an unidentified POSIX root holds its slot while its group exists and never fails the identity check', async () => {
   const deps = (groupAlive: boolean) => ({
-    platform: 'linux' as const, ownerAlive: async () => false, startTime: async () => 'some-start',
-    kill() { if (!groupAlive) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); },
+    platform: 'linux' as const,
+    ownerAlive: async () => false,
+    startTime: async () => 'some-start',
+    kill() {
+      if (!groupAlive) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    },
   });
   assert.equal(await processTreeAlive({ pid: 77, startTime: '' }, [], deps(true)), true);
   assert.equal(await processTreeAlive({ pid: 77, startTime: '' }, [], deps(false)), false);
-  assert.equal(await processTreeAlive({ pid: 77, startTime: 'other' }, [], deps(true)), false, 'an identified root that was replaced still frees the slot');
+  assert.equal(
+    await processTreeAlive({ pid: 77, startTime: 'other' }, [], deps(true)),
+    false,
+    'an identified root that was replaced still frees the slot'
+  );
 });
 
 function captureSentinelTimers(t: { mock: { method: Function } }, sentinels: number[]) {
   const realTimeout = globalThis.setTimeout;
   const captured = new Map<number, () => void>();
-  t.mock.method(globalThis, 'setTimeout', (callback: (...args: any[]) => void, ms?: number, ...args: any[]) => {
-    if (typeof ms === 'number' && sentinels.includes(ms)) {
-      captured.set(ms, () => callback(...args));
-      return { unref() { return this; } } as unknown as NodeJS.Timeout;
+  t.mock.method(
+    globalThis,
+    'setTimeout',
+    (callback: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+      if (typeof ms === 'number' && sentinels.includes(ms)) {
+        captured.set(ms, () => callback(...args));
+        return {
+          unref() {
+            return this;
+          },
+        } as unknown as NodeJS.Timeout;
+      }
+      return realTimeout(callback, ms, ...args);
     }
-    return realTimeout(callback, ms, ...args);
-  });
+  );
   return captured;
 }
 
@@ -579,15 +781,32 @@ test('POSIX helper stop uses the group kill, escalates after the root exits and 
         // The root and its descendants ignore SIGTERM; SIGKILL empties the group.
         if (signal === 'SIGKILL') groupAlive = false;
       };
-      await terminateHelper(child, { ...helperGroupDeps(child, kill), graceMs: 20, killWaitMs: 200, pollMs: 5 });
+      await terminateHelper(child, {
+        ...helperGroupDeps(child, kill),
+        graceMs: 20,
+        killWaitMs: 200,
+        pollMs: 5,
+      });
       assert.equal(child.stdout!.destroyed, true);
       assert.equal(child.stderr!.destroyed, true);
       assert.equal(child.stdin!.destroyed, true);
       return signals;
     };
-    assert.deepEqual(await run(false, false), ['SIGTERM', 'SIGKILL'], 'a live root: SIGTERM then SIGKILL to the group');
-    assert.deepEqual(await run(true, false), ['SIGTERM', 'SIGKILL'], 'an exited root: its surviving group is still escalated');
-    assert.deepEqual(await run(true, true), [], 'a reused PID is never signalled, but the pipes still drain');
+    assert.deepEqual(
+      await run(false, false),
+      ['SIGTERM', 'SIGKILL'],
+      'a live root: SIGTERM then SIGKILL to the group'
+    );
+    assert.deepEqual(
+      await run(true, false),
+      ['SIGTERM', 'SIGKILL'],
+      'an exited root: its surviving group is still escalated'
+    );
+    assert.deepEqual(
+      await run(true, true),
+      [],
+      'a reused PID is never signalled, but the pipes still drain'
+    );
   } finally {
     helperTimeouts.pipeDrainMs = savedDrain;
   }
@@ -598,36 +817,47 @@ async function untilDead(identity: Owner) {
   await until(async () => !(await isAlive(identity)), `process ${identity.pid} gone`, 10000);
 }
 
-test('runCommandBuffer timeout kills a POSIX descendant holding stdout even if the root exits', { skip: process.platform === 'win32', timeout: 30000 }, async t => {
-  const f = fixture();
-  const saved = { ...helperTimeouts };
-  helperTimeouts.killGraceMs = 50;
-  helperTimeouts.pipeDrainMs = 50;
-  const timers = captureSentinelTimers(t, [54321]);
-  const pidFile = join(f.home, 'descendant.pid');
-  let descPid: number | undefined;
-  let descStartTime: string | undefined;
-  try {
-    const childCode = [
-      'const { spawn } = require("node:child_process");',
-      'const fs = require("node:fs");',
-      `const c = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);'], { stdio: ['ignore', 'inherit', 'inherit'] });`,
-      'setTimeout(() => process.exit(0), 20);',
-    ].join(' ');
-    const pending = runCommandBuffer(process.execPath, ['-e', childCode], f.home, 54321);
-    await until(() => existsSync(pidFile) && /^\d+$/.test(readFileSync(pidFile, 'utf8').trim()), 'descendant pid written');
-    descPid = Number(readFileSync(pidFile, 'utf8').trim());
-    descStartTime = await processStartTime(descPid);
-    assert.ok(descStartTime);
+test(
+  'runCommandBuffer timeout kills a POSIX descendant holding stdout even if the root exits',
+  { skip: process.platform === 'win32', timeout: 30000 },
+  async t => {
+    const f = fixture();
+    const saved = { ...helperTimeouts };
+    helperTimeouts.killGraceMs = 50;
+    helperTimeouts.pipeDrainMs = 50;
+    const timers = captureSentinelTimers(t, [54321]);
+    const pidFile = join(f.home, 'descendant.pid');
+    let descPid: number | undefined;
+    let descStartTime: string | undefined;
+    try {
+      const childCode = [
+        'const { spawn } = require("node:child_process");',
+        'const fs = require("node:fs");',
+        `const c = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);'], { stdio: ['ignore', 'inherit', 'inherit'] });`,
+        'setTimeout(() => process.exit(0), 20);',
+      ].join(' ');
+      const pending = runCommandBuffer(process.execPath, ['-e', childCode], f.home, 54321);
+      await until(
+        () => existsSync(pidFile) && /^\d+$/.test(readFileSync(pidFile, 'utf8').trim()),
+        'descendant pid written'
+      );
+      descPid = Number(readFileSync(pidFile, 'utf8').trim());
+      descStartTime = await processStartTime(descPid);
+      assert.ok(descStartTime);
 
-    timers.get(54321)!();
-    await assert.rejects(pending, /timed out/);
-    await untilDead({ pid: descPid, startTime: descStartTime });
-  } finally {
-    Object.assign(helperTimeouts, saved);
-    if (descPid && descStartTime && await isAlive({ pid: descPid, startTime: descStartTime })) {
-      try { process.kill(descPid, 'SIGKILL'); } catch { /* Already gone. */ }
+      timers.get(54321)!();
+      await assert.rejects(pending, /timed out/);
+      await untilDead({ pid: descPid, startTime: descStartTime });
+    } finally {
+      Object.assign(helperTimeouts, saved);
+      if (descPid && descStartTime && (await isAlive({ pid: descPid, startTime: descStartTime }))) {
+        try {
+          process.kill(descPid, 'SIGKILL');
+        } catch {
+          /* Already gone. */
+        }
+      }
+      f.cleanup();
     }
-    f.cleanup();
   }
-});
+);

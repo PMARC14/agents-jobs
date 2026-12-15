@@ -3,9 +3,17 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { codexBridge } from './codexBridge.js';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
-import { describeUnresolvedBinary, CODEX_PATH_ENV, type BinaryResolution } from './binaryResolver.js';
+import {
+  describeUnresolvedBinary,
+  CODEX_PATH_ENV,
+  type BinaryResolution,
+} from './binaryResolver.js';
 import { CODEX_ENV_PASSTHROUGH, MODELS } from './constants.js';
-import { getCodexVersion, checkMinimumCodexVersion, resolveCodexBinary } from './versionDetection.js';
+import {
+  getCodexVersion,
+  checkMinimumCodexVersion,
+  resolveCodexBinary,
+} from './versionDetection.js';
 import { executeCommand, executeCommandDetailed } from '../../server/commandExecutor.js';
 import {
   isCodexUnauthenticated,
@@ -22,8 +30,17 @@ import { workerEnv } from '../../jobs/worker-env.js';
 import { runCommandSync } from '../../jobs/proc.js';
 
 /** stdout of `codex mcp list --json`; null when there is no program to ask (a missing binary); undefined on failure. */
-export type McpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv) => string | null | undefined;
-export type AsyncMcpListRunner = (exe: string, cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) => string | null | undefined | Promise<string | null | undefined>;
+export type McpListRunner = (
+  exe: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv
+) => string | null | undefined;
+export type AsyncMcpListRunner = (
+  exe: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal
+) => string | null | undefined | Promise<string | null | undefined>;
 const runMcpList: McpListRunner = (exe, cwd, env) => {
   // Whatever CODEX_CLI_PATH resolves to is asked, whatever its file name; tests inject a fake runner.
   // A missing binary cannot run a worker either; the launch reports that error itself.
@@ -32,36 +49,78 @@ const runMcpList: McpListRunner = (exe, cwd, env) => {
 };
 const runMcpListAsync: AsyncMcpListRunner = async (exe, cwd, env, signal) => {
   if (isAbsolute(exe) && !existsSync(exe)) return null;
-  const result = await executeCommandDetailed(exe, ['mcp', 'list', '--json'], { cwd, env, timeoutMs: 15000, signal });
+  const result = await executeCommandDetailed(exe, ['mcp', 'list', '--json'], {
+    cwd,
+    env,
+    timeoutMs: 15000,
+    signal,
+  });
   return result.ok ? result.stdout : undefined;
 };
 /** build() is synchronous on the server's thread, so a listing is reused for a few minutes. */
 export const MCP_LIST_TTL_MS = 5 * 60_000;
-type ListedServer = { name: string; enabled?: boolean; transport?: { type?: string; command?: string; args?: unknown } };
+type ListedServer = {
+  name: string;
+  enabled?: boolean;
+  transport?: { type?: string; command?: string; args?: unknown };
+};
 const listed = new Map<string, { at: number; servers: ListedServer[] }>();
 const inflight = new Map<string, Promise<ListedServer[] | null>>();
-export const clearMcpListCache = () => { listed.clear(); inflight.clear(); };
+export const clearMcpListCache = () => {
+  listed.clear();
+  inflight.clear();
+};
 
 function mcpListKey(exe: string, cwd: string, env: NodeJS.ProcessEnv): string {
   // An edited user or project config invalidates the listing at once.
-  const stamp = [join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'), join(cwd, '.codex', 'config.toml')]
-    .map(file => { try { return String(statSync(file).mtimeMs); } catch { return '-'; } });
+  const stamp = [
+    join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'),
+    join(cwd, '.codex', 'config.toml'),
+  ].map(file => {
+    try {
+      return String(statSync(file).mtimeMs);
+    } catch {
+      return '-';
+    }
+  });
   return [exe, cwd, env.CODEX_HOME ?? '', ...stamp].join('\u0000');
 }
 
 function parseMcpList(output: string | null | undefined): ListedServer[] | null {
   if (output === null) return null;
   let parsed: unknown;
-  try { parsed = JSON.parse(output ?? ''); } catch { parsed = undefined; }
+  try {
+    parsed = JSON.parse(output ?? '');
+  } catch {
+    parsed = undefined;
+  }
   if (!Array.isArray(parsed))
-    throw new Error('Could not list Codex MCP servers (`codex mcp list --json` failed); a Codex worker is not started without knowing which servers to disable');
-  return parsed.filter(server => server && typeof server.name === 'string' && server.enabled !== false && server.name !== 'agent_bridge');
+    throw new Error(
+      'Could not list Codex MCP servers (`codex mcp list --json` failed); a Codex worker is not started without knowing which servers to disable'
+    );
+  return parsed.filter(
+    server =>
+      server &&
+      typeof server.name === 'string' &&
+      server.enabled !== false &&
+      server.name !== 'agent_bridge'
+  );
 }
 
 function filterMcpServers(servers: ListedServer[], all: boolean): string[] {
   return servers
-    .filter(server => all || server.name === 'agents' || (server.transport?.type === 'stdio' &&
-      /agents-jobs/i.test([server.transport.command, ...(Array.isArray(server.transport.args) ? server.transport.args : [])].join(' '))))
+    .filter(
+      server =>
+        all ||
+        server.name === 'agents' ||
+        (server.transport?.type === 'stdio' &&
+          /agents-jobs/i.test(
+            [
+              server.transport.command,
+              ...(Array.isArray(server.transport.args) ? server.transport.args : []),
+            ].join(' ')
+          ))
+    )
     .map(server => server.name);
 }
 
@@ -74,7 +133,14 @@ function filterMcpServers(servers: ListedServer[], all: boolean): string[] {
  * (`spawn_error`) instead of running unguarded. With `all` (read jobs), every enabled server but the
  * worker's own bridge is disabled, because no Codex mode limits what MCP tools do.
  */
-export function orchestratorServers(exe: string, cwd: string, env: NodeJS.ProcessEnv, run: McpListRunner = runMcpList, now = Date.now(), all = false): string[] {
+export function orchestratorServers(
+  exe: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  run: McpListRunner = runMcpList,
+  now = Date.now(),
+  all = false
+): string[] {
   const key = mcpListKey(exe, cwd, env);
   const hit = listed.get(key);
   let servers: ListedServer[];
@@ -118,7 +184,9 @@ async function warmOrchestratorServers(
     const aborted = () => rejectWait(new Error('Codex MCP listing aborted'));
     if (signal.aborted) return aborted();
     signal.addEventListener('abort', aborted, { once: true });
-    pending!.then(() => resolveWait(), rejectWait).finally(() => signal.removeEventListener('abort', aborted));
+    pending!
+      .then(() => resolveWait(), rejectWait)
+      .finally(() => signal.removeEventListener('abort', aborted));
   });
 }
 
@@ -130,7 +198,9 @@ async function warmOrchestratorServers(
 export function disableServerArgs(names: string[]): string[] {
   const dotted = names.find(name => name.includes('.'));
   if (dotted)
-    throw new Error(`Codex MCP server "${dotted}" must be disabled for this job (it runs the agents server, or the job is read-only), and Codex cannot disable a server whose name contains a dot for one job. Rename it in your Codex config.`);
+    throw new Error(
+      `Codex MCP server "${dotted}" must be disabled for this job (it runs the agents server, or the job is read-only), and Codex cannot disable a server whose name contains a dot for one job. Rename it in your Codex config.`
+    );
   return names.flatMap(name => ['-c', `mcp_servers.${name}.enabled=false`]);
 }
 
@@ -152,7 +222,7 @@ export class CodexConnector implements Connector {
 
   capabilitiesFor(job: Pick<JobSpec, 'transport'>) {
     return job.transport === 'exec'
-      ? { steering: 'none', approvals: 'none', resume: true } as const
+      ? ({ steering: 'none', approvals: 'none', resume: true } as const)
       : this.capabilities;
   }
   /** Fallback; health reports the registry's frontier-review model when there is one. */
@@ -363,7 +433,15 @@ export class CodexConnector implements Connector {
     if (this.options.skipMcpPreparation) return;
     const env = this.jobWorkerEnv(job);
     const exe = this.resolve().command;
-    await warmOrchestratorServers(exe, job.cwd, env, this.mcpList ?? runMcpListAsync, this.now(), !!this.mcpList, signal);
+    await warmOrchestratorServers(
+      exe,
+      job.cwd,
+      env,
+      this.mcpList ?? runMcpListAsync,
+      this.now(),
+      !!this.mcpList,
+      signal
+    );
   }
 
   bridgeConfig(job: JobSpec) {
@@ -408,14 +486,30 @@ export class CodexConnector implements Connector {
       type?: unknown;
       method?: unknown;
       item?: Item;
-      params?: { item?: Item; error?: { message?: unknown }; turn?: { error?: { message?: unknown } } };
+      params?: {
+        item?: Item;
+        error?: { message?: unknown };
+        turn?: { error?: { message?: unknown } };
+      };
       summary?: unknown;
       message?: unknown;
     } | null;
-    const item = data?.method === 'item/completed' || data?.method === 'item/started' ? data.params?.item : data?.item;
+    const item =
+      data?.method === 'item/completed' || data?.method === 'item/started'
+        ? data.params?.item
+        : data?.item;
     if (item?.type === 'reasoning') return 'reasoning';
-    const fields = [item?.text, item?.summary, data?.summary, data?.message, data?.params?.error?.message, data?.params?.turn?.error?.message];
-    return fields.find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+    const fields = [
+      item?.text,
+      item?.summary,
+      data?.summary,
+      data?.message,
+      data?.params?.error?.message,
+      data?.params?.turn?.error?.message,
+    ];
+    return fields.find(
+      (value): value is string => typeof value === 'string' && value.trim().length > 0
+    );
   }
 
   parse(line: string, _stream: 'stdout' | 'stderr'): JobEvent | null {
@@ -424,11 +518,17 @@ export class CodexConnector implements Connector {
       try {
         const note = JSON.parse(line);
         if (note?.method === 'account/rateLimits/updated') {
-          const home = resolve(this.usageOptions.home ?? process.env.AGENTS_JOBS_HOME ?? join(homedir(), '.agents-jobs'));
+          const home = resolve(
+            this.usageOptions.home ??
+              process.env.AGENTS_JOBS_HOME ??
+              join(homedir(), '.agents-jobs')
+          );
           recordCodexRateLimits(home, note.params, this.now());
           return null;
         }
-      } catch { /* Not JSON: fall through. */ }
+      } catch {
+        /* Not JSON: fall through. */
+      }
     }
     const appEvent = parseAppServer(line, _stream);
     if (appEvent) return appEvent;

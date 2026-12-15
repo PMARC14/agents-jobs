@@ -171,14 +171,21 @@ export class TrafficLog {
   }
   /** Delete rotated traffic logs no server has written for maxAgeMs; per-pid files are never reused. */
   prune(maxAgeMs = 3 * 24 * 60 * 60 * 1000, now = Date.now()) {
-    const dir = dirname(this.path), own = basename(this.path);
+    const dir = dirname(this.path),
+      own = basename(this.path);
     let names: string[];
-    try { names = readdirSync(dir); } catch { return; }
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
     for (const name of names) {
       if (name.startsWith(own) || !/^[\w.-]+-\d+\.ndjson(\.[12])?$/.test(name)) continue;
       try {
         if (now - statSync(join(dir, name)).mtimeMs > maxAgeMs) unlinkSync(join(dir, name));
-      } catch { /* Another server pruned or is writing it. */ }
+      } catch {
+        /* Another server pruned or is writing it. */
+      }
     }
   }
   tail(lines: number) {
@@ -207,9 +214,15 @@ export function installRequestErrorReporting(server: Server, log = trafficLog) {
         log.error(request.method, error);
         const mapped = toMcpError(error);
         const code = mapped instanceof McpError ? mapped.code : ErrorCode.InternalError;
-        const data = mapped instanceof McpError && mapped.data && typeof mapped.data === 'object' ? mapped.data : {};
+        const data =
+          mapped instanceof McpError && mapped.data && typeof mapped.data === 'object'
+            ? mapped.data
+            : {};
         const detail = error instanceof Error ? error.message : String(error);
-        throw new McpError(code, `${request.method} handler: ${detail}`, { ...data, step: request.method });
+        throw new McpError(code, `${request.method} handler: ${detail}`, {
+          ...data,
+          step: request.method,
+        });
       }
     })) as Server['setRequestHandler'];
 }

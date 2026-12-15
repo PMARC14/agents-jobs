@@ -60,42 +60,61 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   const maxJobs = Number(env.AGENTS_JOBS_MAX ?? config.maxJobs ?? 8);
   if (!Number.isInteger(maxJobs) || maxJobs < 1)
     throw new Error('AGENTS_JOBS_MAX / maxJobs must be a positive integer');
-  const rawMaxLaunches =
-    env.AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR ?? config.maxLaunchesPerHour ?? 40;
+  const rawMaxLaunches = env.AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR ?? config.maxLaunchesPerHour ?? 40;
   const maxLaunchesPerHour =
     typeof rawMaxLaunches === 'string' && !rawMaxLaunches.trim() ? NaN : Number(rawMaxLaunches);
   if (!Number.isInteger(maxLaunchesPerHour) || maxLaunchesPerHour < 0)
     throw new Error(
       'AGENTS_JOBS_MAX_LAUNCHES_PER_HOUR / maxLaunchesPerHour must be a non-negative integer'
     );
-  const retentionDays = Number(env.AGENTS_JOBS_RETENTION_DAYS ?? config.retention?.terminalDays ?? 7);
+  const retentionDays = Number(
+    env.AGENTS_JOBS_RETENTION_DAYS ?? config.retention?.terminalDays ?? 7
+  );
   if (!Number.isFinite(retentionDays) || retentionDays <= 0)
-    throw new Error('AGENTS_JOBS_RETENTION_DAYS / retention.terminalDays must be a positive number');
-  const rawWait: unknown = env.AGENTS_JOBS_WAIT?.trim() ? env.AGENTS_JOBS_WAIT.trim().toLowerCase() : config.defaultWait;
+    throw new Error(
+      'AGENTS_JOBS_RETENTION_DAYS / retention.terminalDays must be a positive number'
+    );
+  const rawWait: unknown = env.AGENTS_JOBS_WAIT?.trim()
+    ? env.AGENTS_JOBS_WAIT.trim().toLowerCase()
+    : config.defaultWait;
   let defaultWait: boolean | undefined;
   if (rawWait === undefined || rawWait === null) defaultWait = undefined;
   else if (rawWait === true || rawWait === '1' || rawWait === 'true') defaultWait = true;
   else if (rawWait === false || rawWait === '0' || rawWait === 'false') defaultWait = false;
-  else throw new Error('AGENTS_JOBS_WAIT must be 0, 1, true or false, and defaultWait must be a boolean');
+  else
+    throw new Error(
+      'AGENTS_JOBS_WAIT must be 0, 1, true or false, and defaultWait must be a boolean'
+    );
   const rawSelf = env.AGENTS_JOBS_SHOW_SELF_CONNECTOR?.trim().toLowerCase();
-  const showSelfConnector = rawSelf ? rawSelf === '1' || rawSelf === 'true' : config.showSelfConnector === true;
+  const showSelfConnector = rawSelf
+    ? rawSelf === '1' || rawSelf === 'true'
+    : config.showSelfConnector === true;
   const connectors = config.connectors ?? {};
-  const transport = env.AGENTS_JOBS_CODEX_TRANSPORT ?? connectors.codex?.defaultTransport ?? 'app-server';
+  const transport =
+    env.AGENTS_JOBS_CODEX_TRANSPORT ?? connectors.codex?.defaultTransport ?? 'app-server';
   if (transport !== 'exec' && transport !== 'app-server')
-    throw new Error('AGENTS_JOBS_CODEX_TRANSPORT / connectors.codex.defaultTransport must be exec or app-server');
+    throw new Error(
+      'AGENTS_JOBS_CODEX_TRANSPORT / connectors.codex.defaultTransport must be exec or app-server'
+    );
   // Resolution order: environment, then config.json, then the connector's own default
   // (Connector.defaultTransport: app-server for Codex). exec stays selectable.
-  if (env.AGENTS_JOBS_CODEX_TRANSPORT !== undefined || connectors.codex?.defaultTransport !== undefined)
+  if (
+    env.AGENTS_JOBS_CODEX_TRANSPORT !== undefined ||
+    connectors.codex?.defaultTransport !== undefined
+  )
     connectors.codex = { ...connectors.codex, defaultTransport: transport };
   const fileDelete: unknown = connectors.agy?.deleteConversations;
   if (fileDelete !== undefined && typeof fileDelete !== 'boolean')
     throw new Error('connectors.agy.deleteConversations must be a boolean');
-  const rawDelete: unknown = env.AGENTS_JOBS_AGY_DELETE_CONVERSATIONS?.trim().toLowerCase() || fileDelete;
+  const rawDelete: unknown =
+    env.AGENTS_JOBS_AGY_DELETE_CONVERSATIONS?.trim().toLowerCase() || fileDelete;
   if (rawDelete !== undefined && rawDelete !== null) {
     const on = rawDelete === true || rawDelete === '1' || rawDelete === 'true';
     const off = rawDelete === false || rawDelete === '0' || rawDelete === 'false';
     if (!on && !off)
-      throw new Error('AGENTS_JOBS_AGY_DELETE_CONVERSATIONS must be 0, 1, true or false, and connectors.agy.deleteConversations must be a boolean');
+      throw new Error(
+        'AGENTS_JOBS_AGY_DELETE_CONVERSATIONS must be 0, 1, true or false, and connectors.agy.deleteConversations must be a boolean'
+      );
     connectors.agy = { ...connectors.agy, deleteConversations: on };
   }
   const rawAllow =
@@ -136,11 +155,21 @@ export const DEFAULT_USAGE_BATTERY_INTERVAL_MIN = 30;
  * config.json usage.{intervalMin,batteryIntervalMin}, then 15 and 30 minutes. Tolerant: a bad
  * value falls back to the next source, and the battery interval is never shorter than the AC one.
  */
-export function usageIntervals(env: NodeJS.ProcessEnv = process.env): { intervalMs: number; batteryIntervalMs: number } {
+export function usageIntervals(env: NodeJS.ProcessEnv = process.env): {
+  intervalMs: number;
+  batteryIntervalMs: number;
+} {
   let file: JobsConfig['usage'];
   try {
-    file = JSON.parse(readFileSync(join(resolve(env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs')), 'config.json'), 'utf8')).usage;
-  } catch { /* No or unreadable config: defaults. */ }
+    file = JSON.parse(
+      readFileSync(
+        join(resolve(env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs')), 'config.json'),
+        'utf8'
+      )
+    ).usage;
+  } catch {
+    /* No or unreadable config: defaults. */
+  }
   const pick = (...values: unknown[]) => {
     for (const value of values) {
       const n = typeof value === 'string' && value.trim() ? Number(value) : value;
@@ -148,7 +177,10 @@ export function usageIntervals(env: NodeJS.ProcessEnv = process.env): { interval
     }
     return undefined;
   };
-  const interval = pick(env.AGENTS_JOBS_USAGE_INTERVAL_MIN, file?.intervalMin) ?? DEFAULT_USAGE_INTERVAL_MIN;
-  const battery = pick(env.AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN, file?.batteryIntervalMin) ?? DEFAULT_USAGE_BATTERY_INTERVAL_MIN;
+  const interval =
+    pick(env.AGENTS_JOBS_USAGE_INTERVAL_MIN, file?.intervalMin) ?? DEFAULT_USAGE_INTERVAL_MIN;
+  const battery =
+    pick(env.AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN, file?.batteryIntervalMin) ??
+    DEFAULT_USAGE_BATTERY_INTERVAL_MIN;
   return { intervalMs: interval * 60_000, batteryIntervalMs: Math.max(battery, interval) * 60_000 };
 }

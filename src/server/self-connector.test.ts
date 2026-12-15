@@ -4,7 +4,8 @@ import { hiddenToolsFor, selfConnectorOf } from './self-connector.js';
 import { execFileSync } from 'node:child_process';
 import { fixture } from '../jobs/test-helpers.js';
 
-const prefixOf = (id: string) => ({ claude: 'claude', codex: 'codex', agy: 'agy' } as Record<string, string>)[id];
+const prefixOf = (id: string) =>
+  (({ claude: 'claude', codex: 'codex', agy: 'agy' }) as Record<string, string>)[id];
 
 test('a client is matched to its own connector by the name it sends', () => {
   assert.equal(selfConnectorOf('claude-code'), 'claude');
@@ -18,10 +19,20 @@ test('a client is matched to its own connector by the name it sends', () => {
 });
 
 test('a client does not see its own connector unless showSelfConnector is set', () => {
-  assert.deepEqual([...hiddenToolsFor('claude-code', prefixOf, false)].sort(), ['claude_agent', 'claude_usage']);
-  assert.deepEqual([...hiddenToolsFor('antigravity-client', prefixOf, false)].sort(), ['agy_agent', 'agy_usage']);
+  assert.deepEqual([...hiddenToolsFor('claude-code', prefixOf, false)].sort(), [
+    'claude_agent',
+    'claude_usage',
+  ]);
+  assert.deepEqual([...hiddenToolsFor('antigravity-client', prefixOf, false)].sort(), [
+    'agy_agent',
+    'agy_usage',
+  ]);
   assert.deepEqual([...hiddenToolsFor('claude-code', prefixOf, true)], [], 'shown for testing');
-  assert.deepEqual([...hiddenToolsFor('some-other-client', prefixOf, false)], [], 'other clients see every connector');
+  assert.deepEqual(
+    [...hiddenToolsFor('some-other-client', prefixOf, false)],
+    [],
+    'other clients see every connector'
+  );
 });
 
 test('connector hiding uses the startup configuration, so a broken config.json cannot fail calls', () => {
@@ -43,10 +54,18 @@ test('connector hiding uses the startup configuration, so a broken config.json c
       seen.push([...hiddenToolsFor('claude-code', prefixOf)].sort());
       console.log(JSON.stringify({ show: startup.showSelfConnector ?? false, seen }));
     `;
-    const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-      env: { ...process.env, AGENTS_JOBS_HOME: f.home }, encoding: 'utf8',
-    }));
+    const out = JSON.parse(
+      execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+        env: { ...process.env, AGENTS_JOBS_HOME: f.home },
+        encoding: 'utf8',
+      })
+    );
     assert.equal(out.show, false);
-    assert.deepEqual(out.seen, [['claude_agent', 'claude_usage'], ['claude_agent', 'claude_usage']]);
-  } finally { f.cleanup(); }
+    assert.deepEqual(out.seen, [
+      ['claude_agent', 'claude_usage'],
+      ['claude_agent', 'claude_usage'],
+    ]);
+  } finally {
+    f.cleanup();
+  }
 });

@@ -7,7 +7,12 @@ export interface UsageWindow {
   resetIn: string;
 }
 
-export function usageWindow(usedPercent: number, resetsAt: number, nowMs: number, windowMinutes?: number): UsageWindow {
+export function usageWindow(
+  usedPercent: number,
+  resetsAt: number,
+  nowMs: number,
+  windowMinutes?: number
+): UsageWindow {
   const minutes = Math.floor((resetsAt * 1000 - nowMs) / 60000);
   return {
     usedPercent,

@@ -33,7 +33,14 @@ test('send creates a new resumed follow-up through start, inheriting execution s
     const message = '\nsecond turn\n';
     const result = JSON.parse(await send.execute({ jobId: original.jobId, message }));
     assert.notEqual(result.jobId, original.jobId);
-    assert.deepEqual(result, { jobId: result.jobId, state: 'queued', model: 'fake', effort: 'high', followUpOf: original.jobId, delivered: 'resumed' });
+    assert.deepEqual(result, {
+      jobId: result.jobId,
+      state: 'queued',
+      model: 'fake',
+      effort: 'high',
+      followUpOf: original.jobId,
+      delivered: 'resumed',
+    });
     const saved = manager.store.get(result.jobId);
     assert.equal(saved.followUpOf, original.jobId);
     assert.equal(saved.resumeSession, 'fake-session');
@@ -47,12 +54,16 @@ test('send creates a new resumed follow-up through start, inheriting execution s
     assert.equal((await manager.result(saved.id, 10)).final, message);
     assert.equal(built[1].resumeSession, 'fake-session');
     assert.equal(built[1].prompt, message);
-    const overridden = JSON.parse(await send.execute({ jobId: saved.id, message: 'third turn',
-      mode: 'read',
-      model: 'replacement',
-      effort: 'low',
-      timeoutMin: 2,
-    }));
+    const overridden = JSON.parse(
+      await send.execute({
+        jobId: saved.id,
+        message: 'third turn',
+        mode: 'read',
+        model: 'replacement',
+        effort: 'low',
+        timeoutMin: 2,
+      })
+    );
     const third = manager.store.get(overridden.jobId);
     assert.equal(third.mode, 'read');
     assert.equal(third.model, 'replacement');
@@ -94,10 +105,7 @@ test('send rejects running, queued, reserved and sessionless jobs with actionabl
     await until(() => manager.store.get(running.jobId).state === 'running');
     const queued = await manager.start({ prompt: 'queued', cwd: f.home });
     for (const job of [running, queued])
-      await assert.rejects(
-        manager.send(job.jobId, 'follow-up'),
-        /agent_follow.*agent_stop/
-      );
+      await assert.rejects(manager.send(job.jobId, 'follow-up'), /agent_follow.*agent_stop/);
     manager.store.create(meta(f.home, { id: 'no-session', state: 'completed' }), 'p');
     await assert.rejects(manager.send('no-session', 'follow-up'), /no sessionId/);
     manager.store.create(

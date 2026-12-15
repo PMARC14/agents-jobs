@@ -55,10 +55,13 @@ test('cross-connector retries normalize the target pair before returning and per
 test('Hydrogen base names and suffixed names resolve to the base name plus the explicit effort, including xhigh', async () => {
   const f = fixture();
   const adapter = new AgyConnector();
-  const manager = new JobManager({
-    ...fakeConnector(f.script, 'agy'),
-    normalizeOptions: adapter.normalizeOptions.bind(adapter),
-  }, f.config);
+  const manager = new JobManager(
+    {
+      ...fakeConnector(f.script, 'agy'),
+      normalizeOptions: adapter.normalizeOptions.bind(adapter),
+    },
+    f.config
+  );
   try {
     for (const effort of ['low', 'medium', 'high', 'xhigh']) {
       const expected = { model: 'gemini-4-hydrogen', effort };
@@ -66,7 +69,10 @@ test('Hydrogen base names and suffixed names resolve to the base name plus the e
         assert.deepEqual(adapter.normalizeOptions({ model, effort }), expected);
     }
     const started = await manager.start({
-      cwd: f.home, prompt: 'ok', model: 'gemini-4-hydrogen', effort: 'xhigh',
+      cwd: f.home,
+      prompt: 'ok',
+      model: 'gemini-4-hydrogen',
+      effort: 'xhigh',
     });
     assert.equal(started.model, 'gemini-4-hydrogen');
     assert.equal(started.effort, 'xhigh');
@@ -143,9 +149,11 @@ test('offline model fallbacks list the current catalog (agy 1.5.14, Codex 0.171)
   const { MODELS: CODEX } = await import('./codex/constants.js');
   const agy = Object.values(AGY) as string[];
   const codex = Object.values(CODEX) as string[];
-  for (const id of ['gemini-4-neon-high', 'gemini-4-hydrogen-medium', 'gemini-4-carbon-high']) assert.ok(agy.includes(id), id);
+  for (const id of ['gemini-4-neon-high', 'gemini-4-hydrogen-medium', 'gemini-4-carbon-high'])
+    assert.ok(agy.includes(id), id);
   assert.ok(!agy.some(id => id.startsWith('gemini-3.8-flash')), 'Flash is superseded by Hydrogen');
-  for (const id of ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna']) assert.ok(codex.includes(id), id);
+  for (const id of ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna'])
+    assert.ok(codex.includes(id), id);
 });
 
 test('Neon, Carbon and the Neon orchestrator pause the Gemini group, not 3p', () => {

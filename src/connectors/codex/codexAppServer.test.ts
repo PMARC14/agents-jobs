@@ -101,12 +101,18 @@ readline.createInterface({input: process.stdin}).on('line', line => {
 function setup() {
   const f = fixture();
   writeFileSync(f.script, fakeAppServer);
-  const connector = new CodexConnector(undefined, () => ({
-    resolved: true,
-    command: f.script,
-    source: 'explicit-path',
-    searchedPaths: [],
-  }), undefined, undefined, () => '[]');
+  const connector = new CodexConnector(
+    undefined,
+    () => ({
+      resolved: true,
+      command: f.script,
+      source: 'explicit-path',
+      searchedPaths: [],
+    }),
+    undefined,
+    undefined,
+    () => '[]'
+  );
   connector.detect = async () => ({ available: true, exe: f.script, version: 'fake' });
   const manager = new JobManager(connector, f.config);
   const messages = (): any[] => {
@@ -342,7 +348,11 @@ test('app-server: a foreign server cannot steer; blank messages and non-completi
     });
     await f.ready(jobId);
     await assert.rejects(() => foreign.steer(jobId, 'hello'), /owning server/);
-    assert.deepEqual(await foreign.respond(jobId, 'accept'), { responded: false, expired: true }, 'nothing pending, as for the owner');
+    assert.deepEqual(
+      await foreign.respond(jobId, 'accept'),
+      { responded: false, expired: true },
+      'nothing pending, as for the owner'
+    );
     await assert.rejects(() => f.manager.steer(jobId, '  '), /blank/);
     await assert.rejects(() => f.manager.steer(jobId, 'hello'), /Steering is disabled/);
     assert.equal(f.messages().filter(m => m.method === 'turn/start').length, 1);
@@ -406,7 +416,11 @@ test('approvals persist, complete event tasks, and accept through agent_answer',
       assert.deepEqual(event.pendingApproval, job.pendingApproval);
       assert.equal(task.inputRequests, undefined);
       assert.equal(handlers.has('tasks/update'), false);
-      const answered = await tasks.call('agent_answer', { jobId, decision: 'accept', approvalId: job.pendingApproval!.id });
+      const answered = await tasks.call('agent_answer', {
+        jobId,
+        decision: 'accept',
+        approvalId: job.pendingApproval!.id,
+      });
       assert.ok(answered.task);
       assert.notEqual(answered.task.taskId, followed.task.taskId);
       const final = await handlers.get('tasks/result')(
@@ -465,13 +479,34 @@ test('H4: an approval decision must carry the pending approvalId and a mismatch 
       cwd: f.home,
       transport: 'app-server',
     });
-    await until(() => !!f.manager.store.get(jobId).pendingApproval && f.manager.store.get(jobId).state === 'running');
+    await until(
+      () =>
+        !!f.manager.store.get(jobId).pendingApproval &&
+        f.manager.store.get(jobId).state === 'running'
+    );
     const id = f.manager.store.get(jobId).pendingApproval!.id;
-    await assert.rejects(f.manager.respond(jobId, 'accept'), (e: any) => e.reason === 'invalid_arguments' && /approvalId is required/.test(e.message));
-    await assert.rejects(f.manager.respond(jobId, 'accept', 1), /does not match the pending approval/);
-    await assert.rejects(f.manager.respond(jobId, 'accept', 'approval-stale'), /does not match the pending approval/);
-    assert.equal(f.manager.store.get(jobId).pendingApproval?.id, id, 'the refused decision left the approval pending');
-    assert.equal(f.messages().find(m => m.id === id)?.result, undefined, 'nothing was sent to the worker');
+    await assert.rejects(
+      f.manager.respond(jobId, 'accept'),
+      (e: any) => e.reason === 'invalid_arguments' && /approvalId is required/.test(e.message)
+    );
+    await assert.rejects(
+      f.manager.respond(jobId, 'accept', 1),
+      /does not match the pending approval/
+    );
+    await assert.rejects(
+      f.manager.respond(jobId, 'accept', 'approval-stale'),
+      /does not match the pending approval/
+    );
+    assert.equal(
+      f.manager.store.get(jobId).pendingApproval?.id,
+      id,
+      'the refused decision left the approval pending'
+    );
+    assert.equal(
+      f.messages().find(m => m.id === id)?.result,
+      undefined,
+      'nothing was sent to the worker'
+    );
     await f.manager.respond(jobId, 'accept', id);
     await f.manager.watch(jobId, 20);
     assert.deepEqual(f.messages().find(m => m.id === id).result, { decision: 'accept' });
@@ -708,59 +743,117 @@ test('MCP elicitation ends the waiting task as a question and agent_answer retur
   const handlers = new Map<string, any>();
   const registry: JobTool[] = [];
   registerJobTools(registry, 'codex', f.manager);
-  const tasks = registerMcpTasks({
-    setRequestHandler(schema: any, handler: any) { handlers.set(schema.shape.method.value, handler); },
-    async notification() {},
-  } as unknown as Server, 'codex', f.manager, { capabilities: {} },
-  async (name, args) => registry.find(tool => tool.name === name)!.execute(args), registry);
+  const tasks = registerMcpTasks(
+    {
+      setRequestHandler(schema: any, handler: any) {
+        handlers.set(schema.shape.method.value, handler);
+      },
+      async notification() {},
+    } as unknown as Server,
+    'codex',
+    f.manager,
+    { capabilities: {} },
+    async (name, args) => registry.find(tool => tool.name === name)!.execute(args),
+    registry
+  );
   const result = async (response: any) => {
-    const value = await handlers.get('tasks/result')({ params: { taskId: response.task.taskId } }, { signal: new AbortController().signal });
+    const value = await handlers.get('tasks/result')(
+      { params: { taskId: response.task.taskId } },
+      { signal: new AbortController().signal }
+    );
     return JSON.parse(value.content[0].text);
   };
   try {
-    const launch = await tasks.call('codex_agent', { cwd: f.home, prompt: JSON.stringify({ elicitation: true }), transport: 'app-server' });
+    const launch = await tasks.call('codex_agent', {
+      cwd: f.home,
+      prompt: JSON.stringify({ elicitation: true }),
+      transport: 'app-server',
+    });
     const event = await result(launch);
     assert.equal(event.event, 'question');
     assert.equal(event.awaitingInput.question, 'Choose an environment?');
     assert.deepEqual(event.awaitingInput.options, ['staging', 'production']);
-    const answered = await tasks.call('agent_answer', { jobId: event.jobId, answer: 'staging', qid: event.awaitingInput.qid });
+    const answered = await tasks.call('agent_answer', {
+      jobId: event.jobId,
+      answer: 'staging',
+      qid: event.awaitingInput.qid,
+    });
     const stopped = await result(answered);
     assert.equal(stopped.event, 'stopped');
-    assert.deepEqual(JSON.parse(stopped.final), { action: 'accept', content: { environment: 'staging' } });
+    assert.deepEqual(JSON.parse(stopped.final), {
+      action: 'accept',
+      content: { environment: 'staging' },
+    });
     assert.equal(f.manager.store.get(event.jobId).awaitingInput, undefined);
-  } finally { tasks.close(); await f.cleanup(); }
+  } finally {
+    tasks.close();
+    await f.cleanup();
+  }
 });
 
 test('unanswered MCP elicitation declines with no content at approvalTimeoutMin', async () => {
   const f = setup();
   try {
-    const { jobId } = await f.manager.start({ prompt: JSON.stringify({ elicitation: true }), cwd: f.home, transport: 'app-server', approvalTimeoutMin: 0.03 });
+    const { jobId } = await f.manager.start({
+      prompt: JSON.stringify({ elicitation: true }),
+      cwd: f.home,
+      transport: 'app-server',
+      approvalTimeoutMin: 0.03,
+    });
     const event = await f.manager.watch(jobId, 10, { untilNextEvent: {} });
     assert.equal(event.event, 'question');
     await until(() => f.manager.store.get(jobId).state === 'completed');
     assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), { action: 'decline' });
     assert.equal(f.manager.store.get(jobId).awaitingInput, undefined);
-  } finally { await f.cleanup(); }
+  } finally {
+    await f.cleanup();
+  }
 });
 
 for (const [field, answer, expected, choices] of [
   [{ type: 'boolean' }, 'true', true, undefined],
   [{ type: 'integer' }, '42', 42, undefined],
-  [{ type: 'string', oneOf: [{ const: 'a', title: 'Alpha' }, { const: 'b', title: 'Beta' }] }, 'b', 'b', ['a', 'b']],
-  [{ type: 'array', items: { type: 'string', enum: ['a', 'b'] } }, '["a","b"]', ['a', 'b'], ['a', 'b']],
+  [
+    {
+      type: 'string',
+      oneOf: [
+        { const: 'a', title: 'Alpha' },
+        { const: 'b', title: 'Beta' },
+      ],
+    },
+    'b',
+    'b',
+    ['a', 'b'],
+  ],
+  [
+    { type: 'array', items: { type: 'string', enum: ['a', 'b'] } },
+    '["a","b"]',
+    ['a', 'b'],
+    ['a', 'b'],
+  ],
 ] as const) {
   test(`MCP single-field ${field.type} form preserves its wire value`, async () => {
     const f = setup();
     try {
       const { jobId } = await f.manager.start({
-        prompt: JSON.stringify({ elicitation: true, schema: { type: 'object', properties: { value: field }, required: ['value'] } }), cwd: f.home, transport: 'app-server',
+        prompt: JSON.stringify({
+          elicitation: true,
+          schema: { type: 'object', properties: { value: field }, required: ['value'] },
+        }),
+        cwd: f.home,
+        transport: 'app-server',
       });
       const event = await f.manager.watch(jobId, 10, { untilNextEvent: {} });
       assert.deepEqual(event.awaitingInput?.options, choices);
       await f.manager.respond(jobId, { answer });
       await until(() => f.manager.store.get(jobId).state === 'completed');
-      assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), { action: 'accept', content: { value: expected } });
-    } finally { await f.cleanup(); }
+      assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), {
+        action: 'accept',
+        content: { value: expected },
+      });
+    } finally {
+      await f.cleanup();
+    }
   });
 }
 
@@ -877,7 +970,11 @@ for (const decision of ['decline', 'acceptForSession'] as const)
       assert.equal(task.status, 'completed');
       assert.equal(JSON.parse(task.result.content[0].text).event, 'approval');
       assert.equal(task.inputRequests, undefined);
-      const answered = await tasks.call('agent_answer', { jobId, decision, approvalId: f.manager.store.get(jobId).pendingApproval!.id });
+      const answered = await tasks.call('agent_answer', {
+        jobId,
+        decision,
+        approvalId: f.manager.store.get(jobId).pendingApproval!.id,
+      });
       assert.ok(answered.task);
       await handlers.get('tasks/result')(
         { params: { taskId: answered.task.taskId } },
@@ -895,24 +992,39 @@ for (const decision of ['decline', 'acceptForSession'] as const)
     }
   });
 
-
-test("agent_answer decision decline answers a pending elicitation instead of throwing", async () => {
+test('agent_answer decision decline answers a pending elicitation instead of throwing', async () => {
   const f = setup();
   try {
-    const { jobId } = await f.manager.start({ prompt: JSON.stringify({ elicitation: true }), cwd: f.home, transport: "app-server" });
+    const { jobId } = await f.manager.start({
+      prompt: JSON.stringify({ elicitation: true }),
+      cwd: f.home,
+      transport: 'app-server',
+    });
     await f.manager.watch(jobId, 10, { untilNextEvent: {} });
-    const out = await f.manager.respond(jobId, "decline");
+    const out = await f.manager.respond(jobId, 'decline');
     assert.equal(out.responded, true);
-    await until(() => f.manager.store.get(jobId).state === "completed");
-    assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), { action: "decline" });
-  } finally { await f.cleanup(); }
+    await until(() => f.manager.store.get(jobId).state === 'completed');
+    assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), { action: 'decline' });
+  } finally {
+    await f.cleanup();
+  }
 });
 
 test('a steer waiting on a turn/start that fails starts its own turn instead of inheriting the failure', async () => {
-  const job: JobSpec = { id: 'fake', connector: 'codex', prompt: 'hi', cwd: '/fake', mode: 'read', timeoutMin: 1, finalPath: '/fake/final' };
+  const job: JobSpec = {
+    id: 'fake',
+    connector: 'codex',
+    prompt: 'hi',
+    cwd: '/fake',
+    mode: 'read',
+    timeoutMin: 1,
+    finalPath: '/fake/final',
+  };
   const writes: any[] = [];
   const handler = buildAppServer(job, '/fake').stdinPlan({
-    apply(action) { if (action.write) writes.push(JSON.parse(action.write)); },
+    apply(action) {
+      if (action.write) writes.push(JSON.parse(action.write));
+    },
     emit() {},
   });
   const feed = (value: any) => handler(JSON.stringify(value), 'stdout');
@@ -933,7 +1045,10 @@ test('a steer waiting on a turn/start that fails starts its own turn instead of 
     assert.equal(starts.length, 2, 'the steer starts its own turn');
     feed({ id: starts[1].id, result: { turn: { id: 'turn-2' } } });
     assert.deepEqual(await steering, { delivered: 'queued' });
-  } finally { handler.dispose!(); await steering?.catch(() => {}); }
+  } finally {
+    handler.dispose!();
+    await steering?.catch(() => {});
+  }
 });
 
 test('steer waits for pending initial turn/start and concurrent fallbacks serialize replacement turns', async () => {
@@ -949,7 +1064,9 @@ test('steer waits for pending initial turn/start and concurrent fallbacks serial
   const create = () => {
     const writes: any[] = [];
     const handler = buildAppServer(job, '/fake').stdinPlan({
-      apply(action) { if (action.write) writes.push(JSON.parse(action.write)); },
+      apply(action) {
+        if (action.write) writes.push(JSON.parse(action.write));
+      },
       emit() {},
     });
     const feed = (value: any) => handler(JSON.stringify(value), 'stdout');
@@ -969,7 +1086,11 @@ test('steer waits for pending initial turn/start and concurrent fallbacks serial
       assert.ok(initialStart, 'initial turn/start sent');
       steering = Promise.resolve(handler.onSteer!('steer during pending start'));
       await flush();
-      assert.equal(writes.filter(m => m.method === 'turn/start').length, 1, 'no competing turn/start issued');
+      assert.equal(
+        writes.filter(m => m.method === 'turn/start').length,
+        1,
+        'no competing turn/start issued'
+      );
       feed({ id: initialStart.id, result: { turn: { id: 'turn-1' } } });
       await flush();
       const steerReq = writes.find(m => m.method === 'turn/steer');
@@ -978,7 +1099,10 @@ test('steer waits for pending initial turn/start and concurrent fallbacks serial
       feed({ id: steerReq.id, result: { turnId: 'turn-1' } });
       assert.deepEqual(await steering, { delivered: 'mid-turn' });
       assert.equal(writes.filter(m => m.method === 'turn/start').length, 1);
-    } finally { handler.dispose!(); await steering?.catch(() => {}); }
+    } finally {
+      handler.dispose!();
+      await steering?.catch(() => {});
+    }
   }
 
   // Case 2: two concurrent steers whose turn/steer both fail serialize the replacement turn/start.
@@ -990,7 +1114,10 @@ test('steer waits for pending initial turn/start and concurrent fallbacks serial
       feed({ id: 1, result: {} });
       feed({ id: writes.at(-1).id, result: { thread: { id: 't1' } } });
       await flush();
-      feed({ id: writes.find(m => m.method === 'turn/start').id, result: { turn: { id: 'turn-1' } } });
+      feed({
+        id: writes.find(m => m.method === 'turn/start').id,
+        result: { turn: { id: 'turn-1' } },
+      });
       await flush();
       s1 = Promise.resolve(handler.onSteer!('first fallback'));
       s2 = Promise.resolve(handler.onSteer!('second fallback'));
@@ -1012,6 +1139,9 @@ test('steer waits for pending initial turn/start and concurrent fallbacks serial
       assert.equal(secondSteer.params.input[0].text, 'second fallback');
       feed({ id: secondSteer.id, result: { turnId: 'turn-2' } });
       assert.deepEqual(await s2, { delivered: 'mid-turn' });
-    } finally { handler.dispose!(); await Promise.allSettled([s1, s2]); }
+    } finally {
+      handler.dispose!();
+      await Promise.allSettled([s1, s2]);
+    }
   }
 });

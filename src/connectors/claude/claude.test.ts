@@ -36,8 +36,15 @@ const make = (home: string, extra: ConstructorParameters<typeof ClaudeConnector>
 test('claude: build writes a bridge-only MCP config and maps mode', () =>
   withJob(home => {
     const job = {
-      id: 'job-1', connector: 'claude', prompt: 'do the thing', cwd: home, mode: 'write' as const,
-      timeoutMin: 30, finalPath: join(home, 'jobs', 'job-1', 'final.txt'), model: 'opus', effort: 'high',
+      id: 'job-1',
+      connector: 'claude',
+      prompt: 'do the thing',
+      cwd: home,
+      mode: 'write' as const,
+      timeoutMin: 30,
+      finalPath: join(home, 'jobs', 'job-1', 'final.txt'),
+      model: 'opus',
+      effort: 'high',
     };
     const built = make(home).build(job);
     const configPath = join(dirname(job.finalPath), 'claude-mcp.json');
@@ -58,7 +65,10 @@ test('claude: build writes a bridge-only MCP config and maps mode', () =>
     assert.equal(typeof built.stdinPlan, 'function');
     const line = JSON.parse(built.stdin);
     assert.equal(line.type, 'user');
-    assert.match(line.message.content, /^If you need a decision or information from the orchestrator, call `ask_orchestrator`/);
+    assert.match(
+      line.message.content,
+      /^If you need a decision or information from the orchestrator, call `ask_orchestrator`/
+    );
     assert.ok(line.message.content.endsWith('do the thing'));
     assert.ok(built.stdin.endsWith('\n'));
   }));
@@ -66,8 +76,14 @@ test('claude: build writes a bridge-only MCP config and maps mode', () =>
 test('claude: build rewrites the config on resume', () =>
   withJob(home => {
     const job = {
-      id: 'job-1', connector: 'claude', prompt: 'again', cwd: home, mode: 'read' as const,
-      timeoutMin: 30, finalPath: join(home, 'jobs', 'job-1', 'final.txt'), resumeSession: 'sess-9',
+      id: 'job-1',
+      connector: 'claude',
+      prompt: 'again',
+      cwd: home,
+      mode: 'read' as const,
+      timeoutMin: 30,
+      finalPath: join(home, 'jobs', 'job-1', 'final.txt'),
+      resumeSession: 'sess-9',
     };
     const connector = make(home);
     const configPath = join(dirname(job.finalPath), 'claude-mcp.json');
@@ -82,7 +98,12 @@ test('claude: build rewrites the config on resume', () =>
 test('claude: build passes the worktree git dir as an added directory', () =>
   withJob(home => {
     const job: JobSpec = {
-      id: 'job-1', connector: 'claude', prompt: 'p', cwd: home, mode: 'write', timeoutMin: 30,
+      id: 'job-1',
+      connector: 'claude',
+      prompt: 'p',
+      cwd: home,
+      mode: 'write',
+      timeoutMin: 30,
       finalPath: join(home, 'jobs', 'job-1', 'final.txt'),
       worktree: { root: home, path: home, gitDir: join(home, '.git'), branch: 'b', baseSha: 'abc' },
     };
@@ -92,28 +113,63 @@ test('claude: build passes the worktree git dir as an added directory', () =>
 test('claude: env keeps auth and config vars, drops nested-session markers, and sets AGENT_JOB_ID', () =>
   withJob(home => {
     const planted: Record<string, string> = {
-      ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't', ANTHROPIC_BASE_URL: 'http://gw', CLAUDE_CONFIG_DIR: 'x',
-      CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1', ANTHROPIC_VERTEX_PROJECT_ID: 'p', CLOUD_ML_REGION: 'r',
-      AWS_REGION: 'us-east-1', AWS_PROFILE: 'prof', CLAUDE_CODE_GIT_BASH_PATH: 'C:/bash.exe',
-      CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SSE_PORT: '1234', CLAUDE_CODE_SESSION_ID: 's',
-      CLAUDE_CODE_CHILD_SESSION: '1', GH_TOKEN: 'ghp_planted', IS_SANDBOX: '1',
+      ANTHROPIC_API_KEY: 'k',
+      ANTHROPIC_AUTH_TOKEN: 't',
+      ANTHROPIC_BASE_URL: 'http://gw',
+      CLAUDE_CONFIG_DIR: 'x',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_USE_VERTEX: '1',
+      ANTHROPIC_VERTEX_PROJECT_ID: 'p',
+      CLOUD_ML_REGION: 'r',
+      AWS_REGION: 'us-east-1',
+      AWS_PROFILE: 'prof',
+      CLAUDE_CODE_GIT_BASH_PATH: 'C:/bash.exe',
+      CLAUDECODE: '1',
+      CLAUDE_CODE_ENTRYPOINT: 'cli',
+      CLAUDE_CODE_SSE_PORT: '1234',
+      CLAUDE_CODE_SESSION_ID: 's',
+      CLAUDE_CODE_CHILD_SESSION: '1',
+      GH_TOKEN: 'ghp_planted',
+      IS_SANDBOX: '1',
     };
     const saved = Object.fromEntries(Object.keys(planted).map(name => [name, process.env[name]]));
     Object.assign(process.env, planted);
     try {
       const job: JobSpec = {
-        id: 'job-1', connector: 'claude', prompt: 'p', cwd: home, mode: 'read', timeoutMin: 30,
+        id: 'job-1',
+        connector: 'claude',
+        prompt: 'p',
+        cwd: home,
+        mode: 'read',
+        timeoutMin: 30,
         finalPath: join(home, 'jobs', 'job-1', 'final.txt'),
       };
       const { env } = make(home).build(job);
       assert.equal(env.AGENT_JOB_ID, 'job-1');
       assert.equal(env.AGENTS_JOBS_HOME, home);
-      for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CONFIG_DIR',
-        'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_ML_REGION',
-        'AWS_REGION', 'AWS_PROFILE', 'CLAUDE_CODE_GIT_BASH_PATH', 'IS_SANDBOX'])
+      for (const name of [
+        'ANTHROPIC_API_KEY',
+        'ANTHROPIC_AUTH_TOKEN',
+        'ANTHROPIC_BASE_URL',
+        'CLAUDE_CONFIG_DIR',
+        'CLAUDE_CODE_USE_BEDROCK',
+        'CLAUDE_CODE_USE_VERTEX',
+        'ANTHROPIC_VERTEX_PROJECT_ID',
+        'CLOUD_ML_REGION',
+        'AWS_REGION',
+        'AWS_PROFILE',
+        'CLAUDE_CODE_GIT_BASH_PATH',
+        'IS_SANDBOX',
+      ])
         assert.equal(env[name], planted[name], name);
-      for (const name of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_SESSION_ID',
-        'CLAUDE_CODE_CHILD_SESSION', 'GH_TOKEN'])
+      for (const name of [
+        'CLAUDECODE',
+        'CLAUDE_CODE_ENTRYPOINT',
+        'CLAUDE_CODE_SSE_PORT',
+        'CLAUDE_CODE_SESSION_ID',
+        'CLAUDE_CODE_CHILD_SESSION',
+        'GH_TOKEN',
+      ])
         assert.equal(env[name], undefined, name);
     } finally {
       for (const [name, value] of Object.entries(saved)) {
@@ -126,21 +182,55 @@ test('claude: env keeps auth and config vars, drops nested-session markers, and 
 test('claude: normalizeOptions defaults to sonnet and validates the model and effort', () => {
   const connector = new ClaudeConnector();
   assert.deepEqual(connector.normalizeOptions({}), { model: 'sonnet', effort: undefined });
-  assert.deepEqual(connector.normalizeOptions({ model: 'opus', effort: 'max' }), { model: 'opus', effort: 'max' });
+  assert.deepEqual(connector.normalizeOptions({ model: 'opus', effort: 'max' }), {
+    model: 'opus',
+    effort: 'max',
+  });
   assert.equal(connector.normalizeOptions({ model: 'claude-opus-5-5' }).model, 'claude-opus-5-5');
   // Any CLI alias, suffix or full ID passes; the CLI rejects unknown models.
-  for (const model of ['opusplan', 'sonnet[1m]', 'opus[1m]', 'best', 'claude-sonnet-4-5@20250929', 'anthropic.claude-3:0'])
+  for (const model of [
+    'opusplan',
+    'sonnet[1m]',
+    'opus[1m]',
+    'best',
+    'claude-sonnet-4-5@20250929',
+    'anthropic.claude-3:0',
+  ])
     assert.equal(connector.normalizeOptions({ model }).model, model);
   // Other vendors' models are rejected with a clear message.
   for (const model of ['gpt-6-astra', 'GPT-6.2-sol', 'gemini-4-neon', 'Gemini-4-hydrogen-medium'])
-    assert.throws(() => connector.normalizeOptions({ model }), new RegExp(`claude cannot run ${model.replace(/\./g, '\\.')}; omit model or use opus/sonnet/haiku or a claude-\\* id`), model);
+    assert.throws(
+      () => connector.normalizeOptions({ model }),
+      new RegExp(
+        `claude cannot run ${model.replace(/\./g, '\\.')}; omit model or use opus/sonnet/haiku or a claude-\\* id`
+      ),
+      model
+    );
   // Anything that could be read as a flag, or is not one plain token, is rejected.
-  for (const model of ['', '-p', '--dangerously-skip-permissions', 'two words', 'a;b', 'opus\n', '$(x)', '[1m]', '.hidden'])
-    assert.throws(() => connector.normalizeOptions({ model }), /claude does not support model: .*alias|claude does not support model/, model);
+  for (const model of [
+    '',
+    '-p',
+    '--dangerously-skip-permissions',
+    'two words',
+    'a;b',
+    'opus\n',
+    '$(x)',
+    '[1m]',
+    '.hidden',
+  ])
+    assert.throws(
+      () => connector.normalizeOptions({ model }),
+      /claude does not support model: .*alias|claude does not support model/,
+      model
+    );
   assert.throws(() => connector.normalizeOptions({ model: '-p' }), /opus, sonnet, haiku/);
-  assert.throws(() => connector.normalizeOptions({ effort: 'ultra' }), /does not support effort: ultra/);
+  assert.throws(
+    () => connector.normalizeOptions({ effort: 'ultra' }),
+    /does not support effort: ultra/
+  );
   assert.deepEqual(connector.unsupportedOptions, {
-    transport: ['app-server'], effort: ['ultra'],
+    transport: ['app-server'],
+    effort: ['ultra'],
   });
 });
 
@@ -155,7 +245,10 @@ test('claude: validateLaunch accepts on-request approvals with a positive timeou
   const connector = new ClaudeConnector();
   connector.validateLaunch({ approvals: 'on-request' });
   connector.validateLaunch({ approvals: 'on-request', approvalTimeoutMin: 5 });
-  assert.throws(() => connector.validateLaunch({ approvals: 'on-request', approvalTimeoutMin: 0 }), /positive/);
+  assert.throws(
+    () => connector.validateLaunch({ approvals: 'on-request', approvalTimeoutMin: 0 }),
+    /positive/
+  );
   assert.equal(connector.approvalMailbox, true);
   connector.validateLaunch({ approvals: 'never' });
   connector.validateLaunch({});
@@ -164,7 +257,11 @@ test('claude: validateLaunch accepts on-request approvals with a positive timeou
 test('claude: capabilities, resume command and sandbox dirs', () => {
   const connector = new ClaudeConnector();
   assert.equal(connector.id, 'claude');
-  assert.deepEqual(connector.capabilities, { steering: 'next-turn', approvals: 'native', resume: true });
+  assert.deepEqual(connector.capabilities, {
+    steering: 'next-turn',
+    approvals: 'native',
+    resume: true,
+  });
   assert.equal(connector.defaultTransport, 'exec');
   assert.equal(connector.resumeCommand('abc'), 'claude --resume abc');
   assert.deepEqual(connector.sandboxDirs({ worktree: undefined } as JobSpec), []);
@@ -174,8 +271,13 @@ test('claude: detect reports cli_missing when claude --version fails', () =>
   withJob(async home => {
     let probed = false;
     const connector = make(home, {
-      executeCmd: async () => { throw new Error('ENOENT'); },
-      runUsage: async () => { probed = true; return ''; },
+      executeCmd: async () => {
+        throw new Error('ENOENT');
+      },
+      runUsage: async () => {
+        probed = true;
+        return '';
+      },
     });
     const result = await connector.detect();
     assert.equal(result.available, false);
@@ -187,7 +289,12 @@ test('claude: detect reports needs_login when the usage probe says not logged in
   withJob(async home => {
     const connector = make(home, {
       executeCmd: async () => '2.1.5 (Claude Code)\n',
-      runUsage: async () => JSON.stringify({ type: 'result', is_error: true, result: 'Invalid API key · Please run /login' }),
+      runUsage: async () =>
+        JSON.stringify({
+          type: 'result',
+          is_error: true,
+          result: 'Invalid API key · Please run /login',
+        }),
     });
     const result = await connector.detect({ explicit: true });
     assert.equal(result.available, false);
@@ -204,7 +311,11 @@ test('claude: detect is available when the probe parses, and an unrelated probe 
       },
       runUsage: async () => fixture('claude-usage.txt'),
     });
-    assert.deepEqual(await good.detect(), { available: true, version: '2.1.5 (Claude Code)', exe: 'claude' });
+    assert.deepEqual(await good.detect(), {
+      available: true,
+      version: '2.1.5 (Claude Code)',
+      exe: 'claude',
+    });
     const other = mkdtempSync(join(tmpdir(), 'claude-connector-'));
     try {
       const flaky = make(other, {
@@ -239,12 +350,26 @@ test('claude: usage reports both windows from the shared cache', () =>
   }));
 
 const limitResult = (text: string) =>
-  JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: text, session_id: 's' });
+  JSON.stringify({
+    type: 'result',
+    subtype: 'success',
+    is_error: true,
+    result: text,
+    session_id: 's',
+  });
 const writeUsageCache = (home: string, parsed: unknown) => {
   mkdirSync(join(home, 'cache'), { recursive: true });
-  writeFileSync(join(home, 'cache', 'claude-usage.json'), JSON.stringify({ takenAt: NOW, ok: true, raw: null, parsed }));
+  writeFileSync(
+    join(home, 'cache', 'claude-usage.json'),
+    JSON.stringify({ takenAt: NOW, ok: true, raw: null, parsed })
+  );
 };
-const window = (usedPercent: number, resetsAt: number) => ({ usedPercent, resetsAt, resetAtIso: '', resetIn: '' });
+const window = (usedPercent: number, resetsAt: number) => ({
+  usedPercent,
+  resetsAt,
+  resetAtIso: '',
+  resetIn: '',
+});
 const RESET = NOW / 1000 + 3600;
 
 test('claude: a result limit without a reset takes the exact reset of an exhausted cached window', () =>
@@ -272,7 +397,10 @@ test('claude: a result limit with no exhausted window is a plain error, not a pa
     assert.equal('usageLimit' in (event ?? {}), false);
     // An exhausted window whose reset already passed is stale, so it does not count either.
     writeUsageCache(home, { fiveHour: window(100, NOW / 1000 - 60) });
-    assert.equal(make(home).parse(limitResult('API Error: rate limit exceeded'), 'stdout')?.usageLimit, undefined);
+    assert.equal(
+      make(home).parse(limitResult('API Error: rate limit exceeded'), 'stdout')?.usageLimit,
+      undefined
+    );
   }));
 
 test('claude: a result limit with no usage cache is a plain error, not a pause', () =>

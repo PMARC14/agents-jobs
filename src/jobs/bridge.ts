@@ -39,27 +39,48 @@ export function bridgeSampler(store: JobStore, job: JobMeta, recoverExpired = fa
       const stamp = `${info.mtimeMs}:${info.size}`;
       if (stamp !== questionStamp) {
         const question = JSON.parse(readFileSync(questionPath, 'utf8'));
-        if (typeof question.id !== 'string' || !/^[a-zA-Z0-9-]+$/.test(question.id) ||
-          typeof question.question !== 'string' || !Number.isFinite(question.askedAt))
+        if (
+          typeof question.id !== 'string' ||
+          !/^[a-zA-Z0-9-]+$/.test(question.id) ||
+          typeof question.question !== 'string' ||
+          !Number.isFinite(question.askedAt)
+        )
           throw new Error('question.json requires id, question and askedAt');
         questionStamp = stamp;
         deadline = question.askedAt + LEGACY_QUESTION_MS;
         try {
           const claim = JSON.parse(readFileSync(join(store.dir(job.id), 'question.lock'), 'utf8'));
-          if (claim.id === question.id && Number.isFinite(claim.ts) && Number.isFinite(claim.timeoutMs)) deadline = claim.ts + claim.timeoutMs;
-        } catch { /* A mailbox without a claim uses the default timeout. */ }
+          if (
+            claim.id === question.id &&
+            Number.isFinite(claim.ts) &&
+            Number.isFinite(claim.timeoutMs)
+          )
+            deadline = claim.ts + claim.timeoutMs;
+        } catch {
+          /* A mailbox without a claim uses the default timeout. */
+        }
         if (question.timeoutAction === 'decline') deadline = Infinity;
         if (readAnswerFile(join(store.dir(job.id), `answer-${question.id}.json`)) === undefined) {
-          job.stalled = false; job.stalledSince = undefined;
-          job.awaitingInput = { qid: question.id, question: question.question.slice(0, 500),
-            options: Array.isArray(question.options) ? question.options.filter((option: unknown) => typeof option === 'string').slice(0, 50).map((option: string) => option.slice(0, 500)) : undefined,
-            askedAt: question.askedAt };
+          job.stalled = false;
+          job.stalledSince = undefined;
+          job.awaitingInput = {
+            qid: question.id,
+            question: question.question.slice(0, 500),
+            options: Array.isArray(question.options)
+              ? question.options
+                  .filter((option: unknown) => typeof option === 'string')
+                  .slice(0, 50)
+                  .map((option: string) => option.slice(0, 500))
+              : undefined,
+            askedAt: question.askedAt,
+          };
           changed = true;
         }
       }
       if (job.awaitingInput) {
         if (readAnswerFile(join(dir, `answer-${job.awaitingInput.qid}.json`)) !== undefined) {
-          job.awaitingInput = undefined; changed = true;
+          job.awaitingInput = undefined;
+          changed = true;
         } else if (Date.now() >= deadline && expireQuestion(dir, job.awaitingInput.qid)) {
           job.awaitingInput = expiredQuestion(dir);
           job.reason = 'question_expired';
@@ -70,7 +91,10 @@ export function bridgeSampler(store: JobStore, job: JobMeta, recoverExpired = fa
     } catch (error) {
       if (!missing(error)) throw error;
       questionStamp = '';
-      if (job.awaitingInput) { job.awaitingInput = undefined; changed = true; }
+      if (job.awaitingInput) {
+        job.awaitingInput = undefined;
+        changed = true;
+      }
     }
     try {
       const info = statSync(store.path(job.id, 'notes'));
@@ -82,13 +106,21 @@ export function bridgeSampler(store: JobStore, job: JobMeta, recoverExpired = fa
           try {
             const note = JSON.parse(line).note;
             if (typeof note === 'string') {
-              job.progressNote = note.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+              job.progressNote = note
+                .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 80);
               changed = true;
             }
-          } catch { /* An append in flight is retried on the next size change. */ }
+          } catch {
+            /* An append in flight is retried on the next size change. */
+          }
         }
       }
-    } catch (error) { if (!missing(error)) throw error; }
+    } catch (error) {
+      if (!missing(error)) throw error;
+    }
     return changed;
   };
 }
@@ -98,11 +130,13 @@ export function answerBridge(store: JobStore, job: JobMeta, answer: string, expe
   if (!answer.trim()) throw new Error('answer must not be blank');
   if (!job.awaitingInput) throw new Error('No pending question for this running job');
   const { qid } = job.awaitingInput;
-  if (expectedQid !== undefined && expectedQid !== qid) throw new Error('inputResponses key does not match the pending question');
+  if (expectedQid !== undefined && expectedQid !== qid)
+    throw new Error('inputResponses key does not match the pending question');
   if (expiredQuestion(store.dir(job.id))) throw new Error('Question expired; no answer delivered');
   let question;
-  try { question = JSON.parse(readFileSync(join(store.dir(job.id), 'question.json'), 'utf8')); }
-  catch (error) {
+  try {
+    question = JSON.parse(readFileSync(join(store.dir(job.id), 'question.json'), 'utf8'));
+  } catch (error) {
     if (!missing(error)) throw error;
     job.awaitingInput = undefined;
     throw new Error('Question expired; no answer delivered');
@@ -120,11 +154,16 @@ export function answerBridge(store: JobStore, job: JobMeta, answer: string, expe
  */
 export function publishAnswer(dir: string, qid: string, answer: string): void {
   const existingAnswer = readAnswerFile(join(dir, `answer-${qid}.json`));
-  if (existingAnswer !== undefined && existingAnswer !== answer) throw new Error('A different answer was already delivered for this question');
+  if (existingAnswer !== undefined && existingAnswer !== answer)
+    throw new Error('A different answer was already delivered for this question');
   const winner = decideQuestion(dir, qid, { kind: 'answer', answer, answeredAt: Date.now() });
   if (winner.kind === 'expired') throw new Error('Question expired; no answer delivered');
-  if (winner.answer !== answer) throw new Error('A different answer was already delivered for this question');
+  if (winner.answer !== answer)
+    throw new Error('A different answer was already delivered for this question');
   // Compatibility readers can use the old mailbox; the committed decision is authoritative.
-  try { linkSync(decisionPath(dir, qid), join(dir, `answer-${qid}.json`)); }
-  catch { /* A committed answer remains readable even if the compatibility link cannot be made. */ }
+  try {
+    linkSync(decisionPath(dir, qid), join(dir, `answer-${qid}.json`));
+  } catch {
+    /* A committed answer remains readable even if the compatibility link cannot be made. */
+  }
 }

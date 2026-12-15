@@ -244,10 +244,7 @@ export async function getAgyUsage(options: FetchUsageOptions = {}) {
   // A failed probe after a good one is kept in agy-usage.failure.json; check both.
   for (const cacheFile of options.automatic
     ? []
-    : [
-        join(home, 'cache', 'agy-usage.failure.json'),
-        join(home, 'cache', 'agy-usage.json'),
-      ])
+    : [join(home, 'cache', 'agy-usage.failure.json'), join(home, 'cache', 'agy-usage.json')])
     if (existsSync(cacheFile)) {
       try {
         const cached = JSON.parse(readFileSync(cacheFile, 'utf8'));

@@ -8,7 +8,15 @@ import { AgyCommandBuilder } from './agyCommandBuilder.js';
 
 function tree(): string {
   const root = mkdtempSync(join(tmpdir(), 'agy-filemap-'));
-  for (const file of ['README.md', 'src/a.ts', 'src/lib/b.ts', 'docs/guide.md', 'node_modules/x/index.js', '.git/HEAD', 'dist/index.js']) {
+  for (const file of [
+    'README.md',
+    'src/a.ts',
+    'src/lib/b.ts',
+    'docs/guide.md',
+    'node_modules/x/index.js',
+    '.git/HEAD',
+    'dist/index.js',
+  ]) {
     mkdirSync(join(root, file, '..'), { recursive: true });
     writeFileSync(join(root, file), '');
   }
@@ -30,7 +38,10 @@ test('listFiles lists files breadth-first, sorted, skipping VCS, dependency and 
 test('listFiles caps entries and depth and reports truncation', () => {
   const root = tree();
   try {
-    assert.deepEqual(listFiles(root, { maxEntries: 2 }), { files: ['README.md', 'docs/guide.md'], truncated: true });
+    assert.deepEqual(listFiles(root, { maxEntries: 2 }), {
+      files: ['README.md', 'docs/guide.md'],
+      truncated: true,
+    });
     assert.deepEqual(listFiles(root, { maxDepth: 1 }), {
       files: ['README.md', 'docs/guide.md', 'src/a.ts'],
       truncated: true,
@@ -65,7 +76,8 @@ test('read-mode first turn carries the file map before the prompt; other modes a
   const root = tree();
   const builder = new AgyCommandBuilder();
   const turn = (options: Parameters<AgyCommandBuilder['buildSync']>[1]) =>
-    JSON.parse(builder.buildSync('THE PROMPT', options).stdin.trimEnd().split('\n')[0]).message.content as string;
+    JSON.parse(builder.buildSync('THE PROMPT', options).stdin.trimEnd().split('\n')[0]).message
+      .content as string;
   try {
     const read = turn({ mode: 'read', workingDir: root });
     assert.match(read, /^This is a read-only task/);
@@ -74,7 +86,9 @@ test('read-mode first turn carries the file map before the prompt; other modes a
     assert.ok(read.endsWith('THE PROMPT'));
     assert.ok(!read.includes('node_modules'));
     assert.ok(!turn({ mode: 'write', workingDir: root }).includes('src/a.ts'));
-    assert.ok(!turn({ mode: 'read', workingDir: root, conversationId: 'abc' }).includes('src/a.ts'));
+    assert.ok(
+      !turn({ mode: 'read', workingDir: root, conversationId: 'abc' }).includes('src/a.ts')
+    );
     assert.ok(!turn({ mode: 'read' }).includes('Files under the working folder'));
   } finally {
     rmSync(root, { recursive: true, force: true });

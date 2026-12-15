@@ -14,9 +14,13 @@ test('requestApproval retries transient removal failures on abort', async t => {
   const origRm = fs.rmSync;
   let attempts = 0;
   let resolveEntered!: () => void;
-  const entered = new Promise<void>(resolve => { resolveEntered = resolve; });
+  const entered = new Promise<void>(resolve => {
+    resolveEntered = resolve;
+  });
   let releaseWait!: () => void;
-  const waitGate = new Promise<void>(resolve => { releaseWait = resolve; });
+  const waitGate = new Promise<void>(resolve => {
+    releaseWait = resolve;
+  });
   try {
     const controller = new AbortController();
     t.mock.method(fs, 'rmSync', (path: fs.PathLike, options?: fs.RmOptions) => {
@@ -30,7 +34,10 @@ test('requestApproval retries transient removal failures on abort', async t => {
       { kind: 'commandExecution', summary: 'Bash: ls' },
       60_000,
       () => true,
-      async () => { resolveEntered(); await waitGate; },
+      async () => {
+        resolveEntered();
+        await waitGate;
+      },
       controller.signal
     );
     await entered;
@@ -55,9 +62,13 @@ test('sampleApproval clears a dead mailbox after its publisher released the mute
   const mailbox = join(dir, 'approval.json');
   const origRm = fs.rmSync;
   let resolveEntered!: () => void;
-  const entered = new Promise<void>(resolve => { resolveEntered = resolve; });
+  const entered = new Promise<void>(resolve => {
+    resolveEntered = resolve;
+  });
   let releaseWait!: () => void;
-  const waitGate = new Promise<void>(resolve => { releaseWait = resolve; });
+  const waitGate = new Promise<void>(resolve => {
+    releaseWait = resolve;
+  });
   try {
     const controller = new AbortController();
     t.mock.method(fs, 'rmSync', (path: fs.PathLike, options?: fs.RmOptions) => {
@@ -71,7 +82,10 @@ test('sampleApproval clears a dead mailbox after its publisher released the mute
       { kind: 'permissions', summary: 'WebFetch: https://example.com' },
       50,
       () => true,
-      async () => { resolveEntered(); await waitGate; },
+      async () => {
+        resolveEntered();
+        await waitGate;
+      },
       controller.signal
     );
     await entered;
@@ -90,7 +104,10 @@ test('sampleApproval clears a dead mailbox after its publisher released the mute
     t.mock.restoreAll();
     syncBuiltinESMExports();
     const published = readApproval(dir)!;
-    writeFileSync(mailbox, JSON.stringify({ ...published, requestedAt: Date.now() - 10_000, timeoutMs: 50 }));
+    writeFileSync(
+      mailbox,
+      JSON.stringify({ ...published, requestedAt: Date.now() - 10_000, timeoutMs: 50 })
+    );
     assert.equal(sampleApproval(dir, job), true);
     assert.equal(job.pendingApproval, undefined);
     assert.equal(job.approvalReason, undefined);
@@ -118,7 +135,9 @@ test('sampleApproval still records approval_timeout when a publisher wrote timed
       { kind: 'commandExecution', summary: 'Bash: sleep' },
       100,
       () => true,
-      async () => { now += 200; }
+      async () => {
+        now += 200;
+      }
     );
     const outcome = await pending;
     assert.deepEqual(outcome, { allow: false, reason: 'Approval timed out' });
@@ -140,9 +159,17 @@ test('sampleApproval does not revive a withdrawn approval when removal failed an
   const mailbox = join(dir, 'approval.json');
   const origRm = fs.rmSync;
   try {
-    writeFileSync(mailbox, JSON.stringify({
-      id: 'dead-1', kind: 'permissions', summary: 'x', requestedAt: Date.now(), timeoutMs: 600_000, timedOut: false,
-    }));
+    writeFileSync(
+      mailbox,
+      JSON.stringify({
+        id: 'dead-1',
+        kind: 'permissions',
+        summary: 'x',
+        requestedAt: Date.now(),
+        timeoutMs: 600_000,
+        timedOut: false,
+      })
+    );
     t.mock.method(fs, 'rmSync', (path: fs.PathLike, options?: fs.RmOptions) => {
       if (String(path) === mailbox) throw Object.assign(new Error('locked'), { code: 'EPERM' });
       return origRm(path, options);

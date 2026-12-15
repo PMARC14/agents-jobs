@@ -16,7 +16,9 @@ export function onPath(name: string, pathValue: string = process.env.PATH ?? '')
 }
 
 /** Resolves the POSIX shell for `verify` once: `bash` when on PATH, otherwise `sh` (Alpine and minimal images). */
-export function createPosixShellResolver(lookup: (name: string) => boolean = onPath): () => 'bash' | 'sh' {
+export function createPosixShellResolver(
+  lookup: (name: string) => boolean = onPath
+): () => 'bash' | 'sh' {
   let cached: 'bash' | 'sh' | undefined;
   return () => (cached ??= lookup('bash') ? 'bash' : 'sh');
 }

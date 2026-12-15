@@ -263,8 +263,13 @@ for (const prefix of ['codex', 'agy']) {
           assert.deepEqual(
             tools.filter((t: any) => t.execution).map((t: any) => t.name),
             [
-              'codex_agent', 'agent_follow', 'agent_message',
-              'agent_answer', 'agent_retry', 'agy_agent', 'claude_agent',
+              'codex_agent',
+              'agent_follow',
+              'agent_message',
+              'agent_answer',
+              'agent_retry',
+              'agy_agent',
+              'claude_agent',
             ]
           );
         else assert.ok(tools.every((t: any) => t.execution === undefined));
@@ -384,9 +389,7 @@ for (const prefix of ['codex', 'agy']) {
         assert.equal(eventResult(paused).event, 'paused');
         assert.equal(eventResult(paused).state, 'paused');
         assert.equal((await s.rpc('tasks/get', { taskId: sourceId })).status, 'completed');
-        const retryId = taskIdOf(
-          await s.call(`agent_retry`, { jobId: sourceId }, taskArg)
-        );
+        const retryId = taskIdOf(await s.call(`agent_retry`, { jobId: sourceId }, taskArg));
         assert.notEqual(retryId, sourceId);
         const retried = eventResult(await s.rpc('tasks/result', { taskId: retryId }));
         assert.equal(retried.event, 'stopped');
@@ -538,13 +541,17 @@ for (const prefix of ['codex', 'agy']) {
           if (tasks) {
             const created = await s.start({ gate }, taskArg);
             jobId = taskIdOf(created);
-            await until(() => s.store.get(jobId).state === 'running' && !!s.store.get(jobId).sessionId);
+            await until(
+              () => s.store.get(jobId).state === 'running' && !!s.store.get(jobId).sessionId
+            );
             const pending = s.rpc('tasks/result', { taskId: jobId });
             ask(s, jobId, 'first');
             first = eventResult(await pending);
           } else {
             const start = s.start({ gate });
-            await until(() => s.store.list().some(job => job.state === 'running' && !!job.sessionId));
+            await until(() =>
+              s.store.list().some(job => job.state === 'running' && !!job.sessionId)
+            );
             jobId = s.store.list()[0].id;
             ask(s, jobId, 'first');
             first = eventResult(await start);
@@ -552,7 +559,11 @@ for (const prefix of ['codex', 'agy']) {
           assert.equal(first.event, 'question');
           // The worker's own timeout expires the question before the orchestrator answers.
           rmSync(join(s.store.dir(jobId), 'question.json'));
-          const answer = s.call(`agent_answer`, { jobId, qid: 'first', answer: 'yes' }, tasks ? taskArg : undefined);
+          const answer = s.call(
+            `agent_answer`,
+            { jobId, qid: 'first', answer: 'yes' },
+            tasks ? taskArg : undefined
+          );
           let final: any;
           if (tasks) {
             const answered = await answer;
@@ -570,7 +581,17 @@ for (const prefix of ['codex', 'agy']) {
           assert.equal(final.state, 'completed');
           assert.equal(existsSync(join(s.store.dir(jobId), 'answer-first.json')), false);
           // A stopped job remains readable without repeating its already delivered event.
-          const late = eventResult(await s.call(`agent_answer`, { jobId, qid: 'first', answer: 'yes' }, tasks ? taskArg : undefined).then(async value => (tasks ? s.rpc('tasks/result', { taskId: taskIdOf(value) }) : value)));
+          const late = eventResult(
+            await s
+              .call(
+                `agent_answer`,
+                { jobId, qid: 'first', answer: 'yes' },
+                tasks ? taskArg : undefined
+              )
+              .then(async value =>
+                tasks ? s.rpc('tasks/result', { taskId: taskIdOf(value) }) : value
+              )
+          );
           assert.equal(late.expired, true);
           assert.equal(late.event, undefined);
           assert.equal(late.alreadyDelivered, true);
@@ -704,9 +725,7 @@ for (const prefix of ['codex', 'agy']) {
       const start = s.start({ gate });
       await until(() => s.store.list().some(job => job.state === 'running' && !!job.sessionId));
       const jobId = s.store.list()[0].id;
-      const timeout = eventResult(
-        await s.call(`agent_follow`, { jobId, maxWaitSec: 0.01 })
-      );
+      const timeout = eventResult(await s.call(`agent_follow`, { jobId, maxWaitSec: 0.01 }));
       assert.equal(timeout.timedOut, true);
       assert.equal(timeout.event, undefined);
       const follow = s.call(`agent_follow`, { jobId, maxWaitSec: 10 });
@@ -733,10 +752,7 @@ for (const prefix of ['codex', 'agy']) {
         }),
         'p'
       );
-      assert.equal(
-        eventResult(await s.call(`agent_follow`, { jobId: 'paused' })).event,
-        'paused'
-      );
+      assert.equal(eventResult(await s.call(`agent_follow`, { jobId: 'paused' })).event, 'paused');
     } finally {
       await s.cleanup();
       s.f.cleanup();
@@ -946,9 +962,7 @@ for (const prefix of ['codex', 'agy']) {
         s.store.path(jobId, 'reasoning'),
         'First thought. Reasoning progress sentence.'
       );
-      const taskId = taskIdOf(
-        await s.call(`agent_follow`, { jobId, showReasoning: true })
-      );
+      const taskId = taskIdOf(await s.call(`agent_follow`, { jobId, showReasoning: true }));
       const working = await s.rpc('tasks/get', { taskId });
       assert.match(working.statusMessage, /Reasoning progress sentence/);
       assert.equal(existsSync(join(s.store.dir(jobId), 'collected')), false);
@@ -994,7 +1008,10 @@ for (const prefix of ['codex', 'agy']) {
     const first = await setup(f, 'modern');
     let replacementId = '';
     try {
-      first.store.create(meta(f.home, { id: 'handoff-source', state: 'failed', connector: prefix }), 'handoff prompt');
+      first.store.create(
+        meta(f.home, { id: 'handoff-source', state: 'failed', connector: prefix }),
+        'handoff prompt'
+      );
       replacementId = taskIdOf(
         await first.call(`agent_retry`, { jobId: 'handoff-source', connector: otherPrefix })
       );

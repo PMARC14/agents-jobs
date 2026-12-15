@@ -17,7 +17,11 @@ export const PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000d;
 export const LAUNCHER_CREATE_FLAGS = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW;
 export const LAUNCHER_FALLBACK_FLAGS = CREATE_SUSPENDED | CREATE_NO_WINDOW;
 /** The C# compiler runs hidden too. */
-export const COMPILER_SPAWN_OPTIONS = { windowsHide: true, encoding: 'utf8', timeout: 30000 } as const;
+export const COMPILER_SPAWN_OPTIONS = {
+  windowsHide: true,
+  encoding: 'utf8',
+  timeout: 30000,
+} as const;
 
 // The child is in the job before it can create any descendants. The job handle is deliberately
 // non-inheritable, so terminating this wrapper closes the last handle and kills the entire job.
@@ -117,36 +121,78 @@ let cached: string | null | undefined;
 let warned = false;
 
 /** The optional arguments make compiler failure testable without changing the machine. */
-export function jobWrapper(options: { compiler?: string; cacheDir?: string; warn?: (message: string) => void } = {}): string | undefined {
-  if (process.platform !== 'win32' || process.env.AGENTS_JOBS_NO_JOBOBJECT === '1') return undefined;
+export function jobWrapper(
+  options: { compiler?: string; cacheDir?: string; warn?: (message: string) => void } = {}
+): string | undefined {
+  if (process.platform !== 'win32' || process.env.AGENTS_JOBS_NO_JOBOBJECT === '1')
+    return undefined;
   const custom = options.compiler !== undefined || options.cacheDir !== undefined;
-  if (!custom && cached !== undefined && (cached === null || existsSync(cached))) return cached ?? undefined;
+  if (!custom && cached !== undefined && (cached === null || existsSync(cached)))
+    return cached ?? undefined;
   const hash = createHash('sha256').update(JOB_WRAPPER_SOURCE).digest('hex').slice(0, 8);
-  const dir = options.cacheDir ?? join(process.env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'), 'bin');
+  const dir =
+    options.cacheDir ??
+    join(process.env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'), 'bin');
   const target = join(dir, `jobwrap-${hash}.exe`);
   let result: string | undefined;
   let source: string | undefined;
   let output: string | undefined;
   try {
     if (!existsSync(target)) {
-      const compiler = options.compiler ?? join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+      const compiler =
+        options.compiler ??
+        join(
+          process.env.WINDIR || 'C:\\Windows',
+          'Microsoft.NET',
+          'Framework64',
+          'v4.0.30319',
+          'csc.exe'
+        );
       mkdirSync(dir, { recursive: true });
-      const temporary = join(dir, `jobwrap-${hash}-${process.pid}-${randomBytes(8).toString('hex')}`);
+      const temporary = join(
+        dir,
+        `jobwrap-${hash}-${process.pid}-${randomBytes(8).toString('hex')}`
+      );
       source = `${temporary}.cs`;
       output = `${temporary}.exe`;
       writeFileSync(source, JOB_WRAPPER_SOURCE);
       spawnStats.count++;
-      const compilation = spawn.sync(compiler, ['/nologo', '/target:exe', `/out:${output}`, source], { ...COMPILER_SPAWN_OPTIONS });
-      if (compilation.error || compilation.status !== 0) throw new Error(compilation.error?.message || compilation.stderr || compilation.stdout || 'compiler failed');
-      try { renameSync(output, target); } catch (error) { if (!existsSync(target)) throw error; }
+      const compilation = spawn.sync(
+        compiler,
+        ['/nologo', '/target:exe', `/out:${output}`, source],
+        { ...COMPILER_SPAWN_OPTIONS }
+      );
+      if (compilation.error || compilation.status !== 0)
+        throw new Error(
+          compilation.error?.message ||
+            compilation.stderr ||
+            compilation.stdout ||
+            'compiler failed'
+        );
+      try {
+        renameSync(output, target);
+      } catch (error) {
+        if (!existsSync(target)) throw error;
+      }
     }
     result = target;
   } catch (error) {
-    if (!warned || options.warn) (options.warn ?? console.warn)(`agents-jobs: Job Object launcher unavailable; using process-tree cleanup: ${String(error)}`);
+    if (!warned || options.warn)
+      (options.warn ?? console.warn)(
+        `agents-jobs: Job Object launcher unavailable; using process-tree cleanup: ${String(error)}`
+      );
     warned = true;
   } finally {
-    try { if (source) rmSync(source, { force: true }); } catch { /* Best effort. */ }
-    try { if (output) rmSync(output, { force: true }); } catch { /* Best effort. */ }
+    try {
+      if (source) rmSync(source, { force: true });
+    } catch {
+      /* Best effort. */
+    }
+    try {
+      if (output) rmSync(output, { force: true });
+    } catch {
+      /* Best effort. */
+    }
   }
   if (!custom) cached = result ?? null;
   return result;

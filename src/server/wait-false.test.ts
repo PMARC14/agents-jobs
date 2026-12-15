@@ -12,7 +12,12 @@ import { readConfig } from '../jobs/config.js';
 import { registerJobTools, type JobTool } from '../jobs/tools.js';
 import { toolRegistry } from './registry.js';
 import { executeJobWatch } from './job-watch-progress.js';
-import { TaskStdioTransport, MODERN_PROTOCOL, TASK_EXTENSION, taskCapabilities } from './mcp-tasks.js';
+import {
+  TaskStdioTransport,
+  MODERN_PROTOCOL,
+  TASK_EXTENSION,
+  taskCapabilities,
+} from './mcp-tasks.js';
 import { TrafficLog } from './traffic-log.js';
 import type { ToolArguments } from './types.js';
 
@@ -69,7 +74,7 @@ test('wait:false on a launch returns a jobId and non-final state before the job 
   }
 });
 
-test('omitted wait keeps today\'s behavior: the launch waits for the stop', async () => {
+test("omitted wait keeps today's behavior: the launch waits for the stop", async () => {
   const s = await setup();
   try {
     const pending = s.call('test_agent', { cwd: s.home, prompt: s.prompt() });
@@ -127,7 +132,11 @@ test('agent_message (resume) and agent_retry honor wait:false and return the new
     // Resume the finished session with the gate closed so the new job keeps running.
     const { rmSync } = await import('node:fs');
     rmSync(s.gate);
-    const resumed = await s.call('agent_message', { jobId: first.jobId, message: s.prompt(), wait: false });
+    const resumed = await s.call('agent_message', {
+      jobId: first.jobId,
+      message: s.prompt(),
+      wait: false,
+    });
     assert.notEqual(resumed.jobId, first.jobId);
     assert.ok(['queued', 'running'].includes(resumed.state));
     s.open();
@@ -151,7 +160,11 @@ test('agent_message resumes honor wait:false; steering acknowledgements are unch
     const first = await s.call('test_agent', { cwd: s.home, prompt: s.prompt() });
     const { rmSync } = await import('node:fs');
     rmSync(s.gate);
-    const resumed = await s.call('agent_message', { jobId: first.jobId, message: s.prompt(), wait: false });
+    const resumed = await s.call('agent_message', {
+      jobId: first.jobId,
+      message: s.prompt(),
+      wait: false,
+    });
     assert.equal(resumed.delivered, 'resumed');
     assert.notEqual(resumed.jobId, first.jobId);
     assert.ok(['queued', 'running'].includes(resumed.state));
@@ -195,7 +208,10 @@ test('wait is accepted by every launch and advancing schema, described for non-T
       assert.match(tool.description, /wait: ?true/, name);
     }
     const follow = tools.find(candidate => candidate.name === 'agent_follow')!;
-    assert.equal((toJSONSchema(follow.zodSchema as any, { io: 'input' }) as any).properties.wait, undefined);
+    assert.equal(
+      (toJSONSchema(follow.zodSchema as any, { io: 'input' }) as any).properties.wait,
+      undefined
+    );
     const started: any[] = [];
     const start = s.manager.start.bind(s.manager);
     (s.manager as any).start = (options: any, ...rest: any[]) => {
@@ -223,13 +239,18 @@ test('a Tasks-capable client always gets a task, even when it passes wait:false'
       done();
     },
   });
-  const server = new Server({ name: 'wait-test', version: '1' }, { capabilities: { tools: {}, tasks: taskCapabilities } });
+  const server = new Server(
+    { name: 'wait-test', version: '1' },
+    { capabilities: { tools: {}, tasks: taskCapabilities } }
+  );
   server.setRequestHandler(CallToolRequestSchema, async request => {
     seen.push(request.params.task);
     return { content: [{ type: 'text' as const, text: 'ok' }] };
   });
   const f = fixture();
-  await server.connect(new TaskStdioTransport('test', new TrafficLog('test', f.home), input, output));
+  await server.connect(
+    new TaskStdioTransport('test', new TrafficLog('test', f.home), input, output)
+  );
   let id = 0;
   const rpc = (args: Record<string, unknown>) =>
     new Promise<any>(resolve => {
@@ -245,7 +266,9 @@ test('a Tasks-capable client always gets a task, even when it passes wait:false'
             arguments: args,
             _meta: {
               'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL,
-              'io.modelcontextprotocol/clientCapabilities': { extensions: { [TASK_EXTENSION]: {} } },
+              'io.modelcontextprotocol/clientCapabilities': {
+                extensions: { [TASK_EXTENSION]: {} },
+              },
             },
           },
         }) + '\n'
@@ -269,7 +292,10 @@ test('with no config, an omitted wait returns at once for clients without Tasks'
   try {
     const launched = await s.call('test_agent', { cwd: s.home, prompt: s.prompt() });
     assert.ok(launched.jobId);
-    assert.ok(['queued', 'running'].includes(launched.state), `returned before the job stopped: ${launched.state}`);
+    assert.ok(
+      ['queued', 'running'].includes(launched.state),
+      `returned before the job stopped: ${launched.state}`
+    );
   } finally {
     await s.cleanup();
   }

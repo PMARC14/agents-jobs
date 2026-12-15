@@ -174,7 +174,10 @@ test('a retried read process gets a fresh first-result decision', async t => {
     child.stdout!.emit('data', Buffer.from('{"event":"result","result":{"response":""}}\n'));
     assert.equal(JSON.parse(input.read().toString()).message.content, READ_FINAL_TURN);
     assert.equal(input.writableEnded, false);
-    child.stdout!.emit('data', Buffer.from('{"event":"result","result":{"response":"recovered"}}\n'));
+    child.stdout!.emit(
+      'data',
+      Buffer.from('{"event":"result","result":{"response":"recovered"}}\n')
+    );
     assert.equal(input.writableEnded, true);
     child.emit('close', attempts === 1 ? 75 : 0, null);
   });
@@ -226,113 +229,145 @@ test('all agy spawns use the no-console launcher on Windows (spawnStats.viaLaunc
 function captureSentinelTimeout(t: { mock: { method: Function } }, sentinelMs: number) {
   const realTimeout = globalThis.setTimeout;
   let captured: (() => void) | undefined;
-  t.mock.method(globalThis, 'setTimeout', (callback: (...args: any[]) => void, ms?: number, ...args: any[]) => {
-    if (ms === sentinelMs) {
-      captured = () => callback(...args);
-      return { unref() { return this; } } as unknown as NodeJS.Timeout;
+  t.mock.method(
+    globalThis,
+    'setTimeout',
+    (callback: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+      if (ms === sentinelMs) {
+        captured = () => callback(...args);
+        return {
+          unref() {
+            return this;
+          },
+        } as unknown as NodeJS.Timeout;
+      }
+      return realTimeout(callback, ms, ...args);
     }
-    return realTimeout(callback, ms, ...args);
-  });
+  );
   return () => {
     if (!captured) throw new Error(`Expected timeout ${sentinelMs} to be armed`);
     captured();
   };
 }
 
-test('helper timeout kills a POSIX descendant holding stdout instead of hanging', { skip: process.platform === 'win32', timeout: 30000 }, async t => {
-  const savedGrace = helperTimeouts.killGraceMs;
-  const savedDrain = helperTimeouts.pipeDrainMs;
-  helperTimeouts.killGraceMs = 50;
-  helperTimeouts.pipeDrainMs = 50;
-  const fireTimeout = captureSentinelTimeout(t, 54321);
-  let output = '';
-  let descPid: number | undefined;
-  let descStartTime: string | undefined;
-  let readyResolve!: () => void;
-  const ready = new Promise<void>(resolve => { readyResolve = resolve; });
-  try {
-    const childCode = [
-      'const { spawn } = require("node:child_process");',
-      `const c = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); console.log("pid:" + process.pid); setInterval(() => {}, 1000);'], { stdio: ['ignore', 'inherit', 'inherit'] });`,
-      'setTimeout(() => process.exit(0), 20);',
-    ].join(' ');
-    const pending = executeCommandDetailed(process.execPath, ['-e', childCode], {
-      timeoutMs: 54321,
-      onProgress(chunk) {
-        output += chunk;
-        const match = /pid:(\d+)\r?\n/.exec(output);
-        if (match && descPid === undefined) {
-          descPid = Number(match[1]);
-          readyResolve();
-        }
-      },
+test(
+  'helper timeout kills a POSIX descendant holding stdout instead of hanging',
+  { skip: process.platform === 'win32', timeout: 30000 },
+  async t => {
+    const savedGrace = helperTimeouts.killGraceMs;
+    const savedDrain = helperTimeouts.pipeDrainMs;
+    helperTimeouts.killGraceMs = 50;
+    helperTimeouts.pipeDrainMs = 50;
+    const fireTimeout = captureSentinelTimeout(t, 54321);
+    let output = '';
+    let descPid: number | undefined;
+    let descStartTime: string | undefined;
+    let readyResolve!: () => void;
+    const ready = new Promise<void>(resolve => {
+      readyResolve = resolve;
     });
-    await ready;
-    descStartTime = await processStartTime(descPid!);
-    assert.ok(descStartTime);
+    try {
+      const childCode = [
+        'const { spawn } = require("node:child_process");',
+        `const c = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); console.log("pid:" + process.pid); setInterval(() => {}, 1000);'], { stdio: ['ignore', 'inherit', 'inherit'] });`,
+        'setTimeout(() => process.exit(0), 20);',
+      ].join(' ');
+      const pending = executeCommandDetailed(process.execPath, ['-e', childCode], {
+        timeoutMs: 54321,
+        onProgress(chunk) {
+          output += chunk;
+          const match = /pid:(\d+)\r?\n/.exec(output);
+          if (match && descPid === undefined) {
+            descPid = Number(match[1]);
+            readyResolve();
+          }
+        },
+      });
+      await ready;
+      descStartTime = await processStartTime(descPid!);
+      assert.ok(descStartTime);
 
-    fireTimeout();
-    const result = await pending;
-    assert.equal(result.timedOut, true);
-    assert.equal(result.ok, false);
-    // A SIGKILLed orphan stays a zombie until init reaps it; isAlive sees it until then.
-    const deadline = Date.now() + 10000;
-    while (await isAlive({ pid: descPid!, startTime: descStartTime })) {
-      assert.ok(Date.now() < deadline, 'the descendant is gone');
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-  } finally {
-    helperTimeouts.killGraceMs = savedGrace;
-    helperTimeouts.pipeDrainMs = savedDrain;
-    if (descPid && descStartTime && await isAlive({ pid: descPid, startTime: descStartTime })) {
-      try { process.kill(descPid, 'SIGKILL'); } catch { /* Already gone. */ }
+      fireTimeout();
+      const result = await pending;
+      assert.equal(result.timedOut, true);
+      assert.equal(result.ok, false);
+      // A SIGKILLed orphan stays a zombie until init reaps it; isAlive sees it until then.
+      const deadline = Date.now() + 10000;
+      while (await isAlive({ pid: descPid!, startTime: descStartTime })) {
+        assert.ok(Date.now() < deadline, 'the descendant is gone');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    } finally {
+      helperTimeouts.killGraceMs = savedGrace;
+      helperTimeouts.pipeDrainMs = savedDrain;
+      if (descPid && descStartTime && (await isAlive({ pid: descPid, startTime: descStartTime }))) {
+        try {
+          process.kill(descPid, 'SIGKILL');
+        } catch {
+          /* Already gone. */
+        }
+      }
     }
   }
-});
+);
 
-test('helper timeout destroys pipes and settles when an escaped descendant holds stdout outside the group', { skip: process.platform === 'win32', timeout: 30000 }, async t => {
-  const savedGrace = helperTimeouts.killGraceMs;
-  const savedDrain = helperTimeouts.pipeDrainMs;
-  helperTimeouts.killGraceMs = 50;
-  helperTimeouts.pipeDrainMs = 50;
-  const fireTimeout = captureSentinelTimeout(t, 54322);
-  let output = '';
-  let escapedPid: number | undefined;
-  let escapedStartTime: string | undefined;
-  let readyResolve!: () => void;
-  const ready = new Promise<void>(resolve => { readyResolve = resolve; });
-  try {
-    const childCode = [
-      'const { spawn } = require("node:child_process");',
-      `const c = spawn(process.execPath, ['-e', 'console.log("escaped:" + process.pid); setInterval(() => {}, 1000);'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });`,
-      'c.unref();',
-      'setInterval(() => {}, 1000);',
-    ].join(' ');
-    const pending = executeCommandDetailed(process.execPath, ['-e', childCode], {
-      timeoutMs: 54322,
-      onProgress(chunk) {
-        output += chunk;
-        const match = /escaped:(\d+)\r?\n/.exec(output);
-        if (match && escapedPid === undefined) {
-          escapedPid = Number(match[1]);
-          readyResolve();
-        }
-      },
+test(
+  'helper timeout destroys pipes and settles when an escaped descendant holds stdout outside the group',
+  { skip: process.platform === 'win32', timeout: 30000 },
+  async t => {
+    const savedGrace = helperTimeouts.killGraceMs;
+    const savedDrain = helperTimeouts.pipeDrainMs;
+    helperTimeouts.killGraceMs = 50;
+    helperTimeouts.pipeDrainMs = 50;
+    const fireTimeout = captureSentinelTimeout(t, 54322);
+    let output = '';
+    let escapedPid: number | undefined;
+    let escapedStartTime: string | undefined;
+    let readyResolve!: () => void;
+    const ready = new Promise<void>(resolve => {
+      readyResolve = resolve;
     });
-    await ready;
-    escapedStartTime = await processStartTime(escapedPid!);
-    assert.ok(escapedStartTime);
+    try {
+      const childCode = [
+        'const { spawn } = require("node:child_process");',
+        `const c = spawn(process.execPath, ['-e', 'console.log("escaped:" + process.pid); setInterval(() => {}, 1000);'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });`,
+        'c.unref();',
+        'setInterval(() => {}, 1000);',
+      ].join(' ');
+      const pending = executeCommandDetailed(process.execPath, ['-e', childCode], {
+        timeoutMs: 54322,
+        onProgress(chunk) {
+          output += chunk;
+          const match = /escaped:(\d+)\r?\n/.exec(output);
+          if (match && escapedPid === undefined) {
+            escapedPid = Number(match[1]);
+            readyResolve();
+          }
+        },
+      });
+      await ready;
+      escapedStartTime = await processStartTime(escapedPid!);
+      assert.ok(escapedStartTime);
 
-    fireTimeout();
-    const result = await pending;
-    assert.equal(result.timedOut, true);
-    assert.equal(result.ok, false);
-    assert.match(result.stdout, /escaped:/);
-  } finally {
-    helperTimeouts.killGraceMs = savedGrace;
-    helperTimeouts.pipeDrainMs = savedDrain;
-    if (escapedPid && escapedStartTime && await isAlive({ pid: escapedPid, startTime: escapedStartTime })) {
-      try { process.kill(escapedPid, 'SIGKILL'); } catch { /* Already gone. */ }
+      fireTimeout();
+      const result = await pending;
+      assert.equal(result.timedOut, true);
+      assert.equal(result.ok, false);
+      assert.match(result.stdout, /escaped:/);
+    } finally {
+      helperTimeouts.killGraceMs = savedGrace;
+      helperTimeouts.pipeDrainMs = savedDrain;
+      if (
+        escapedPid &&
+        escapedStartTime &&
+        (await isAlive({ pid: escapedPid, startTime: escapedStartTime }))
+      ) {
+        try {
+          process.kill(escapedPid, 'SIGKILL');
+        } catch {
+          /* Already gone. */
+        }
+      }
     }
   }
-});
+);

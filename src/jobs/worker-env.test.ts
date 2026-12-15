@@ -28,12 +28,18 @@ const VENDOR_VARS = {
   GOOGLE_GENAI_USE_VERTEXAI: 'true',
 } as const;
 type VendorVar = keyof typeof VENDOR_VARS;
-const CODEX_VARS = (Object.keys(VENDOR_VARS) as VendorVar[]).filter(name => /^(CODEX|OPENAI)_/.test(name));
-const AGY_VARS = (Object.keys(VENDOR_VARS) as VendorVar[]).filter(name => /^(GEMINI|GOOGLE|AGY)_/.test(name));
+const CODEX_VARS = (Object.keys(VENDOR_VARS) as VendorVar[]).filter(name =>
+  /^(CODEX|OPENAI)_/.test(name)
+);
+const AGY_VARS = (Object.keys(VENDOR_VARS) as VendorVar[]).filter(name =>
+  /^(GEMINI|GOOGLE|AGY)_/.test(name)
+);
 
 /** Sets the vendor credential variables on process.env for the callback, then restores them. */
 async function withVendorVars<T>(run: () => T | Promise<T>): Promise<T> {
-  const previous = Object.fromEntries(Object.keys(VENDOR_VARS).map(name => [name, process.env[name]]));
+  const previous = Object.fromEntries(
+    Object.keys(VENDOR_VARS).map(name => [name, process.env[name]])
+  );
   Object.assign(process.env, VENDOR_VARS);
   try {
     return await run();
@@ -116,8 +122,16 @@ test('workerEnv keeps default allowlist and prefixes and drops host secrets and 
 
 test('workerEnv passthrough names and prefixes beat the denied prefixes, and only for the caller that passes them', () => {
   const base: NodeJS.ProcessEnv = {
-    PATH: '/bin', ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'u', CLAUDE_CONFIG_DIR: 'c', CLAUDE_CODE_USE_BEDROCK: '1',
-    CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SSE_PORT: '9', GIT_DIR: '/g', GH_TOKEN: 't',
+    PATH: '/bin',
+    ANTHROPIC_API_KEY: 'k',
+    ANTHROPIC_BASE_URL: 'u',
+    CLAUDE_CONFIG_DIR: 'c',
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    CLAUDECODE: '1',
+    CLAUDE_CODE_ENTRYPOINT: 'cli',
+    CLAUDE_CODE_SSE_PORT: '9',
+    GIT_DIR: '/g',
+    GH_TOKEN: 't',
   };
   const passthrough = ['ANTHROPIC_*', 'CLAUDE_CODE_USE_*', 'CLAUDE_CONFIG_DIR'];
   const env = workerEnv(base, {}, [], passthrough);
@@ -125,10 +139,21 @@ test('workerEnv passthrough names and prefixes beat the denied prefixes, and onl
   assert.equal(env.ANTHROPIC_BASE_URL, 'u');
   assert.equal(env.CLAUDE_CONFIG_DIR, 'c');
   assert.equal(env.CLAUDE_CODE_USE_BEDROCK, '1');
-  for (const name of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'GIT_DIR', 'GH_TOKEN'])
+  for (const name of [
+    'CLAUDECODE',
+    'CLAUDE_CODE_ENTRYPOINT',
+    'CLAUDE_CODE_SSE_PORT',
+    'GIT_DIR',
+    'GH_TOKEN',
+  ])
     assert.equal(env[name], undefined, name);
   const plain = workerEnv(base, {}, []);
-  for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_USE_BEDROCK'])
+  for (const name of [
+    'ANTHROPIC_API_KEY',
+    'ANTHROPIC_BASE_URL',
+    'CLAUDE_CONFIG_DIR',
+    'CLAUDE_CODE_USE_BEDROCK',
+  ])
     assert.equal(plain[name], undefined, name);
 });
 
@@ -160,7 +185,13 @@ test('workerEnv adds config and AGENTS_JOBS_WORKER_ENV_ALLOW extras, while denie
       join(f.home, 'config.json'),
       JSON.stringify({
         workerEnv: {
-          allow: ['CUSTOM_CFG_VAR', 'ANTHROPIC_API_KEY', 'GIT_DIR', 'CLAUDE_CODE_X', 'npm_config_x'],
+          allow: [
+            'CUSTOM_CFG_VAR',
+            'ANTHROPIC_API_KEY',
+            'GIT_DIR',
+            'CLAUDE_CODE_X',
+            'npm_config_x',
+          ],
         },
       })
     );
@@ -210,7 +241,10 @@ test('workerEnv adds config and AGENTS_JOBS_WORKER_ENV_ALLOW extras, while denie
 test('workerEnv ignores invalid config and applies extra last', () => {
   const f = fixture();
   try {
-    writeFileSync(join(f.home, 'config.json'), JSON.stringify({ workerEnv: { allow: 'not-array' } }));
+    writeFileSync(
+      join(f.home, 'config.json'),
+      JSON.stringify({ workerEnv: { allow: 'not-array' } })
+    );
     assert.equal(readConfig({ AGENTS_JOBS_HOME: f.home }).workerEnv, undefined);
 
     writeFileSync(join(f.home, 'config.json'), JSON.stringify({ workerEnv: 'bad' }));
@@ -334,7 +368,11 @@ test('each connector gets only its own vendor credentials', async () => {
         searchedPaths: [],
       }));
       for (const transport of ['exec', 'app-server'] as const)
-        assertOnly(codex.build({ ...job, connector: 'codex', transport }).env, CODEX_VARS, `codex ${transport} worker`);
+        assertOnly(
+          codex.build({ ...job, connector: 'codex', transport }).env,
+          CODEX_VARS,
+          `codex ${transport} worker`
+        );
       const claude = new ClaudeConnector({ bridgeEntry: f.script });
       assertOnly(claude.build({ ...job, connector: 'claude' }).env!, [], 'claude worker');
       assertOnly(agyUsageEnv(), AGY_VARS, 'agy usage probe');
@@ -356,7 +394,8 @@ test('verify command sees no vendor credentials', async () => {
         prompt: 'test',
         cwd: f.home,
         mode: 'trusted',
-        verify: 'printf "o=[%s] g=[%s] c=[%s]\\n" "${OPENAI_API_KEY:-}" "${GEMINI_API_KEY:-}" "${CODEX_HOME:-}"',
+        verify:
+          'printf "o=[%s] g=[%s] c=[%s]\\n" "${OPENAI_API_KEY:-}" "${GEMINI_API_KEY:-}" "${CODEX_HOME:-}"',
         verifyTimeoutMin: 1,
       });
       const result = await manager.watch(job.jobId, 20);
@@ -372,8 +411,15 @@ test('verify command sees no vendor credentials', async () => {
 test('vendor helper processes receive the connector environment and resolve CLI shims', async () => {
   const f = fixture();
   const isWindows = process.platform === 'win32';
-  const pathKey = Object.keys(process.env).find(key => isWindows ? key.toLowerCase() === 'path' : key === 'PATH') ?? 'PATH';
-  const previous = { [pathKey]: process.env[pathKey], CODEX_CLI_PATH: process.env.CODEX_CLI_PATH, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY };
+  const pathKey =
+    Object.keys(process.env).find(key =>
+      isWindows ? key.toLowerCase() === 'path' : key === 'PATH'
+    ) ?? 'PATH';
+  const previous = {
+    [pathKey]: process.env[pathKey],
+    CODEX_CLI_PATH: process.env.CODEX_CLI_PATH,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+  };
   const log = join(f.home, 'helper-env.ndjson');
   try {
     process.env[pathKey] = f.home;
@@ -397,26 +443,49 @@ else console.log('0.171.0');`;
       if (name === 'overridden-codex') process.env.CODEX_CLI_PATH = exe;
     }
     await withVendorVars(async () => {
-      const codex = new CodexConnector(undefined, undefined, undefined, { home: f.home, live: async () => undefined });
+      const codex = new CodexConnector(undefined, undefined, undefined, {
+        home: f.home,
+        live: async () => undefined,
+      });
       const agy = new AgyConnector({ usageCache: { home: f.home }, runUsage: async () => '' });
-      const claude = new ClaudeConnector({ usageCache: { home: f.home }, runUsage: async () => '' });
+      const claude = new ClaudeConnector({
+        usageCache: { home: f.home },
+        runUsage: async () => '',
+      });
       assert.equal((await codex.detect()).available, true);
       assert.deepEqual(await codex.models(), ['fake-model']);
       assert.equal((await agy.detect()).available, true);
       assert.deepEqual(await agy.models(), ['fake-model']);
       assert.equal((await claude.detect()).available, true);
-      const calls = readFileSync(log, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
-      assert.deepEqual(calls.map(call => [call.name, ...call.args]), [
-        ['overridden-codex', '--version'], ['overridden-codex', 'debug', 'models'],
-        ['agy', '--version'], ['agy', 'models'], ['claude', '--version'],
-      ]);
+      const calls = readFileSync(log, 'utf8')
+        .trim()
+        .split(/\r?\n/)
+        .map(line => JSON.parse(line));
+      assert.deepEqual(
+        calls.map(call => [call.name, ...call.args]),
+        [
+          ['overridden-codex', '--version'],
+          ['overridden-codex', 'debug', 'models'],
+          ['agy', '--version'],
+          ['agy', 'models'],
+          ['claude', '--version'],
+        ]
+      );
       for (const call of calls) {
-        assertOnly(call.env, call.name === 'overridden-codex' ? CODEX_VARS : call.name === 'agy' ? AGY_VARS : [], call.name);
-        assert.equal(call.env.ANTHROPIC_API_KEY, call.name === 'claude' ? 'planted-anthropic' : undefined);
+        assertOnly(
+          call.env,
+          call.name === 'overridden-codex' ? CODEX_VARS : call.name === 'agy' ? AGY_VARS : [],
+          call.name
+        );
+        assert.equal(
+          call.env.ANTHROPIC_API_KEY,
+          call.name === 'claude' ? 'planted-anthropic' : undefined
+        );
         assert.equal(call.env.AGENTS_JOBS_PROBE, '1');
         assert.equal(call.pathKey, pathKey);
         if (call.name === 'claude') assert.equal(call.env.MSYS_NO_PATHCONV, '1');
-        if (call.name === 'overridden-codex') assert.ok(call.path.split(delimiter).includes(dirname(process.execPath)));
+        if (call.name === 'overridden-codex')
+          assert.ok(call.path.split(delimiter).includes(dirname(process.execPath)));
       }
     });
   } finally {

@@ -66,7 +66,10 @@ test('a steer before the first result writes a user turn, keeps stdin open, and 
     });
     await until(() => manager.store.get(job.jobId).state === 'running');
     const steerRes = await manager.steer(job.jobId, 'steer instruction');
-    assert.deepEqual(steerRes, { delivered: 'queued', message: 'Message queued for the next turn.' });
+    assert.deepEqual(steerRes, {
+      delivered: 'queued',
+      message: 'Message queued for the next turn.',
+    });
     assert.equal(manager.store.get(job.jobId).steers, 1);
     await until(() => ['completed', 'failed'].includes(manager.store.get(job.jobId).state));
     const result = await manager.result(job.jobId);
@@ -272,7 +275,10 @@ test('read-mode recovery combined with steering stays open until both results ar
     });
     await until(() => manager.store.get(job.jobId).state === 'running');
     const steerRes = await manager.steer(job.jobId, 'steer guidance');
-    assert.deepEqual(steerRes, { delivered: 'queued', message: 'Message queued for the next turn.' });
+    assert.deepEqual(steerRes, {
+      delivered: 'queued',
+      message: 'Message queued for the next turn.',
+    });
     await until(() => ['completed', 'failed'].includes(manager.store.get(job.jobId).state));
     const result = await manager.result(job.jobId);
     assert.equal(result.state, 'completed');
@@ -320,7 +326,11 @@ test('JobManager launches with advisory usage above the old threshold', async ()
   });
   connector.detect = async () => ({ available: true, exe: process.execPath });
   const manager = new JobManager(connector, f.config);
-  manager.connector.build = job => ({ exe: process.execPath, args: [f.script, job.finalPath], stdin: job.prompt });
+  manager.connector.build = job => ({
+    exe: process.execPath,
+    args: [f.script, job.finalPath],
+    stdin: job.prompt,
+  });
   try {
     const launched = await manager.start({ prompt: 'advisory task', cwd: f.home });
     assert.equal(launched.state, 'queued');
@@ -499,7 +509,9 @@ test('Goal C: agent_message when input already closed at the very end waits for 
     assert.ok(msgRes.resumedJobId && msgRes.resumedJobId !== job.jobId);
     assert.equal(msgRes.jobId, msgRes.resumedJobId);
 
-    await until(() => ['completed', 'failed'].includes(manager.store.get(msgRes.resumedJobId).state));
+    await until(() =>
+      ['completed', 'failed'].includes(manager.store.get(msgRes.resumedJobId).state)
+    );
     const resumedResult = await manager.result(msgRes.resumedJobId);
     assert.equal(resumedResult.state, 'completed');
     assert.equal(resumedResult.final, 'resumed:follow up after close');

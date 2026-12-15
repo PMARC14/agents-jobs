@@ -25,8 +25,13 @@ export interface StdinHandler {
 export type StdinPlan = (context: StdinContext) => StdinHandler;
 
 export function closedPipe(error: unknown): boolean {
-  return ['EPIPE', 'EOF', 'ECONNRESET', 'ERR_STREAM_DESTROYED', 'ERR_STREAM_WRITE_AFTER_END']
-    .includes((error as NodeJS.ErrnoException)?.code ?? '');
+  return [
+    'EPIPE',
+    'EOF',
+    'ECONNRESET',
+    'ERR_STREAM_DESTROYED',
+    'ERR_STREAM_WRITE_AFTER_END',
+  ].includes((error as NodeJS.ErrnoException)?.code ?? '');
 }
 
 /** Child exit can race either operation, on Windows as well as POSIX. */
@@ -38,7 +43,11 @@ export function updateStdin(pipe: Writable | null | undefined, action: StdinActi
     if (!closedPipe(error)) throw error;
   } finally {
     if (action.close) {
-      try { pipe.end(); } catch (error) { if (!closedPipe(error)) throw error; }
+      try {
+        pipe.end();
+      } catch (error) {
+        if (!closedPipe(error)) throw error;
+      }
     }
   }
 }

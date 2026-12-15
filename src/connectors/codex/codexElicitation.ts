@@ -19,14 +19,17 @@ export function elicitationForm(params: any) {
       ? `\nReply with a JSON object with these fields: ${fields.map(name => `${name} (${typeOf(name)})`).join(', ')}`
       : '';
   return {
-    question: (params.mode === 'url' ? `${params.message}\n${params.url}` : params.message) + listing,
+    question:
+      (params.mode === 'url' ? `${params.message}\n${params.url}` : params.message) + listing,
     options,
     reply(answer?: string): object {
       if (answer === undefined) return { action: 'decline' };
       const word = answer.trim().toLowerCase();
       if (word === 'decline' || word === 'cancel') return { action: 'decline' };
-      if (params.mode === 'url') return word === 'no' ? { action: 'decline' } : { action: 'accept' };
-      if (fields.length === 0) return word === 'no' ? { action: 'decline' } : { action: 'accept', content: {} };
+      if (params.mode === 'url')
+        return word === 'no' ? { action: 'decline' } : { action: 'accept' };
+      if (fields.length === 0)
+        return word === 'no' ? { action: 'decline' } : { action: 'accept', content: {} };
       let content: Record<string, unknown>;
       try {
         if (fields.length === 1) {

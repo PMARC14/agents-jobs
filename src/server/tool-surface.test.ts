@@ -19,7 +19,8 @@ import { buildHealthStatus } from './health.js';
 
 function observer(store: JobStore) {
   return {
-    connector: { id: 'codex' }, store,
+    connector: { id: 'codex' },
+    store,
     async initialize() {},
     onTransition: store.onWrite.bind(store),
     markCollected() {},
@@ -37,22 +38,37 @@ test('two follows deliver each question, approval and stop once with persisted i
   const job = meta(f.home, { state: 'running' });
   store.create(job, 'p');
   let samples = 0;
-  const options = { untilNextEvent: {}, heartbeatMs: 10, onProgress() { samples++; } };
+  const options = {
+    untilNextEvent: {},
+    heartbeatMs: 10,
+    onProgress() {
+      samples++;
+    },
+  };
   try {
     const first = watchJob(manager, job.id, 5, options);
     const second = watchJob(manager, job.id, 5, options);
     await until(() => samples >= 2);
-    store.write({ ...store.get(job.id), awaitingInput: { qid: 'q', question: 'Choose?', askedAt: 1 } });
+    store.write({
+      ...store.get(job.id),
+      awaitingInput: { qid: 'q', question: 'Choose?', askedAt: 1 },
+    });
     const question = await first;
     assert.equal(question.event, 'question');
     assert.equal(question.seq, 1);
     store.write({ ...store.get(job.id), awaitingInput: undefined });
     assert.equal(store.get(job.id).seq, 1, 'answer/clear is not a new event');
-    store.write({ ...store.get(job.id), pendingApproval: { id: 'a', kind: 'command', summary: 'Approve?', requestedAt: 2 } });
+    store.write({
+      ...store.get(job.id),
+      pendingApproval: { id: 'a', kind: 'command', summary: 'Approve?', requestedAt: 2 },
+    });
     const approval = await second;
     assert.equal(approval.event, 'approval');
     assert.equal(approval.seq, 2);
-    const finish = watchJob(manager, job.id, 5, { ...options, untilNextEvent: { approvalId: 'a' } });
+    const finish = watchJob(manager, job.id, 5, {
+      ...options,
+      untilNextEvent: { approvalId: 'a' },
+    });
     store.write({ ...store.get(job.id), pendingApproval: undefined, state: 'completed' });
     const stopped = await finish;
     assert.equal(stopped.event, 'stopped');
@@ -64,7 +80,9 @@ test('two follows deliver each question, approval and stop once with persisted i
     assert.equal(late.alreadyFinal, true);
     assert.equal(late.alreadyDelivered, true);
     assert.equal(late.event, undefined, 'another manager in this process cannot repeat a seq');
-  } finally { f.cleanup(); }
+  } finally {
+    f.cleanup();
+  }
 });
 
 test('a late follow reports an unobserved final event once, while reads always show seq', async () => {
@@ -82,7 +100,9 @@ test('a late follow reports an unobserved final event once, while reads always s
     assert.equal(second.event, undefined);
     assert.equal(second.alreadyDelivered, true);
     assert.equal((await manager.result(job.id)).seq, 1);
-  } finally { f.cleanup(); }
+  } finally {
+    f.cleanup();
+  }
 });
 
 test('launch task plus follow never duplicates a question or final event', async () => {
@@ -92,29 +112,62 @@ test('launch task plus follow never duplicates a question or final event', async
   const job = meta(f.home, { state: 'running' });
   store.create(job, 'p');
   const handlers = new Map<string, any>();
-  const server = { setRequestHandler(schema: any, handler: any) { handlers.set(schema.shape.method.value, handler); }, async notification() {} };
+  const server = {
+    setRequestHandler(schema: any, handler: any) {
+      handlers.set(schema.shape.method.value, handler);
+    },
+    async notification() {},
+  };
   const registry = [
     { name: 'codex_agent', zodSchema: (await import('zod')).z.object({}) },
-    { name: 'agent_follow', zodSchema: (await import('zod')).z.object({ jobId: (await import('zod')).z.string() }) },
+    {
+      name: 'agent_follow',
+      zodSchema: (await import('zod')).z.object({ jobId: (await import('zod')).z.string() }),
+    },
   ] as any;
-  const tasks = registerMcpTasks(server as any, 'codex', manager, { capabilities: {} }, async () => JSON.stringify({ jobId: job.id, warning: 'Experimental approval warning', capabilities: { steering: 'none', approvals: 'none', resume: true }, advisory: { large: 'x'.repeat(10000) } }), registry);
+  const tasks = registerMcpTasks(
+    server as any,
+    'codex',
+    manager,
+    { capabilities: {} },
+    async () =>
+      JSON.stringify({
+        jobId: job.id,
+        warning: 'Experimental approval warning',
+        capabilities: { steering: 'none', approvals: 'none', resume: true },
+        advisory: { large: 'x'.repeat(10000) },
+      }),
+    registry
+  );
   try {
     const launch = await tasks.call('codex_agent', {});
     const follow = await tasks.call('agent_follow', { jobId: job.id });
     assert.ok(launch.advisory);
     assert.equal(launch.capabilities.steering, 'none');
     assert.equal(launch.warning, 'Experimental approval warning');
-    store.write({ ...store.get(job.id), awaitingInput: { qid: 'q', question: 'Choose?', askedAt: 1 } });
-    const get = (taskId: string) => handlers.get('tasks/get')({ params: { taskId, _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL } } });
+    store.write({
+      ...store.get(job.id),
+      awaitingInput: { qid: 'q', question: 'Choose?', askedAt: 1 },
+    });
+    const get = (taskId: string) =>
+      handlers.get('tasks/get')({
+        params: { taskId, _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL } },
+      });
     const question = await get(launch.task.taskId);
     assert.equal(question.status, 'completed');
-    const snapshot = JSON.parse(question.status === 'completed' ? question.result.content[0].text : '{}');
+    const snapshot = JSON.parse(
+      question.status === 'completed' ? question.result.content[0].text : '{}'
+    );
     assert.equal(snapshot.seq, 1);
     assert.equal(snapshot.event, 'question');
     assert.equal(snapshot.advisory, undefined);
     assert.equal(snapshot.warning, 'Experimental approval warning');
     assert.ok(JSON.stringify(snapshot).length < 2000);
-    assert.equal((await get(follow.task.taskId)).status, 'working', 'duplicate task read must not block awaiting the next event');
+    assert.equal(
+      (await get(follow.task.taskId)).status,
+      'working',
+      'duplicate task read must not block awaiting the next event'
+    );
     store.write({ ...store.get(job.id), awaitingInput: undefined, state: 'completed' });
     const final = await get(follow.task.taskId);
     const result = JSON.parse(final.result.content[0].text);
@@ -122,7 +175,10 @@ test('launch task plus follow never duplicates a question or final event', async
     assert.equal(result.seq, 2);
     assert.equal(result.advisory, undefined);
     assert.equal(JSON.parse((await get(launch.task.taskId)).result.content[0].text).seq, 1);
-  } finally { tasks.close(); f.cleanup(); }
+  } finally {
+    tasks.close();
+    f.cleanup();
+  }
 });
 
 test('SDK accepts a task-augmented running steer as a completed task with its acknowledgement', async () => {
@@ -131,24 +187,63 @@ test('SDK accepts a task-augmented running steer as a completed task with its ac
   const job = meta(f.home, { state: 'running' });
   store.create(job, 'p');
   let steers = 0;
-  const manager = { ...observer(store), async message(jobId: string) { steers++; return { delivered: 'mid-turn', jobId }; } } as unknown as JobManager;
+  const manager = {
+    ...observer(store),
+    async message(jobId: string) {
+      steers++;
+      return { delivered: 'mid-turn', jobId };
+    },
+  } as unknown as JobManager;
   const registry: JobTool[] = [];
   registerJobTools(registry, 'codex', manager);
-  const server = new Server({ name: 'steer-test', version: '1' }, { capabilities: { tools: {}, tasks: taskCapabilities } });
-  const tasks = registerMcpTasks(server, 'codex', manager, { capabilities: {} }, async (name, args) => registry.find(tool => tool.name === name)!.execute(args), registry);
-  server.setRequestHandler(CallToolRequestSchema, request => tasks.call(request.params.name, request.params.arguments));
+  const server = new Server(
+    { name: 'steer-test', version: '1' },
+    { capabilities: { tools: {}, tasks: taskCapabilities } }
+  );
+  const tasks = registerMcpTasks(
+    server,
+    'codex',
+    manager,
+    { capabilities: {} },
+    async (name, args) => registry.find(tool => tool.name === name)!.execute(args),
+    registry
+  );
+  server.setRequestHandler(CallToolRequestSchema, request =>
+    tasks.call(request.params.name, request.params.arguments)
+  );
   const client = new Client({ name: 'steer-client', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   try {
     await Promise.all([client.connect(a), server.connect(b)]);
-    const created = await client.request({ method: 'tools/call', params: { name: 'agent_message', arguments: { jobId: job.id, message: 'Steer' }, task: {} } }, CreateTaskResultSchema);
+    const created = await client.request(
+      {
+        method: 'tools/call',
+        params: { name: 'agent_message', arguments: { jobId: job.id, message: 'Steer' }, task: {} },
+      },
+      CreateTaskResultSchema
+    );
     assert.equal(created.task.status, 'completed');
-    const result = await client.request({ method: 'tasks/result', params: { taskId: created.task.taskId } }, (await import('@modelcontextprotocol/sdk/types.js')).CallToolResultSchema);
-    assert.deepEqual(JSON.parse((result.content[0] as any).text), { jobId: job.id, delivered: 'mid-turn' });
-    const ordinary = JSON.parse(await registry.find(tool => tool.name === 'agent_message')!.execute({ jobId: job.id, message: 'Again' }));
+    const result = await client.request(
+      { method: 'tasks/result', params: { taskId: created.task.taskId } },
+      (await import('@modelcontextprotocol/sdk/types.js')).CallToolResultSchema
+    );
+    assert.deepEqual(JSON.parse((result.content[0] as any).text), {
+      jobId: job.id,
+      delivered: 'mid-turn',
+    });
+    const ordinary = JSON.parse(
+      await registry
+        .find(tool => tool.name === 'agent_message')!
+        .execute({ jobId: job.id, message: 'Again' })
+    );
     assert.deepEqual(ordinary, { jobId: job.id, delivered: 'mid-turn' });
     assert.equal(steers, 2);
-  } finally { tasks.close(); await client.close(); await server.close(); f.cleanup(); }
+  } finally {
+    tasks.close();
+    await client.close();
+    await server.close();
+    f.cleanup();
+  }
 });
 
 test('capabilities follow transport in launch, status, result and unavailable health', async t => {
@@ -170,19 +265,38 @@ test('capabilities follow transport in launch, status, result and unavailable he
       const manager = new JobManager(connector, f.config);
       t.mock.method(manager as any, 'pump', async () => {});
       try {
-        const launched = await manager.start({ prompt: 'p', cwd: f.home, transport, mode: 'write', approvals: 'on-request' });
+        const launched = await manager.start({
+          prompt: 'p',
+          cwd: f.home,
+          transport,
+          mode: 'write',
+          approvals: 'on-request',
+        });
         assert.deepEqual(launched.capabilities, capabilities);
-        assert.deepEqual((await manager.status(launched.jobId) as any).capabilities, capabilities);
+        assert.deepEqual(
+          ((await manager.status(launched.jobId)) as any).capabilities,
+          capabilities
+        );
         assert.deepEqual((await manager.result(launched.jobId)).capabilities, capabilities);
-        if (connector.id === 'agy') assert.match(launched.warning!, /Experimental.*after one tool call.*Codex/);
-        t.mock.method(connector, 'detect', async () => { throw new Error('unavailable'); });
-        const config = { ...f.config, connectors: { [connector.id]: { defaultTransport: transport } } };
+        if (connector.id === 'agy')
+          assert.match(launched.warning!, /Experimental.*after one tool call.*Codex/);
+        t.mock.method(connector, 'detect', async () => {
+          throw new Error('unavailable');
+        });
+        const config = {
+          ...f.config,
+          connectors: { [connector.id]: { defaultTransport: transport } },
+        };
         const health = await buildHealthStatus([{ id: connector.id, connector } as any], config);
         assert.deepEqual(health.connectors[connector.id].capabilities, capabilities);
         t.mock.method(connector, 'detect', async () => ({ available: true }));
-      } finally { await manager.dispose(); }
+      } finally {
+        await manager.dispose();
+      }
     }
-  } finally { f.cleanup(); }
+  } finally {
+    f.cleanup();
+  }
 });
 
 test('management results stay bounded with a long event log; details and patch text are opt-in', async t => {
@@ -193,14 +307,27 @@ test('management results stay bounded with a long event log; details and patch t
   t.mock.method(manager as any, 'pump', async () => {});
   try {
     await manager.initialize();
-    const job = meta(f.home, { sessionId: 'native-session', id: 'long-log', state: 'completed', owner: (manager as any).owner, managerId: (manager as any).id });
+    const job = meta(f.home, {
+      sessionId: 'native-session',
+      id: 'long-log',
+      state: 'completed',
+      owner: (manager as any).owner,
+      managerId: (manager as any).id,
+    });
     manager.store.create(job, 'p');
     const log = (JSON.stringify({ item: { text: 'x'.repeat(500) } }) + '\n').repeat(2000);
     writeFileSync(manager.store.path(job.id, 'stdout'), log);
     writeFileSync(manager.store.path(job.id, 'stderr'), log);
     writeFileSync(manager.store.path(job.id, 'final'), 'done');
-    const call = (name: string, args: object = {}) => registry.find(tool => tool.name === name)!.execute({ jobId: job.id, ...args });
-    for (const [name, cap] of [['agent_status', 2000], ['agent_list', 2000], ['agent_stop', 2000], ['agent_result', 2000], ['agent_follow', 2000]] as const) {
+    const call = (name: string, args: object = {}) =>
+      registry.find(tool => tool.name === name)!.execute({ jobId: job.id, ...args });
+    for (const [name, cap] of [
+      ['agent_status', 2000],
+      ['agent_list', 2000],
+      ['agent_stop', 2000],
+      ['agent_result', 2000],
+      ['agent_follow', 2000],
+    ] as const) {
       const result = await call(name);
       assert.ok(result.length < cap, `${name}: ${result.length} characters`);
       assert.ok(!result.includes('advisory'));
@@ -209,10 +336,20 @@ test('management results stay bounded with a long event log; details and patch t
     assert.ok(status.lastActivity.length <= 200);
     assert.equal(status.events, undefined);
     assert.ok(JSON.parse(await call('agent_status', { verbose: true })).events.length > 2000);
-    t.mock.method(manager, 'collect', async () => ({ stat: '1 file changed', patch: 'x'.repeat(20000), patchPath: 'patch.diff', truncated: true, removed: false, removalError: undefined }));
+    t.mock.method(manager, 'collect', async () => ({
+      stat: '1 file changed',
+      patch: 'x'.repeat(20000),
+      patchPath: 'patch.diff',
+      truncated: true,
+      removed: false,
+      removalError: undefined,
+    }));
     assert.ok((await call('agent_collect')).length < 2000);
     assert.equal(JSON.parse(await call('agent_collect')).patch, undefined);
-    assert.equal(JSON.parse(await call('agent_collect', { includePatch: true })).patch.length, 20000);
+    assert.equal(
+      JSON.parse(await call('agent_collect', { includePatch: true })).patch.length,
+      20000
+    );
     for (const name of ['agent_message', 'agent_answer'] as const) {
       const result = await call(name, { message: 'Continue', answer: 'yes' });
       assert.ok(result.length < 2000, `${name}: ${result.length} characters`);
@@ -223,12 +360,23 @@ test('management results stay bounded with a long event log; details and patch t
     assert.ok(page.length < 25000);
     assert.equal(JSON.parse(page).text.length, 20000);
     assert.ok(JSON.stringify(await manager.status()).length < 2000);
-  } finally { await manager.dispose(); f.cleanup(); }
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
 });
 
 test('a third connector adds only launch/usage; shared management routes and retry validates the target', async t => {
   const f = fixture();
-  const entry = { id: 'third', prefix: 'third', connector: fakeConnector(f.script, 'third'), unsupported: {}, async usage() { return {}; } };
+  const entry = {
+    id: 'third',
+    prefix: 'third',
+    connector: fakeConnector(f.script, 'third'),
+    unsupported: {},
+    async usage() {
+      return {};
+    },
+  };
   const third = new JobManager(entry.connector, f.config);
   const first = new JobManager(fakeConnector(f.script), f.config);
   t.mock.method(first as any, 'pump', async () => {});
@@ -239,11 +387,17 @@ test('a third connector adds only launch/usage; shared management routes and ret
   connectors.push(entry);
   const registry: JobTool[] = [];
   try {
-    const options = { managerForJob, validateRetry(source: JobManager, args: any) {
-      const job = source.store.get(args.jobId);
-      const target = connectors.find(entry => entry.id === (args.connector ?? job.connector))!;
-      validateOptions(target, { ...job, transport: target.id === job.connector ? job.transport : undefined });
-    } };
+    const options = {
+      managerForJob,
+      validateRetry(source: JobManager, args: any) {
+        const job = source.store.get(args.jobId);
+        const target = connectors.find(entry => entry.id === (args.connector ?? job.connector))!;
+        validateOptions(target, {
+          ...job,
+          transport: target.id === job.connector ? job.transport : undefined,
+        });
+      },
+    };
     registerJobTools(registry, 'codex', first, options);
     const before = registry.length;
     registerJobTools(registry, 'third', third, options);
@@ -257,34 +411,84 @@ test('a third connector adds only launch/usage; shared management routes and ret
     await assert.rejects(status.execute({ jobId: 'unknown' }), /Unknown jobId: unknown/);
     const job = meta(f.home, { id: 'unsupported-retry', state: 'failed', effort: 'ultra' });
     first.store.create(job, 'p');
-    await assert.rejects(registry.find(tool => tool.name === 'agent_retry')!.execute({ jobId: job.id, connector: 'agy' }), /agy does not support effort: ultra/);
-    assert.equal(JSON.parse(await status.execute({})).some((job: any) => job.connector === 'third'), true);
-    assert.equal(JSON.parse(await registry.find(tool => tool.name === 'agent_list')!.execute({})).some((job: any) => job.connector === 'third'), true);
-    const retired = meta(f.home, { id: 'retired-job', connector: 'constructor', state: 'completed' });
+    await assert.rejects(
+      registry
+        .find(tool => tool.name === 'agent_retry')!
+        .execute({ jobId: job.id, connector: 'agy' }),
+      /agy does not support effort: ultra/
+    );
+    assert.equal(
+      JSON.parse(await status.execute({})).some((job: any) => job.connector === 'third'),
+      true
+    );
+    assert.equal(
+      JSON.parse(await registry.find(tool => tool.name === 'agent_list')!.execute({})).some(
+        (job: any) => job.connector === 'third'
+      ),
+      true
+    );
+    const retired = meta(f.home, {
+      id: 'retired-job',
+      connector: 'constructor',
+      state: 'completed',
+    });
     first.store.create(retired, 'old job');
-    assert.ok(JSON.parse(await registry.find(tool => tool.name === 'agent_list')!.execute({}))
-      .some((job: any) => job.jobId === retired.id && job.connector === retired.connector));
+    assert.ok(
+      JSON.parse(await registry.find(tool => tool.name === 'agent_list')!.execute({})).some(
+        (job: any) => job.jobId === retired.id && job.connector === retired.connector
+      )
+    );
     await assert.rejects(status.execute({ jobId: retired.id }), { reason: 'unknown_connector' });
-  } finally { jobManagers.codex = originalCodex; delete jobManagers.third; connectors.pop(); await third.dispose(); await first.dispose(); f.cleanup(); }
+  } finally {
+    jobManagers.codex = originalCodex;
+    delete jobManagers.third;
+    connectors.pop();
+    await third.dispose();
+    await first.dispose();
+    f.cleanup();
+  }
 });
-
 
 test('simultaneous task follows return acknowledgements when only one claims the pending question', async () => {
   const f = fixture();
   const store = new JobStore(f.home);
   const manager = observer(store);
-  const job = meta(f.home, { id: 'parallel-follows', state: 'running', awaitingInput: { qid: 'question', question: 'Choose?', askedAt: Date.now() } });
+  const job = meta(f.home, {
+    id: 'parallel-follows',
+    state: 'running',
+    awaitingInput: { qid: 'question', question: 'Choose?', askedAt: Date.now() },
+  });
   store.create(job, 'p');
   const handlers = new Map<string, any>();
-  const server = { setRequestHandler(schema: any, handler: any) { handlers.set(schema.shape.method.value, handler); }, async notification() {} };
+  const server = {
+    setRequestHandler(schema: any, handler: any) {
+      handlers.set(schema.shape.method.value, handler);
+    },
+    async notification() {},
+  };
   const { z } = await import('zod');
   const registry = [{ name: 'agent_follow', zodSchema: z.object({ jobId: z.string() }) }] as any;
-  const tasks = registerMcpTasks(server as any, 'codex', manager, { capabilities: {} }, async () => '{}', registry);
+  const tasks = registerMcpTasks(
+    server as any,
+    'codex',
+    manager,
+    { capabilities: {} },
+    async () => '{}',
+    registry
+  );
   let deadline: NodeJS.Timeout | undefined;
   try {
     const results = await Promise.race([
-      Promise.all([tasks.call('agent_follow', { jobId: job.id }), tasks.call('agent_follow', { jobId: job.id })]),
-      new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error('task acknowledgement waited for a new event')), 1000); }),
+      Promise.all([
+        tasks.call('agent_follow', { jobId: job.id }),
+        tasks.call('agent_follow', { jobId: job.id }),
+      ]),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(
+          () => reject(new Error('task acknowledgement waited for a new event')),
+          1000
+        );
+      }),
     ]);
     assert.deepEqual(results.map(result => result.task.status).sort(), ['completed', 'working']);
     const pending = results.find(result => result.task.status === 'working')!;
@@ -293,5 +497,10 @@ test('simultaneous task follows return acknowledgements when only one claims the
     foreign.write({ ...foreign.get(job.id), awaitingInput: undefined, state: 'completed' });
     const completed = await handlers.get('tasks/get')({ params: { taskId: pending.task.taskId } });
     assert.equal(completed.status, 'completed');
-  } finally { clearTimeout(deadline); tasks.close(); await new Promise(resolve => setImmediate(resolve)); f.cleanup(); }
+  } finally {
+    clearTimeout(deadline);
+    tasks.close();
+    await new Promise(resolve => setImmediate(resolve));
+    f.cleanup();
+  }
 });

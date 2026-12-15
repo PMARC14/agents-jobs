@@ -22,7 +22,8 @@ async function readStdin(): Promise<string> {
 
 type Meta = JobSpec & { state: string; reserved?: boolean };
 const sleepMs = (ms: number) => new Promise(done => setTimeout(done, ms));
-const isRunning = (job: Meta) => job.state === 'running' || (job.state === 'queued' && !!job.reserved);
+const isRunning = (job: Meta) =>
+  job.state === 'running' || (job.state === 'queued' && !!job.reserved);
 
 /** Reads meta.json, retrying transient errors (Windows scanners, partial writes) for about a second. */
 async function readMeta(path: string, id: string): Promise<{ job?: Meta; error?: unknown }> {
@@ -31,9 +32,15 @@ async function readMeta(path: string, id: string): Promise<{ job?: Meta; error?:
     try {
       const job = JSON.parse(readFileSync(path, 'utf8')) as Meta | null;
       // Any other shape cannot be evaluated, so the caller denies. The installed shim applies the same rule.
-      const valid = !!job && typeof job === 'object' && !Array.isArray(job) && job.id === id &&
+      const valid =
+        !!job &&
+        typeof job === 'object' &&
+        !Array.isArray(job) &&
+        job.id === id &&
         [job.connector, job.mode, job.approvals].every(field => typeof field === 'string');
-      return valid ? { job: job as Meta } : { error: new Error('job metadata is not a valid record') };
+      return valid
+        ? { job: job as Meta }
+        : { error: new Error('job metadata is not a valid record') };
     } catch (error) {
       const transient =
         error instanceof SyntaxError ||
@@ -70,9 +77,13 @@ export async function main(input?: string) {
     const read = await readMeta(metaPath, id);
     if (!read.job) {
       // No record and no marker: a stale ID or a pruned job, so no opinion. Anything else is a deny.
-      const absent = (read.error as NodeJS.ErrnoException)?.code === 'ENOENT' && !existsSync(marker);
+      const absent =
+        (read.error as NodeJS.ErrnoException)?.code === 'ENOENT' && !existsSync(marker);
       if (!absent)
-        print({ decision: 'deny', reason: `agents-jobs hook: cannot read job metadata: ${String(read.error)}` });
+        print({
+          decision: 'deny',
+          reason: `agents-jobs hook: cannot read job metadata: ${String(read.error)}`,
+        });
       return;
     }
     const job = read.job;
@@ -81,13 +92,26 @@ export async function main(input?: string) {
     const readDenied = async (alsoShellEdit = false) => {
       if (job.mode !== 'read' || job.connector !== 'agy' || job.id !== id) return false;
       let call: { name?: unknown; args?: unknown } | undefined;
-      try { call = (JSON.parse(raw) as { toolCall?: typeof call }).toolCall; } catch { /* unclassifiable */ }
+      try {
+        call = (JSON.parse(raw) as { toolCall?: typeof call }).toolCall;
+      } catch {
+        /* unclassifiable */
+      }
       const { isOtherMcpCall, isReadModeForbidden } = await import('./agy-policy.js');
       if (!call || typeof call.name !== 'string') return true;
-      const args = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
-      return isOtherMcpCall(call.name, args) || (alsoShellEdit && isReadModeForbidden(call.name, args));
+      const args = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<
+        string,
+        unknown
+      >;
+      return (
+        isOtherMcpCall(call.name, args) || (alsoShellEdit && isReadModeForbidden(call.name, args))
+      );
     };
-    const READ_DENY = { decision: 'deny', reason: 'agents-jobs: read jobs cannot run commands or edit files, and can call only the worker bridge, not other MCP servers' };
+    const READ_DENY = {
+      decision: 'deny',
+      reason:
+        'agents-jobs: read jobs cannot run commands or edit files, and can call only the worker bridge, not other MCP servers',
+    };
     if (job.approvals !== 'on-request') {
       print((await readDenied()) ? READ_DENY : {});
       return;
@@ -98,7 +122,9 @@ export async function main(input?: string) {
     try {
       const payload = JSON.parse(raw) as { conversationId?: unknown; stepIdx?: unknown };
       key = `${typeof payload.conversationId === 'string' ? payload.conversationId : ''}:${typeof payload.stepIdx === 'number' ? payload.stepIdx : -1}`;
-    } catch { /* malformed input is denied below; the step key stays blank */ }
+    } catch {
+      /* malformed input is denied below; the step key stays blank */
+    }
     appendFileSync(marker, `${key}\n`, { mode: 0o600 });
     // On-request approvals can never grant a read job a shell or an edit.
     if (await readDenied(true)) {
@@ -128,7 +154,13 @@ export async function main(input?: string) {
         return true;
       }
     };
-    const outcome = await requestApproval(dir, call as { kind: ApprovalKind; summary: string }, timeoutMs, stillRunning, sleepMs);
+    const outcome = await requestApproval(
+      dir,
+      call as { kind: ApprovalKind; summary: string },
+      timeoutMs,
+      stillRunning,
+      sleepMs
+    );
     print(outcome.allow ? { decision: 'allow' } : { decision: 'deny', reason: outcome.reason });
   } catch (error) {
     print({ decision: 'deny', reason: `agents-jobs hook: ${String(error)}` });

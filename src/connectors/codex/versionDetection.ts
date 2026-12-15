@@ -117,7 +117,12 @@ export function resolveCodexBinary() {
 
 export async function getCodexVersion(resolution = resolveCodexBinary()): Promise<CodexVersion> {
   // Return cached version if valid
-  if (resolution.resolved && cachedVersion && cachedCommand === resolution.command && Date.now() - cacheTimestamp < versionCacheTtl()) {
+  if (
+    resolution.resolved &&
+    cachedVersion &&
+    cachedCommand === resolution.command &&
+    Date.now() - cacheTimestamp < versionCacheTtl()
+  ) {
     Logger.debug(`Using cached Codex version: ${cachedVersion.raw}`);
     return cachedVersion;
   }
@@ -125,7 +130,13 @@ export async function getCodexVersion(resolution = resolveCodexBinary()): Promis
   try {
     if (!resolution.resolved)
       throw new Error(describeUnresolvedBinary('codex', resolution, CODEX_PATH_ENV));
-    const versionOutput = await executeCommand(resolution.command, ['--version'], undefined, 5000, codexUsageEnv());
+    const versionOutput = await executeCommand(
+      resolution.command,
+      ['--version'],
+      undefined,
+      5000,
+      codexUsageEnv()
+    );
 
     // Codex CLI prints "codex-cli 0.145.0"; older builds printed "codex 0.59.0".
     // The optional `-cli` suffix matters — without it only the bare-number

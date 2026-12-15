@@ -1,4 +1,14 @@
-import { existsSync, lstatSync, statSync, mkdirSync, readFileSync, readlinkSync, realpathSync, readdirSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  statSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
 import { createHash } from 'node:crypto';
 import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -8,7 +18,8 @@ import { atomicWrite } from './store.js';
 import { mkdirPrivate } from './private-fs.js';
 import type { Worktree } from './connector.js';
 
-const STRIP_GIT_ENV = /^(?:GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_EXTERNAL_DIFF|GIT_CONFIG.*)$/i;
+const STRIP_GIT_ENV =
+  /^(?:GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_EXTERNAL_DIFF|GIT_CONFIG.*)$/i;
 
 /** Sanitized environment for every server-side Git call (no inherited overrides, prompts, lazy fetches, LFS smudge or system config). */
 export function safeGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -39,13 +50,22 @@ export function safeGitArgs(home: string, options: SafeGitArgsOptions = {}): str
   if (options.gitDir) args.push(`--git-dir=${options.gitDir}`);
   if (options.workTree) args.push(`--work-tree=${options.workTree}`);
   args.push(
-    '-c', `core.hooksPath=${hooks}`,
-    '-c', 'core.fsmonitor=false',
-    '-c', 'core.untrackedCache=false',
-    '-c', 'diff.external='
+    '-c',
+    `core.hooksPath=${hooks}`,
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.untrackedCache=false',
+    '-c',
+    'diff.external='
   );
   for (const name of options.filters ?? []) {
-    for (const [key, value] of [['smudge', ''], ['clean', ''], ['process', ''], ['required', 'false']])
+    for (const [key, value] of [
+      ['smudge', ''],
+      ['clean', ''],
+      ['process', ''],
+      ['required', 'false'],
+    ])
       args.push('-c', `filter.${name}.${key}=${value}`);
   }
   if (options.extra) args.push(...options.extra);
@@ -55,8 +75,19 @@ export function safeGitArgs(home: string, options: SafeGitArgsOptions = {}): str
 function hardenSubcommand(args: string[]): string[] {
   let i = 0;
   while (i < args.length) {
-    if (args[i] === '-c' || args[i] === '-C' || args[i] === '--git-dir' || args[i] === '--work-tree') { i += 2; continue; }
-    if (args[i].startsWith('-')) { i++; continue; }
+    if (
+      args[i] === '-c' ||
+      args[i] === '-C' ||
+      args[i] === '--git-dir' ||
+      args[i] === '--work-tree'
+    ) {
+      i += 2;
+      continue;
+    }
+    if (args[i].startsWith('-')) {
+      i++;
+      continue;
+    }
     break;
   }
   const cmd = args[i];
@@ -81,31 +112,49 @@ export async function gitGroup(
   const run = (dir: string, args: string[], allowMissing = false): Promise<Buffer> =>
     new Promise((resolveResult, reject) => {
       const child = safeSpawn('git', args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
-      const out: Buffer[] = [], err: Buffer[] = [];
-      const timer = setTimeout(() => { child.kill(); reject(new Error('git timed out')); }, timeoutMs);
+      const out: Buffer[] = [],
+        err: Buffer[] = [];
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error('git timed out'));
+      }, timeoutMs);
       child.stdout?.on('data', (data: Buffer) => out.push(data));
       child.stderr?.on('data', (data: Buffer) => err.push(data));
-      child.on('error', error => { clearTimeout(timer); reject(error); });
+      child.on('error', error => {
+        clearTimeout(timer);
+        reject(error);
+      });
       child.on('close', code => {
         clearTimeout(timer);
         if (code === 0 || (allowMissing && code === 1)) resolveResult(Buffer.concat(out));
-        else reject(new Error(`git exited ${code}: ${Buffer.concat(err).toString('utf8') || Buffer.concat(out).toString('utf8')}`));
+        else
+          reject(
+            new Error(
+              `git exited ${code}: ${Buffer.concat(err).toString('utf8') || Buffer.concat(out).toString('utf8')}`
+            )
+          );
       });
     });
-  const config = (await run(cwd, [...base, 'config', '--null', '--get-regexp', '^filter\\.'], true)).toString('utf8');
+  const config = (
+    await run(cwd, [...base, 'config', '--null', '--get-regexp', '^filter\\.'], true)
+  ).toString('utf8');
   const names = new Set<string>();
   for (const entry of config.split('\0')) {
     const key = entry.split('\n', 1)[0];
     const match = /^filter\.(.+)\.[^.]+$/i.exec(key);
     if (match) {
-      if (match[1].includes('=')) throw new Error(`Unsafe Git filter name containing '=': ${match[1]}; remove this filter configuration before worktree operations`);
+      if (match[1].includes('='))
+        throw new Error(
+          `Unsafe Git filter name containing '=': ${match[1]}; remove this filter configuration before worktree operations`
+        );
       names.add(match[1]);
     }
   }
   const overrides = safeGitArgs(home, { ...gitOptions, filters: names });
   return {
     buffer: (dir: string, ...args: string[]) => run(dir, [...overrides, ...hardenSubcommand(args)]),
-    text: async (dir: string, ...args: string[]) => (await run(dir, [...overrides, ...hardenSubcommand(args)])).toString('utf8').trimEnd(),
+    text: async (dir: string, ...args: string[]) =>
+      (await run(dir, [...overrides, ...hardenSubcommand(args)])).toString('utf8').trimEnd(),
   };
 }
 
@@ -145,7 +194,10 @@ export function verifyWorktreeGitFile(worktreePath: string, recordedGitDir: stri
 async function resolveWorktreeGitDir(worktree: Worktree, home: string): Promise<string> {
   if (worktree.gitDir) return worktree.gitDir;
   const rootGroup = await gitGroup(worktree.root, home);
-  const commonDir = resolve(worktree.root, await rootGroup.text(worktree.root, 'rev-parse', '--git-common-dir'));
+  const commonDir = resolve(
+    worktree.root,
+    await rootGroup.text(worktree.root, 'rev-parse', '--git-common-dir')
+  );
   const worktreesDir = join(commonDir, 'worktrees');
   const expectedPath = canonicalPath(worktree.path);
   let found: string | undefined;
@@ -173,7 +225,9 @@ async function resolveWorktreeGitDir(worktree: Worktree, home: string): Promise<
 // never recurse through it or delete its target (which may be outside the worktree).
 function unlinkWorktreeLinks(path: string): void {
   let entry;
-  try { entry = lstatSync(path); } catch (error) {
+  try {
+    entry = lstatSync(path);
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
   }
@@ -184,7 +238,11 @@ function unlinkWorktreeLinks(path: string): void {
   }
 }
 
-async function removeWorktree(group: Awaited<ReturnType<typeof gitGroup>>, root: string, path: string) {
+async function removeWorktree(
+  group: Awaited<ReturnType<typeof gitGroup>>,
+  root: string,
+  path: string
+) {
   unlinkWorktreeLinks(path);
   try {
     await group.text(root, 'worktree', 'remove', '--force', path);
@@ -234,7 +292,9 @@ export async function createWorktree(
     path = join(commonDir, 'agents-jobs-worktrees', name);
     mkdirSync(dirname(path), { recursive: true });
   }
-  const branchExisted = !!(await group.text(root, 'rev-parse', '--verify', `refs/heads/${branch}`).catch(() => undefined));
+  const branchExisted = !!(await group
+    .text(root, 'rev-parse', '--verify', `refs/heads/${branch}`)
+    .catch(() => undefined));
   const cleanup = async (target: string) => {
     await removeWorktree(group, root, target).catch(() => undefined);
     if (!branchExisted) await group.text(root, 'branch', '-D', branch).catch(() => undefined);
@@ -243,9 +303,13 @@ export async function createWorktree(
   const addAndCheckout = async (target: string, addArgs: string[]): Promise<string> => {
     await group.text(
       root,
-      '-c', 'core.sparseCheckout=false',
-      '-c', 'submodule.recurse=false',
-      'worktree', 'add', '--no-checkout',
+      '-c',
+      'core.sparseCheckout=false',
+      '-c',
+      'submodule.recurse=false',
+      'worktree',
+      'add',
+      '--no-checkout',
       ...addArgs
     );
     const gitDir = resolve(target, await group.text(target, 'rev-parse', '--absolute-git-dir'));
@@ -253,9 +317,13 @@ export async function createWorktree(
       target,
       `--git-dir=${gitDir}`,
       `--work-tree=${target}`,
-      '-c', 'core.sparseCheckout=false',
-      '-c', 'submodule.recurse=false',
-      'checkout', '-f', branch
+      '-c',
+      'core.sparseCheckout=false',
+      '-c',
+      'submodule.recurse=false',
+      'checkout',
+      '-f',
+      branch
     );
     return gitDir;
   };
@@ -273,14 +341,19 @@ export async function createWorktree(
       throw error;
     path = join(commonDir, 'agents-jobs-worktrees', name);
     mkdirSync(dirname(path), { recursive: true });
-    const existing = await group.text(root, 'rev-parse', '--verify', `refs/heads/${branch}`).catch(() => undefined);
+    const existing = await group
+      .text(root, 'rev-parse', '--verify', `refs/heads/${branch}`)
+      .catch(() => undefined);
     if (existing && existing !== baseSha) throw error;
     try {
       gitDir = await addAndCheckout(
         path,
         existing ? [path, branch] : [path, '-b', branch, baseSha]
       );
-    } catch (fallbackError) { await cleanup(path); throw fallbackError; }
+    } catch (fallbackError) {
+      await cleanup(path);
+      throw fallbackError;
+    }
   }
   return {
     root,
@@ -325,16 +398,35 @@ export async function collectWorktree(
       extra: ['-c', 'core.sparseCheckout=false'],
     });
     await worktreeGroup.text(worktree.path, 'add', '-A');
-    raw = await worktreeGroup.buffer(worktree.path, 'diff', '--no-ext-diff', '--no-textconv', '--binary', '--cached', worktree.baseSha);
+    raw = await worktreeGroup.buffer(
+      worktree.path,
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--binary',
+      '--cached',
+      worktree.baseSha
+    );
     atomicWrite(patchPath, raw);
-    stat = await worktreeGroup.text(worktree.path, 'diff', '--no-ext-diff', '--no-textconv', '--stat', '--cached', worktree.baseSha);
+    stat = await worktreeGroup.text(
+      worktree.path,
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--stat',
+      '--cached',
+      worktree.baseSha
+    );
   }
   const patch = raw.toString('utf8').trimEnd();
   let removalError: string | undefined;
   if (remove !== 'none') {
     try {
       if (previousRemoval && existsSync(worktree.path)) {
-        if (!snapshot) throw new Error('Cannot safely retry removal without a snapshot; preserve newer edits and remove the worktree manually');
+        if (!snapshot)
+          throw new Error(
+            'Cannot safely retry removal without a snapshot; preserve newer edits and remove the worktree manually'
+          );
         worktreeGroup = await gitGroup(worktree.path, home, {
           gitDir,
           workTree: worktree.path,
@@ -342,13 +434,20 @@ export async function collectWorktree(
         });
         const current = await collectionSnapshot(worktreeGroup, worktree.path);
         // Partial deletion and later worker edits are indistinguishable; either needs manual inspection.
-        if (Object.keys(current).length !== Object.keys(snapshot).length ||
-          Object.entries(current).some(([path, hash]) => snapshot![path] !== hash))
-          throw new Error('Worktree changed after the saved patch; preserve newer edits before removing it manually');
+        if (
+          Object.keys(current).length !== Object.keys(snapshot).length ||
+          Object.entries(current).some(([path, hash]) => snapshot![path] !== hash)
+        )
+          throw new Error(
+            'Worktree changed after the saved patch; preserve newer edits before removing it manually'
+          );
       }
       if (!previousRemoval) {
         snapshot = await collectionSnapshot(worktreeGroup!, worktree.path);
-        atomicWrite(removalMarker, JSON.stringify({ stat, snapshot, ...(gitDirTampered ? { gitDirTampered: true } : {}) }));
+        atomicWrite(
+          removalMarker,
+          JSON.stringify({ stat, snapshot, ...(gitDirTampered ? { gitDirTampered: true } : {}) })
+        );
       }
       const rootGroup = await gitGroup(worktree.root, home);
       await removeWorktree(rootGroup, worktree.root, worktree.path);
@@ -366,22 +465,39 @@ export async function collectWorktree(
     patchPath,
     removed: worktree.removed ?? false,
     removalError,
-    ...(gitDirTampered ? {
-      gitDirTampered: true,
-      warning: 'Worktree .git file was modified or does not match the recorded Git directory; collected using the recorded Git directory.',
-    } : {}),
+    ...(gitDirTampered
+      ? {
+          gitDirTampered: true,
+          warning:
+            'Worktree .git file was modified or does not match the recorded Git directory; collected using the recorded Git directory.',
+        }
+      : {}),
   };
 }
 
 /** Snapshot tracked and untracked source files without traversing ignored dependency trees or links. */
-async function collectionSnapshot(group: Awaited<ReturnType<typeof gitGroup>>, path: string): Promise<Record<string, string>> {
-  const files = await group.buffer(path, 'ls-files', '-z', '--cached', '--others', '--exclude-standard');
+async function collectionSnapshot(
+  group: Awaited<ReturnType<typeof gitGroup>>,
+  path: string
+): Promise<Record<string, string>> {
+  const files = await group.buffer(
+    path,
+    'ls-files',
+    '-z',
+    '--cached',
+    '--others',
+    '--exclude-standard'
+  );
   const snapshot: Record<string, string> = Object.create(null);
   for (const name of files.toString('utf8').split('\0').filter(Boolean)) {
     const file = join(path, name);
     try {
       const entry = lstatSync(file);
-      const content = entry.isSymbolicLink() ? `link:${readlinkSync(file)}` : entry.isFile() ? readFileSync(file) : 'directory';
+      const content = entry.isSymbolicLink()
+        ? `link:${readlinkSync(file)}`
+        : entry.isFile()
+          ? readFileSync(file)
+          : 'directory';
       snapshot[name] = createHash('sha256').update(content).digest('hex');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -391,7 +507,11 @@ async function collectionSnapshot(group: Awaited<ReturnType<typeof gitGroup>>, p
 }
 
 /** `v: 2` entries are `<status code>:<content hash>`; older baselines stored size and mtime. */
-export interface MainCheckoutState { v?: 2; head: string; entries: Record<string, string> }
+export interface MainCheckoutState {
+  v?: 2;
+  head: string;
+  entries: Record<string, string>;
+}
 
 const CLEAN = 'clean';
 /** Files above this size stamp by size and mtime; the rule depends on the file alone, so stamps stay comparable. */
@@ -407,12 +527,18 @@ async function contentStamp(realRoot: string, file: string): Promise<string> {
   try {
     const parent = fold(await realpath(dirname(file)));
     const base = fold(realRoot);
-    if (parent !== base && !parent.startsWith(base.endsWith(sep) ? base : base + sep)) return 'outside';
+    if (parent !== base && !parent.startsWith(base.endsWith(sep) ? base : base + sep))
+      return 'outside';
     const entry = await lstat(file);
-    if (entry.isSymbolicLink()) return createHash('sha256').update(`link:${await readlink(file)}`).digest('hex');
+    if (entry.isSymbolicLink())
+      return createHash('sha256')
+        .update(`link:${await readlink(file)}`)
+        .digest('hex');
     if (!entry.isFile()) return 'directory';
     if (entry.size > HASH_FILE_LIMIT) return `size:${entry.size}:${entry.mtimeMs}`;
-    return createHash('sha256').update(await readFile(file)).digest('hex');
+    return createHash('sha256')
+      .update(await readFile(file))
+      .digest('hex');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return code === 'ENOENT' ? 'gone' : `unreadable:${code ?? 'error'}`;
@@ -431,7 +557,9 @@ export async function mainCheckoutState(
 ): Promise<MainCheckoutState & { v: 2 }> {
   const group = await gitGroup(root, home);
   const head = await group.text(root, 'rev-parse', 'HEAD').catch(() => '');
-  const raw = (await group.buffer(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all')).toString('utf8').split('\0');
+  const raw = (await group.buffer(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all'))
+    .toString('utf8')
+    .split('\0');
   const realRoot = await realpath(root);
   const entries: Record<string, string> = Object.create(null);
   for (let i = 0; i < raw.length; i++) {

@@ -126,12 +126,26 @@ export function recordRateLimit(home: string, info: RateLimitInfo, nowMs: number
   // Merge under the snapshot write lock: another server's live update or a finishing probe
   // would otherwise read the same old file and drop this event's windows. A busy lock skips
   // this event; the next one carries current windows again.
-  withSnapshotWrite(path, () => {
-    const previous = existsSync(path) ? readCache(path) : undefined;
-    const valid = previous && Number.isFinite(previous.takenAt) && 'raw' in previous;
-    const parsed = { ...(valid && previous.parsed && typeof previous.parsed === 'object' ? previous.parsed : {}), ...windows };
-    atomicWrite(path, JSON.stringify({ takenAt: nowMs, ok: true, raw: valid ? previous.raw : null, parsed }));
-    // Live windows prove the plan works; an older probe failure must no longer win the read.
-    try { rmSync(join(dir, `${SOURCE}-usage.failure.json`), { force: true }); } catch { /* Advisory cache. */ }
-  }, () => undefined);
+  withSnapshotWrite(
+    path,
+    () => {
+      const previous = existsSync(path) ? readCache(path) : undefined;
+      const valid = previous && Number.isFinite(previous.takenAt) && 'raw' in previous;
+      const parsed = {
+        ...(valid && previous.parsed && typeof previous.parsed === 'object' ? previous.parsed : {}),
+        ...windows,
+      };
+      atomicWrite(
+        path,
+        JSON.stringify({ takenAt: nowMs, ok: true, raw: valid ? previous.raw : null, parsed })
+      );
+      // Live windows prove the plan works; an older probe failure must no longer win the read.
+      try {
+        rmSync(join(dir, `${SOURCE}-usage.failure.json`), { force: true });
+      } catch {
+        /* Advisory cache. */
+      }
+    },
+    () => undefined
+  );
 }

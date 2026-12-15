@@ -12,7 +12,11 @@ import { readAnswerFile, TRANSIENT_FS_CODES } from './question-claim.js';
  * Whether the hook acknowledged a step: true or false when hook-seen could be read (a missing file
  * is false), undefined when it stayed locked, which says nothing about the hook.
  */
-export function hookAcknowledged(path: string, key: string, read: (file: string) => string = file => readFileSync(file, 'utf8')): boolean | undefined {
+export function hookAcknowledged(
+  path: string,
+  key: string,
+  read: (file: string) => string = file => readFileSync(file, 'utf8')
+): boolean | undefined {
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       return read(path).split(/\r?\n/).includes(key);
@@ -57,7 +61,9 @@ export function readApproval(dir: string): ApprovalMailbox | undefined {
   }
 }
 
-function readApprovalSafe(dir: string): { ok: true; value: ApprovalMailbox | undefined } | { ok: false } {
+function readApprovalSafe(
+  dir: string
+): { ok: true; value: ApprovalMailbox | undefined } | { ok: false } {
   try {
     return { ok: true, value: readApproval(dir) };
   } catch (error) {
@@ -87,8 +93,11 @@ export function sampleApproval(dir: string, job: JobMeta): boolean {
   const cleared = withdrawn.get(dir);
   if (cleared && !approval) withdrawn.delete(dir);
   if (approval && cleared?.has(withdrawnKey(approval))) {
-    try { rmSync(join(dir, 'approval.json'), { force: true }); }
-    catch { /* A later sample retries removal while pendingApproval stays cleared. */ }
+    try {
+      rmSync(join(dir, 'approval.json'), { force: true });
+    } catch {
+      /* A later sample retries removal while pendingApproval stays cleared. */
+    }
     job.pendingApproval = undefined;
     return previous !== JSON.stringify([job.pendingApproval, job.approvalReason]);
   }
@@ -113,8 +122,11 @@ export function sampleApproval(dir: string, job: JobMeta): boolean {
         // Publisher released the mutex without answering or timing out: withdraw the dead prompt.
         const key = withdrawnKey(current);
         withdrawn.set(dir, (withdrawn.get(dir) ?? new Set<string>()).add(key));
-        try { rmSync(join(dir, 'approval.json'), { force: true }); }
-        catch { /* A later sample retries removal while pendingApproval stays cleared. */ }
+        try {
+          rmSync(join(dir, 'approval.json'), { force: true });
+        } catch {
+          /* A later sample retries removal while pendingApproval stays cleared. */
+        }
       }
       job.pendingApproval = undefined;
     }
@@ -173,18 +185,27 @@ export async function requestApproval(
   let mutex;
   while (!(mutex = await tryAcquireMutex(join(dir, 'approval.lock'), dir))) {
     if (signal?.aborted) return cancelled;
-    if (Date.now() >= deadline) return { allow: false, reason: 'Approval timed out waiting for another approval' };
+    if (Date.now() >= deadline)
+      return { allow: false, reason: 'Approval timed out waiting for another approval' };
     if (!stillRunning()) return { allow: false, reason: 'Job is no longer running' };
     await sleep();
   }
   try {
     // The approval's own deadline starts once it holds the lock, not while it queued.
     deadline = Date.now() + timeoutMs;
-    const approval = { id: randomUUID(), kind: call.kind, summary: call.summary, requestedAt: Date.now(), timeoutMs: Math.max(1, deadline - Date.now()) };
+    const approval = {
+      id: randomUUID(),
+      kind: call.kind,
+      summary: call.summary,
+      requestedAt: Date.now(),
+      timeoutMs: Math.max(1, deadline - Date.now()),
+    };
     atomicWrite(join(dir, 'approval.json'), JSON.stringify(approval));
     const answerPath = approvalAnswerPath(dir, approval.id);
     const result = (decision: string): ApprovalResult =>
-      decision === 'accept' || decision === 'acceptForSession' ? { allow: true } : { allow: false, reason: `Orchestrator decision: ${decision}` };
+      decision === 'accept' || decision === 'acceptForSession'
+        ? { allow: true }
+        : { allow: false, reason: `Orchestrator decision: ${decision}` };
     while (true) {
       const decision = readAnswerFile(answerPath);
       if (decision !== undefined) return result(decision);
@@ -192,7 +213,8 @@ export async function requestApproval(
         // The caller gave up: withdraw the request so the job stops reporting it as pending.
         for (let attempt = 0; attempt < 5; attempt++) {
           try {
-            if (readApproval(dir)?.id === approval.id) rmSync(join(dir, 'approval.json'), { force: true });
+            if (readApproval(dir)?.id === approval.id)
+              rmSync(join(dir, 'approval.json'), { force: true });
             break;
           } catch (error) {
             const code = (error as NodeJS.ErrnoException).code ?? '';

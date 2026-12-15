@@ -36,16 +36,36 @@ test('agy conversation deletion is off by default and opt-in by config or enviro
   try {
     const home = { AGENTS_JOBS_HOME: f.home };
     assert.equal(readConfig(home).connectors.agy?.deleteConversations, undefined);
-    writeFileSync(join(f.home, 'config.json'), JSON.stringify({ connectors: { agy: { deleteConversations: true } } }));
+    writeFileSync(
+      join(f.home, 'config.json'),
+      JSON.stringify({ connectors: { agy: { deleteConversations: true } } })
+    );
     assert.equal(readConfig(home).connectors.agy.deleteConversations, true);
-    assert.equal(readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: '0' }).connectors.agy.deleteConversations, false);
-    writeFileSync(join(f.home, 'config.json'), JSON.stringify({ connectors: { agy: { deleteConversations: false } } }));
+    assert.equal(
+      readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: '0' }).connectors.agy
+        .deleteConversations,
+      false
+    );
+    writeFileSync(
+      join(f.home, 'config.json'),
+      JSON.stringify({ connectors: { agy: { deleteConversations: false } } })
+    );
     assert.equal(readConfig(home).connectors.agy.deleteConversations, false);
-    writeFileSync(join(f.home, 'config.json'), JSON.stringify({ connectors: { agy: { deleteConversations: 'false' } } }));
+    writeFileSync(
+      join(f.home, 'config.json'),
+      JSON.stringify({ connectors: { agy: { deleteConversations: 'false' } } })
+    );
     assert.throws(() => readConfig(home), /must be a boolean/);
     writeFileSync(join(f.home, 'config.json'), '{}');
-    assert.equal(readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: '1' }).connectors.agy.deleteConversations, true);
-    assert.throws(() => readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: 'maybe' }), /DELETE_CONVERSATIONS/);
+    assert.equal(
+      readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: '1' }).connectors.agy
+        .deleteConversations,
+      true
+    );
+    assert.throws(
+      () => readConfig({ ...home, AGENTS_JOBS_AGY_DELETE_CONVERSATIONS: 'maybe' }),
+      /DELETE_CONVERSATIONS/
+    );
   } finally {
     f.cleanup();
   }
@@ -130,17 +150,35 @@ test('prune removes every task for a pruned job and keeps tasks for retained job
     const old = Date.now() - 8 * 86400000;
     store.create(meta(f.home, { id: 'old', state: 'completed', finishedAt: old }), 'p');
     store.create(meta(f.home, { id: 'keep', state: 'completed' }), 'p');
-    store.create(meta(f.home, { id: 'reserved', state: 'failed', reserved: true, finishedAt: old }), 'p');
+    store.create(
+      meta(f.home, { id: 'reserved', state: 'failed', reserved: true, finishedAt: old }),
+      'p'
+    );
     const dir = join(f.home, 'tasks');
     mkdirSync(dir);
-    for (const [taskId, jobId] of [['old-launch', 'old'], ['old-follow', 'old'], ['keep-task', 'keep'], ['reserved-task', 'reserved']]) {
+    for (const [taskId, jobId] of [
+      ['old-launch', 'old'],
+      ['old-follow', 'old'],
+      ['keep-task', 'keep'],
+      ['reserved-task', 'reserved'],
+    ]) {
       writeFileSync(join(dir, `${taskId}.json`), JSON.stringify({ taskId, jobId }));
-      writeFileSync(join(dir, `${taskId}.terminal`), JSON.stringify({ taskId, jobId, status: 'completed' }));
+      writeFileSync(
+        join(dir, `${taskId}.terminal`),
+        JSON.stringify({ taskId, jobId, status: 'completed' })
+      );
     }
     store.prune();
-    assert.deepEqual(readdirSync(dir).sort(), ['keep-task.json', 'keep-task.terminal', 'reserved-task.json', 'reserved-task.terminal']);
+    assert.deepEqual(readdirSync(dir).sort(), [
+      'keep-task.json',
+      'keep-task.terminal',
+      'reserved-task.json',
+      'reserved-task.terminal',
+    ]);
     assert.equal(existsSync(store.dir('reserved')), true);
-  } finally { f.cleanup(); }
+  } finally {
+    f.cleanup();
+  }
 });
 
 test('prune removes stale terminal-marker staging files and keeps fresh ones', () => {
@@ -157,7 +195,9 @@ test('prune removes stale terminal-marker staging files and keeps fresh ones', (
     utimesSync(join(dir, stale), old, old);
     store.prune();
     assert.deepEqual(readdirSync(dir), [fresh]);
-  } finally { f.cleanup(); }
+  } finally {
+    f.cleanup();
+  }
 });
 
 test('paged reads preserve UTF-8 across stream chunks and bound returned characters', async () => {
@@ -207,13 +247,37 @@ test('exclusive lock serializes contenders and reclaims a dead or reused PID', a
 });
 test('explicit failure reasons outrank auth text and auth fallback matches whole words', async () => {
   const { failureReason } = await import('./store.js');
-  const cases = { usage_limit: 'quota_exhausted', timeout: 'timeout', cancelled: 'cancelled', stalled: 'stalled', 'kill-failed': 'kill_failed', owner_gone: 'lost', superseded: 'superseded' };
+  const cases = {
+    usage_limit: 'quota_exhausted',
+    timeout: 'timeout',
+    cancelled: 'cancelled',
+    stalled: 'stalled',
+    'kill-failed': 'kill_failed',
+    owner_gone: 'lost',
+    superseded: 'superseded',
+  };
   for (const [reason, expected] of Object.entries(cases))
-    assert.equal(failureReason(meta('unused', { state: 'failed', reason, error: 'API key usage limit; logging author designing' })), expected);
+    assert.equal(
+      failureReason(
+        meta('unused', {
+          state: 'failed',
+          reason,
+          error: 'API key usage limit; logging author designing',
+        })
+      ),
+      expected
+    );
   assert.equal(failureReason(meta('unused', { state: 'lost', error: 'auth error' })), 'lost');
   for (const error of ['logging', 'author', 'designing', 'assigning'])
     assert.equal(failureReason(meta('unused', { state: 'failed', error })), 'cli_error');
-  for (const error of ['Please sign in', 'login failed', 'authentication failed', 'unauthorized', 'API key missing', 'auth failed'])
+  for (const error of [
+    'Please sign in',
+    'login failed',
+    'authentication failed',
+    'unauthorized',
+    'API key missing',
+    'auth failed',
+  ])
     assert.equal(failureReason(meta('unused', { state: 'failed', error })), 'auth');
 });
 
@@ -232,9 +296,17 @@ test('list survives a job that disappears, is briefly locked, or is corrupt mid-
     };
     // A record that stays locked may be a running job, so the scan fails instead of hiding it.
     const locked = new JobStore(f.home);
-    locked.get = () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); };
+    locked.get = () => {
+      throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+    };
     assert.throws(() => locked.list(), /locked/);
-    assert.deepEqual(store.list().map(job => job.id).sort(), ['busy', 'fine']);
+    assert.deepEqual(
+      store
+        .list()
+        .map(job => job.id)
+        .sort(),
+      ['busy', 'fine']
+    );
   } finally {
     f.cleanup();
   }
@@ -265,8 +337,13 @@ test('a case-variant job id is unknown even where the filesystem is case-insensi
   const f = fixture();
   try {
     const store = new JobStore(f.home);
-    store.create(meta(f.home, { id: 'abcdef12-0000-4000-8000-000000000001', state: 'running' }), 'p');
-    assert.throws(() => store.get('ABCDEF12-0000-4000-8000-000000000001'), { reason: 'unknown_job' });
+    store.create(
+      meta(f.home, { id: 'abcdef12-0000-4000-8000-000000000001', state: 'running' }),
+      'p'
+    );
+    assert.throws(() => store.get('ABCDEF12-0000-4000-8000-000000000001'), {
+      reason: 'unknown_job',
+    });
     assert.equal(store.get('abcdef12-0000-4000-8000-000000000001').state, 'running');
   } finally {
     f.cleanup();

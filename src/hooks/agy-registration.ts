@@ -7,7 +7,9 @@ export const agyHooksPath = () =>
   resolve(process.env.AGY_HOOKS_CONFIG_PATH || join(homedir(), '.gemini', 'config', 'hooks.json'));
 /** Stable shim outside the checkout, so rebuilding or deleting dist never breaks the registered command. */
 export const agyShimPath = () =>
-  resolve(process.env.AGY_HOOKS_SHIM_PATH || join(homedir(), '.agents-jobs', 'hooks', 'agy-pretool.mjs'));
+  resolve(
+    process.env.AGY_HOOKS_SHIM_PATH || join(homedir(), '.agents-jobs', 'hooks', 'agy-pretool.mjs')
+  );
 /**
  * agy runs Windows hooks through cmd /c and mangles quoted paths, so Windows registers the
  * installer's .cmd launcher by a path relative to hooks.json (the hook's working directory).
@@ -59,7 +61,12 @@ function parsePosixCommand(command: string): [string, string] | undefined {
         i++;
         while (i < command.length && command[i] !== '"') {
           if (command[i] === '$' || command[i] === '`') return undefined;
-          if (command[i] === '\\' && i + 1 < command.length && ['"', '\\', '$', '`'].includes(command[i + 1])) i++;
+          if (
+            command[i] === '\\' &&
+            i + 1 < command.length &&
+            ['"', '\\', '$', '`'].includes(command[i + 1])
+          )
+            i++;
           token += command[i++];
         }
         if (i >= command.length) return undefined;
@@ -101,12 +108,20 @@ function isManagedNode(
   // Only the version managers' own roots count, as given and as resolved (a symlinked home or tmp).
   const home = env.HOME || homedir();
   const roots = (dirs: Array<string | undefined>) =>
-    dirs.filter((dir): dir is string => !!dir).flatMap(dir => {
-      const base = resolve(dir);
-      let real = base;
-      try { real = realpathSync(base); } catch { /* Missing root: nothing under it resolves either. */ }
-      return [...new Set([base, real])].map(path => path.replace(/\\/g, '/').replace(/\/+$/, '') + '/');
-    });
+    dirs
+      .filter((dir): dir is string => !!dir)
+      .flatMap(dir => {
+        const base = resolve(dir);
+        let real = base;
+        try {
+          real = realpathSync(base);
+        } catch {
+          /* Missing root: nothing under it resolves either. */
+        }
+        return [...new Set([base, real])].map(
+          path => path.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
+        );
+      });
   const within = (file: string, bases: string[], layout: RegExp) =>
     bases.some(base => file.startsWith(base) && layout.test(file.slice(base.length)));
   const fnmRoots = roots([

@@ -20,5 +20,7 @@ export function toolErrorResult(toolName: string, error: unknown): CallToolResul
 
 /** For task-augmented calls, which fail as JSON-RPC errors: a JobError keeps its code, with `reason` in `data`. */
 export function toMcpError(error: unknown): unknown {
-  return error instanceof JobError ? new McpError(error.code, error.message, { reason: error.reason }) : error;
+  return error instanceof JobError
+    ? new McpError(error.code, error.message, { reason: error.reason })
+    : error;
 }

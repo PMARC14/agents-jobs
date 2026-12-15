@@ -6,7 +6,14 @@ import { AgyCommandBuilder, AgyEffort } from './agyCommandBuilder.js';
 import { executeCommand } from '../../server/commandExecutor.js';
 import { fetchModels } from './modelList.js';
 import type { UsageCacheOptions } from '../../jobs/usage-cache.js';
-import { AGY_ENV_PASSTHROUGH, AGY_NO_AUTO_UPDATE, CLI, DEFAULT_MODEL, MODELS, REVIEW_MODEL } from './constants.js';
+import {
+  AGY_ENV_PASSTHROUGH,
+  AGY_NO_AUTO_UPDATE,
+  CLI,
+  DEFAULT_MODEL,
+  MODELS,
+  REVIEW_MODEL,
+} from './constants.js';
 import { startupUsageIntervals } from '../../jobs/config.js';
 import { workerEnv } from '../../jobs/worker-env.js';
 import { agyHooksPath, requireAgyHook } from '../../hooks/agy-registration.js';
@@ -27,9 +34,10 @@ function usagePool(short: string, models: string[]): UsagePoolSource {
     cache: 'agy',
     models,
     windows: ['5h', 'weekly'],
-    window: (parsed, key) => Array.isArray(parsed.groups)
-      ? parsed.groups.find((group: UsageGroup | null) => group?.short === short)?.[key]
-      : undefined,
+    window: (parsed, key) =>
+      Array.isArray(parsed.groups)
+        ? parsed.groups.find((group: UsageGroup | null) => group?.short === short)?.[key]
+        : undefined,
   };
 }
 
@@ -66,7 +74,11 @@ export class AgyConnector implements Connector {
     'agy-gemini': usagePool('gem', ['gemini-*']),
     'agy-claude-gpt': usagePool('3p', ['claude-*', 'gpt-*']),
   };
-  readonly capabilities = { steering: 'next-turn', approvals: 'experimental', resume: true } as const;
+  readonly capabilities = {
+    steering: 'next-turn',
+    approvals: 'experimental',
+    resume: true,
+  } as const;
   /** The approval hook writes the mailbox. */
   readonly approvalMailbox = true;
   readonly defaultTransport = 'exec' as const;
@@ -113,15 +125,24 @@ export class AgyConnector implements Connector {
   forgetSession(sessionId: string): void {
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return;
     for (const path of [
-      ...['', '-wal', '-shm', '-journal'].map(suffix => join(this.dataDir, 'conversations', `${sessionId}.db${suffix}`)),
+      ...['', '-wal', '-shm', '-journal'].map(suffix =>
+        join(this.dataDir, 'conversations', `${sessionId}.db${suffix}`)
+      ),
       join(this.dataDir, 'brain', sessionId),
     ]) {
-      try { rmSync(path, { recursive: true, force: true }); } catch { /* In use or gone: best effort. */ }
+      try {
+        rmSync(path, { recursive: true, force: true });
+      } catch {
+        /* In use or gone: best effort. */
+      }
     }
   }
 
   normalizeOptions({ model = this.defaultModel, effort }: Pick<JobSpec, 'model' | 'effort'>) {
-    return { model: effort ? model.replace(/-(?:low|medium|high|xhigh|max)$/i, '') : model, effort };
+    return {
+      model: effort ? model.replace(/-(?:low|medium|high|xhigh|max)$/i, '') : model,
+      effort,
+    };
   }
 
   quotaPauseScope(model = this.defaultModel): string {
@@ -133,7 +154,9 @@ export class AgyConnector implements Connector {
   }
 
   /** The hook enforces approvals, and keeps read jobs off the user's other MCP servers. */
-  validateLaunch(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>) {
+  validateLaunch(
+    job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>
+  ) {
     if (job.approvals === 'on-request' || (job.mode === 'read' && this.hasUserMcpServers()))
       requireAgyHook(this.hooksConfigPath ?? agyHooksPath(), job.approvalTimeoutMin ?? 30);
   }
@@ -142,7 +165,9 @@ export class AgyConnector implements Connector {
   private hasUserMcpServers(): boolean {
     try {
       const config = JSON.parse(readFileSync(this.mcpConfigPath, 'utf8').replace(/^﻿/, ''));
-      return Object.keys(config?.mcpServers ?? {}).some(name => name !== 'agents' && name !== 'agent_bridge');
+      return Object.keys(config?.mcpServers ?? {}).some(
+        name => name !== 'agents' && name !== 'agent_bridge'
+      );
     } catch (error) {
       // Only a missing config means no servers; one agy reads but JSON.parse rejects still counts.
       return (error as NodeJS.ErrnoException).code !== 'ENOENT';
@@ -163,7 +188,9 @@ export class AgyConnector implements Connector {
     let version = this.cachedVersion;
     if (!version || now - this.versionTimestamp >= ttl) {
       try {
-        version = (await this.executeCmd(CLI.COMMANDS.AGY, ['--version'], undefined, 5000, agyUsageEnv())).trim();
+        version = (
+          await this.executeCmd(CLI.COMMANDS.AGY, ['--version'], undefined, 5000, agyUsageEnv())
+        ).trim();
         this.cachedVersion = version;
         this.versionTimestamp = now;
       } catch {
@@ -224,9 +251,10 @@ export class AgyConnector implements Connector {
   build(job: JobSpec): ReturnType<Connector['build']> & { env: NodeJS.ProcessEnv } {
     this.validateLaunch(job);
     // The bridge offers search_files to read jobs only.
-    const search = job.mode === 'read'
-      ? ' To search file contents, call `search_files` on the `agent_bridge` server (a regular expression, with optional `path` and `glob`).'
-      : '';
+    const search =
+      job.mode === 'read'
+        ? ' To search file contents, call `search_files` on the `agent_bridge` server (a regular expression, with optional `path` and `glob`).'
+        : '';
     const prompt = this.bridgeInstalled()
       ? `If you need a decision or information from the orchestrator, call \`ask_orchestrator\`; use \`report_progress\` for milestone notes.${search}\n\n${job.prompt}`
       : job.prompt;
@@ -247,7 +275,11 @@ export class AgyConnector implements Connector {
       stdinPlan: built.stdinPlan,
       env: workerEnv(
         process.env,
-        { ...AGY_NO_AUTO_UPDATE, AGENT_JOB_ID: job.id, AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))) },
+        {
+          ...AGY_NO_AUTO_UPDATE,
+          AGENT_JOB_ID: job.id,
+          AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))),
+        },
         undefined,
         AGY_ENV_PASSTHROUGH
       ),
@@ -255,11 +287,16 @@ export class AgyConnector implements Connector {
   }
 
   activity(event: unknown): string | undefined {
-    const data = event as { event?: unknown; step_update?: { tool_name?: unknown }; result?: { response?: unknown } } | null;
+    const data = event as {
+      event?: unknown;
+      step_update?: { tool_name?: unknown };
+      result?: { response?: unknown };
+    } | null;
     const tool = data?.step_update?.tool_name;
     if (data?.event === 'step_update' && typeof tool === 'string' && tool) return `tool: ${tool}`;
     const response = data?.result?.response;
-    if (data?.event === 'result' && typeof response === 'string') return response.trim() || undefined;
+    if (data?.event === 'result' && typeof response === 'string')
+      return response.trim() || undefined;
   }
 
   parse(line: string, stream: 'stdout' | 'stderr'): JobEvent | null {
@@ -313,11 +350,23 @@ export class AgyConnector implements Connector {
     }
     if (data.event === 'step_update') {
       const message = data.step_update?.tool_info?.error?.message;
-      if (typeof message === 'string' && QUOTA_PATTERN.test(message)) return quotaEvent(message, new Date(this.now()));
+      if (typeof message === 'string' && QUOTA_PATTERN.test(message))
+        return quotaEvent(message, new Date(this.now()));
       if (data.step_update?.step_type !== 'tool') return null;
       const step = data.step_update;
-      const conversationId = typeof step.conversation_id === 'string' ? step.conversation_id : typeof data.conversation_id === 'string' ? data.conversation_id : '';
-      return { toolStep: { conversationId, stepIdx: typeof step.step_index === 'number' ? step.step_index : -1, state: typeof step.state === 'string' ? step.state : undefined } };
+      const conversationId =
+        typeof step.conversation_id === 'string'
+          ? step.conversation_id
+          : typeof data.conversation_id === 'string'
+            ? data.conversation_id
+            : '';
+      return {
+        toolStep: {
+          conversationId,
+          stepIdx: typeof step.step_index === 'number' ? step.step_index : -1,
+          state: typeof step.state === 'string' ? step.state : undefined,
+        },
+      };
     }
     if (data.event !== 'result' || !data.result) return null;
     const result = data.result;
@@ -331,7 +380,8 @@ export class AgyConnector implements Connector {
         : typeof result.error?.message === 'string'
           ? result.error.message
           : undefined;
-    if (errorText && QUOTA_PATTERN.test(errorText)) return { ...event, ...quotaEvent(errorText, new Date(this.now())) };
+    if (errorText && QUOTA_PATTERN.test(errorText))
+      return { ...event, ...quotaEvent(errorText, new Date(this.now())) };
     if (failed || errorText) {
       event.error = errorText ?? (response || `agy status ${result.status}`);
     } else if (response) {

@@ -238,10 +238,13 @@ async function executeOnce(
         }
         return;
       }
-      if (isTimeout) Logger.warn(`Process timeout after ${timeoutMs}ms, stopping its process group`);
+      if (isTimeout)
+        Logger.warn(`Process timeout after ${timeoutMs}ms, stopping its process group`);
       if (groupStopping) return;
       groupStopping = true;
-      void terminateHelper(childProcess).then(() => settle(childProcess.exitCode, childProcess.signalCode));
+      void terminateHelper(childProcess).then(() =>
+        settle(childProcess.exitCode, childProcess.signalCode)
+      );
     };
 
     const timeoutId = setTimeout(() => terminate(true), timeoutMs || 600000);

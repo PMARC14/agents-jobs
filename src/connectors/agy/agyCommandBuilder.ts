@@ -189,9 +189,20 @@ export class AgyCommandBuilder {
       // The hook is the deny gate. Read mode never gets here: it keeps its read-only set below. Print mode cannot prompt for permissions.
       args.push(CLI.FLAGS.MODE, 'accept-edits');
       if (mode === 'write') args.push(CLI.FLAGS.SANDBOX);
-      args.push('--settings', JSON.stringify({
-        permissions: { allow: [...FILE_READ_PERMISSIONS, 'write_file(*)', 'edit_file(*)', 'command(*)', 'mcp(*)'] },
-      }));
+      args.push(
+        '--settings',
+        JSON.stringify({
+          permissions: {
+            allow: [
+              ...FILE_READ_PERMISSIONS,
+              'write_file(*)',
+              'edit_file(*)',
+              'command(*)',
+              'mcp(*)',
+            ],
+          },
+        })
+      );
     } else if (mode === 'write' || mode === 'trusted') {
       args.push(CLI.FLAGS.MODE, 'accept-edits');
       if (mode === 'write') args.push(CLI.FLAGS.SANDBOX);

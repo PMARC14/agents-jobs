@@ -56,12 +56,20 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
         updatedAt: Date.now(),
       };
       store.create(job, 'fake selftest');
-      return { jobId: id, state: job.state, capabilities: { steering: 'mid-turn', approvals: 'none', resume: true }, warning: 'fake launch warning', advisory: { fake: true } };
+      return {
+        jobId: id,
+        state: job.state,
+        capabilities: { steering: 'mid-turn', approvals: 'none', resume: true },
+        warning: 'fake launch warning',
+        advisory: { fake: true },
+      };
     },
     async result(id: string) {
       return { jobId: id, state: store.get(id).state, final: 'fake selftest result' };
     },
-    async message(jobId: string) { return { delivered: 'mid-turn' as const, jobId }; },
+    async message(jobId: string) {
+      return { delivered: 'mid-turn' as const, jobId };
+    },
     async cancel(id: string) {
       store.write({ ...store.get(id), state: 'killed' });
     },
@@ -149,7 +157,12 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
       arguments: { prompt: 'fake selftest', cwd: home },
     });
     clientCreateTask.parse(created);
-    if (created.capabilities?.steering !== 'mid-turn' || created.warning !== 'fake launch warning' || !created.advisory?.fake) throw new Error('missing launch context');
+    if (
+      created.capabilities?.steering !== 'mid-turn' ||
+      created.warning !== 'fake launch warning' ||
+      !created.advisory?.fake
+    )
+      throw new Error('missing launch context');
     clientAgentTaskMeta.parse(created._meta['com.anthropic/agent-task']);
     return created.taskId as string;
   };
@@ -159,12 +172,17 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
       taskId = await start();
     });
     await check('task-augmented steer', async () => {
-      const created = await rpc('tools/call', { name: 'agent_message', arguments: { jobId: taskId, message: 'fake steer' } });
+      const created = await rpc('tools/call', {
+        name: 'agent_message',
+        arguments: { jobId: taskId, message: 'fake steer' },
+      });
       clientCreateTask.parse(created);
-      if (created.status !== 'completed') throw new Error('steer acknowledgement task must be complete');
+      if (created.status !== 'completed')
+        throw new Error('steer acknowledgement task must be complete');
       const result = await rpc('tasks/result', { taskId: created.taskId });
       CallToolResultSchema.parse(result);
-      if (JSON.parse(result.content[0].text).delivered !== 'mid-turn') throw new Error('missing steer acknowledgement');
+      if (JSON.parse(result.content[0].text).delivered !== 'mid-turn')
+        throw new Error('missing steer acknowledgement');
     });
     await check('get working', async () => {
       clientTaskGet.parse(await rpc('tasks/get', { taskId }));

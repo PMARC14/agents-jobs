@@ -49,7 +49,18 @@ export interface JobSpec {
   commits?: boolean;
 }
 
-export type FailureReason = 'quota_exhausted' | 'timeout' | 'cancelled' | 'stalled' | 'auth' | 'cli_error' | 'kill_failed' | 'lost' | 'superseded' | 'verify_failed' | 'approval_hook_inactive';
+export type FailureReason =
+  | 'quota_exhausted'
+  | 'timeout'
+  | 'cancelled'
+  | 'stalled'
+  | 'auth'
+  | 'cli_error'
+  | 'kill_failed'
+  | 'lost'
+  | 'superseded'
+  | 'verify_failed'
+  | 'approval_hook_inactive';
 
 export interface ConnectorCapabilities {
   steering: 'mid-turn' | 'next-turn' | 'none';
@@ -67,7 +78,13 @@ export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   progressNote?: string;
   pendingApproval?: { id: string | number; kind: string; summary: string; requestedAt: number };
   approvalReason?: 'approval_timeout';
-  verify?: { command: string; exitCode: number | null; passed: boolean; durationSec: number; timedOut: boolean };
+  verify?: {
+    command: string;
+    exitCode: number | null;
+    passed: boolean;
+    durationSec: number;
+    timedOut: boolean;
+  };
   state: JobState;
   stalled?: boolean;
   stalledSince?: number;
@@ -127,10 +144,16 @@ export interface UsagePoolSource {
   readonly models?: readonly string[];
   readonly windows?: readonly string[];
   /** Flat snapshots need no selector. */
-  window?(parsed: any, key: 'fiveHour' | 'weekly'): { usedPercent: number; resetsAt: number } | undefined;
+  window?(
+    parsed: any,
+    key: 'fiveHour' | 'weekly'
+  ): { usedPercent: number; resetsAt: number } | undefined;
 }
 
-export type UsagePoolLookup = ReadonlyMap<string, UsagePoolSource & { readonly connectorId: string }>;
+export type UsagePoolLookup = ReadonlyMap<
+  string,
+  UsagePoolSource & { readonly connectorId: string }
+>;
 
 export interface Connector {
   id: string;
@@ -142,7 +165,9 @@ export interface Connector {
   readonly requiresResult?: boolean;
   capabilitiesFor?(job: Pick<JobSpec, 'transport'>): ConnectorCapabilities;
   normalizeOptions?(options: Pick<JobSpec, 'model' | 'effort'>): Pick<JobSpec, 'model' | 'effort'>;
-  validateLaunch?(job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>): void;
+  validateLaunch?(
+    job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>
+  ): void;
   readonly unsupportedOptions?: Record<string, readonly unknown[]>;
   /** The connector has no OS sandbox, so `write` runs shell commands unsandboxed (like `trusted`). */
   readonly unsandboxedWrite?: boolean;
@@ -173,7 +198,13 @@ export interface Connector {
   activity?(event: unknown): string | undefined;
   /** Asynchronous preflight run after reserving the job and releasing the machine lock. */
   prepare?(job: Omit<JobSpec, 'prompt'>, signal?: AbortSignal): Promise<void>;
-  build(job: JobSpec): { exe: string; args: string[]; stdin: string; stdinPlan?: StdinPlan; env?: NodeJS.ProcessEnv };
+  build(job: JobSpec): {
+    exe: string;
+    args: string[];
+    stdin: string;
+    stdinPlan?: StdinPlan;
+    env?: NodeJS.ProcessEnv;
+  };
   parse(line: string, stream: 'stdout' | 'stderr'): JobEvent | null;
   sandboxDirs(job: JobSpec): string[];
   /** Interactive CLI command that continues a native session; run it in the job's cwd. */
@@ -188,5 +219,4 @@ export interface Connector {
    * answered by a committed decision) rather than the worker process (`RunningProcess.respond`).
    */
   readonly approvalMailbox?: boolean;
-
 }
