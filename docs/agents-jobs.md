@@ -11,6 +11,7 @@
 - [Capabilities](#capabilities)
 - [Messages and input](#messages-and-input)
 - [Tasks and progress](#tasks-and-progress)
+- [Resources](#resources)
 - [Store and configuration](#store-and-configuration)
 - [Scheduling](#scheduling)
 - [Hand-offs](#hand-offs)
@@ -205,6 +206,26 @@ Clients without MCP Tasks support (for example agy, plain Codex CLI and most oth
 `agent_answer` sent through a server that does not own the job returns once the owner has cleared the question or approval (up to 2 s), so a following `agent_follow` cannot receive it again.
 
 Polling pattern: launch with `wait: false`, keep the `jobId`, then call `agent_follow` with `maxWaitSec` below the client's tool timeout (or `agent_status`) until the state is final, and read it with `agent_result`. `agent_follow` returns `timedOut: true` when the window passes with no event, so repeat it. Cancelling or timing out a follow never stops the job.
+
+## Resources
+
+The server also offers read-only MCP resources over saved job files, for clients that browse resources. `agent_read` stays the way to page full output.
+
+| URI                               | Content                                                                                 |
+| --------------------------------- | --------------------------------------------------------------------------------------- |
+| `agents://jobs`                   | JSON status of the 25 most recent jobs.                                                 |
+| `agents://jobs/{id}/status`       | JSON: state, reason, mode, model, times, `seq`, verify result. No prompt or error text. |
+| `agents://jobs/{id}/final`        | Final answer.                                                                           |
+| `agents://jobs/{id}/stat`         | The saved `stat.txt` (numstat), or derived from the patch for older jobs.               |
+| `agents://jobs/{id}/patch`        | Saved patch.                                                                            |
+| `agents://jobs/{id}/patch/{file}` | One file of the patch; `file` is percent-encoded and matched against the patch headers. |
+
+- `resources/list` offers the 25 newest jobs (their status, plus `final`, `stat` and `patch` when not empty) in pages of 50. Templates cover older jobs.
+- Prompts, stdout, stderr, reasoning and notes are not resources.
+- Each read returns at most 65,536 characters; a longer one ends with a footer naming the `agent_read` call for the rest. Binary patch hunks become one `Binary file <path> changed (new size <n> bytes)` line, as in `agent_read`. A patch over 64 MiB is refused with a pointer to `agent_read`.
+- Results carry `ttlMs: 0` and `cacheScope: 'private'` in both protocol dialects.
+- URIs follow a fixed grammar. The id passes the store's id check and must match the job's id exactly (case included); `file` is compared only with names parsed from the patch, never used as a path.
+- A read never collects a job, marks output collected or claims a watch event. There are no subscriptions and no `listChanged`; poll with `agent_status` or `agent_follow`.
 
 ## Store and configuration
 

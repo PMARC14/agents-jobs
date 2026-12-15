@@ -25,6 +25,7 @@ Changes since the fork:
 - Reliability: job slots stay reserved until a worker's process tree is confirmed gone; helper timeouts on Linux and macOS stop the helper's whole process group; quota pauses, hand-offs, retries and cross-server approvals, stops and task results are race-free under concurrent servers (deterministic concurrency tests).
 - CI: Linux lint, format check, build, POSIX tests and pack on pull requests; the Windows test suite runs on request.
 - Upgrading: servers still running older code do not write the task `.terminal` marker, so during a rolling upgrade old and new servers are not serialized against each other; restart them together.
+- Resources: read-only `agents://jobs` MCP resources (status, final, stat, patch, patch/{file}) for the 25 most recent jobs; capped at 65,536 characters, binary hunks summarized, private and uncached, no subscriptions.
 - Package contents: tests, test helpers, source maps and type declarations are not published.
 
 ## Versioning

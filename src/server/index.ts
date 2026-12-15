@@ -27,6 +27,7 @@ import {
 import { ProgressReporter } from './progress.js';
 import { executeJobWatch, needsJobWatch } from './job-watch-progress.js';
 import { registerMcpTasks, TaskStdioTransport, taskCapabilities } from './mcp-tasks.js';
+import { registerResources } from './resources.js';
 import { toolErrorResult } from './errors.js';
 import { JobError } from '../jobs/errors.js';
 import { hiddenForCurrentClient, setClientName } from './self-connector.js';
@@ -34,6 +35,7 @@ import { hiddenForCurrentClient, setClientName } from './self-connector.js';
 const capabilities = {
   tools: {},
   logging: {},
+  resources: {},
   tasks: taskCapabilities,
 };
 
@@ -63,6 +65,8 @@ const mcpTasks = registerMcpTasks(
     capabilities,
   }
 );
+
+registerResources(server, Object.values(jobManagers)[0]!.store);
 
 function startProgressUpdates(operationName: string, progressToken?: string | number) {
   // Per-request state

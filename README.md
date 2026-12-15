@@ -8,7 +8,7 @@
 | agy       | `agy_agent`    | `agy_usage`    |
 | Claude    | `claude_agent` | `claude_usage` |
 
-Shared tools manage any job by `jobId`: `agent_status`, `agent_result`, `agent_follow`, `agent_message` (steers or resumes), `agent_answer`, `agent_stop`, `agent_list`, `agent_read`, `agent_retry`, `agent_collect`. Also `health`, `selftest` and `debug_log`.
+Shared tools manage any job by `jobId`: `agent_status`, `agent_result`, `agent_follow`, `agent_message` (steers or resumes), `agent_answer`, `agent_stop`, `agent_list`, `agent_read`, `agent_retry`, `agent_collect`. Also `health`, `selftest` and `debug_log`. Read-only `agents://jobs` MCP resources expose recent job status, final answers and patches (see [docs](docs/agents-jobs.md#resources)).
 
 ## Requirements
 
