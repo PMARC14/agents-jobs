@@ -17,6 +17,7 @@ Changes since the fork:
 - agy hooks and bridge installers (`scripts/install-agy-hooks.sh`, `scripts/install-agy-bridge.sh`) with uninstall support.
 - MCP tasks support, structured tool errors with stable reasons, and an optional `claude/channel` wake.
 - The server hides a client's own connector from its tool list.
+- The `com.anthropic/agent-task` task metadata goes only to Claude Code, `tasks/list` starts no watchers, and `selftest` covers `wait: false`.
 - Redaction of secrets in the traffic log and bounded, root-confined `search_files` for bridged workers.
 - Updated Codex CLI compatibility and model catalog; dropped removed model names and approval policies.
 - Renamed to `agents-jobs`: package, state home, `AGENTS_JOBS_*` variables and hook names.

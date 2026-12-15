@@ -70,6 +70,9 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
     async message(jobId: string) {
       return { delivered: 'mid-turn' as const, jobId };
     },
+    async watch(jobId: string) {
+      return { event: 'stopped', jobId, state: store.get(jobId).state };
+    },
     async cancel(id: string) {
       store.write({ ...store.get(id), state: 'killed' });
     },
@@ -110,7 +113,7 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
     registry
   );
   server.setRequestHandler(CallToolRequestSchema, request =>
-    tasks.call(request.params.name, request.params.arguments)
+    tasks.call(request.params.name, request.params.arguments, request.params._meta)
   );
   const transport = new TaskStdioTransport(prefix, log, input, output);
   const rpc = (method: string, params: object = {}) =>
@@ -134,6 +137,7 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
             ...params,
             _meta: {
               'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL,
+              'io.modelcontextprotocol/clientInfo': { name: 'claude-code', version: '2' },
               'io.modelcontextprotocol/clientCapabilities': {
                 extensions: { [TASK_EXTENSION]: {} },
               },
@@ -170,6 +174,22 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
     await server.connect(transport);
     await check('start', async () => {
       taskId = await start();
+    });
+    // Clients without Tasks: a plain launch with wait: false returns at once, and follow still works.
+    await check('wait:false launch and follow', async () => {
+      const tool = (name: string) => registry.find(entry => entry.name === name)!;
+      const launched = JSON.parse(
+        String(
+          await tool(`${prefix}_agent`).execute({ prompt: 'fake selftest', cwd: home, wait: false })
+        )
+      );
+      if (!launched.jobId || launched.state !== 'running')
+        throw new Error('wait:false launch must return jobId and state');
+      const followed = JSON.parse(
+        String(await tool('agent_follow').execute({ jobId: launched.jobId }))
+      );
+      if (followed.jobId !== launched.jobId || followed.event !== 'stopped')
+        throw new Error('follow did not report the job');
     });
     await check('task-augmented steer', async () => {
       const created = await rpc('tools/call', {
