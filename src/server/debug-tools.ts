@@ -175,8 +175,10 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
     await check('start', async () => {
       taskId = await start();
     });
-    // Clients without Tasks: a plain launch with wait: false returns at once, and follow still works.
-    await check('wait:false launch and follow', async () => {
+    // Clients without Tasks: plain (non-task) launch and follow through the tool handlers. wait is dropped
+    // there; the wait:false return itself lives in executeJobWatch, which resolves tools from the global
+    // registry and so cannot run against these fake tools (see wait-false.test.ts).
+    await check('plain launch and follow', async () => {
       const tool = (name: string) => registry.find(entry => entry.name === name)!;
       const launched = JSON.parse(
         String(

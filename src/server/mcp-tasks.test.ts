@@ -930,6 +930,24 @@ for (const prefix of ['codex', 'agy']) {
       }
     });
 
+  for (const client of ['claude-code', 'raw-task-test'])
+    test(`${prefix}: legacy task-augmented calls get agent-task metadata only from Claude Code (${client})`, async () => {
+      const s = await setup(undefined, 'legacy', { client });
+      try {
+        const meta = (
+          await s.raw('tools/call', {
+            name: `${prefix}_agent`,
+            arguments: { cwd: s.f.home, prompt: JSON.stringify({ waitMs: 10 }) },
+            task: {},
+          })
+        ).result._meta;
+        assert.equal(meta?.['com.anthropic/agent-task'] !== undefined, client === 'claude-code');
+      } finally {
+        await s.cleanup();
+        s.f.cleanup();
+      }
+    });
+
   test(`${prefix}: task reads skip working and completed records whose jobs are missing`, async () => {
     const s = await setup(undefined, 'modern');
     try {
