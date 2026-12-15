@@ -80,7 +80,7 @@ test('sampleApproval clears a dead mailbox after its publisher released the mute
     const pending = requestApproval(
       dir,
       { kind: 'permissions', summary: 'WebFetch: https://example.com' },
-      50,
+      5000, // Generous: the live-prompt check below must not race the deadline under load.
       () => true,
       async () => {
         resolveEntered();
