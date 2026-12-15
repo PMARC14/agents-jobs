@@ -1385,7 +1385,12 @@ export class JobManager {
       } catch {
         /* Swept already. */
       }
-      if (ack.status === 'mismatch') throw new Error('No pending approval for this running job');
+      if (ack.status === 'mismatch')
+        throw new Error(
+          body.kind === 'steer'
+            ? 'The owning server runs an older version that cannot take steers from another server; restart the servers together'
+            : 'No pending approval for this running job'
+        );
       if (ack.status === 'error')
         throw new Error(`The owning server could not apply the request: ${ack.error ?? 'failed'}`);
       return ack;
