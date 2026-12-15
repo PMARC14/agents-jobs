@@ -27,6 +27,7 @@ export const files = {
   stderr: 'stderr',
   final: 'final.txt',
   patch: 'patch.diff',
+  stat: 'stat.txt',
   verify: 'verify',
   reasoning: 'reasoning',
   notes: 'notes.ndjson',
@@ -363,6 +364,18 @@ export class JobStore {
       total += part.length;
     }
     return { text, offset, nextOffset: Math.min(offset + text.length, total), total, path };
+  }
+
+  /** Pages an in-memory string with the same shape as `page`. */
+  pageText(text: string, offset: number, limit: number, path: string) {
+    const part = text.slice(offset, offset + limit);
+    return {
+      text: part,
+      offset,
+      nextOffset: Math.min(offset + part.length, text.length),
+      total: text.length,
+      path,
+    };
   }
 
   tail(

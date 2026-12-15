@@ -17,6 +17,7 @@ import { readConfig } from './config.js';
 import { atomicWrite } from './store.js';
 import { mkdirPrivate } from './private-fs.js';
 import type { Worktree } from './connector.js';
+import { filesFromPatch, parseNumstat, type PatchFile } from './patch-view.js';
 
 const STRIP_GIT_ENV =
   /^(?:GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_EXTERNAL_DIFF|GIT_CONFIG.*)$/i;
@@ -367,6 +368,8 @@ export async function createWorktree(
   };
 }
 
+const MAX_FILES = 200;
+
 export async function collectWorktree(
   worktree: Worktree,
   patchPath: string,
@@ -381,7 +384,9 @@ export async function collectWorktree(
   let worktreeGroup: Awaited<ReturnType<typeof gitGroup>> | undefined;
   let raw: Buffer;
   let stat: string;
+  let fileList: PatchFile[] | undefined;
   let gitDirTampered = false;
+  const filesPath = join(dirname(patchPath), 'files.json');
   if (previousRemoval) {
     // A failed Git removal may already have deleted tracked files, or even .git.
     // The durable marker also protects retries after a server restart.
@@ -390,6 +395,11 @@ export async function collectWorktree(
     stat = marker.stat;
     snapshot = marker.snapshot;
     gitDirTampered = Boolean(marker.gitDirTampered);
+    try {
+      fileList = JSON.parse(readFileSync(filesPath, 'utf8')) as PatchFile[];
+    } catch {
+      /* Collected before files.json existed; derived from the patch below. */
+    }
   } else {
     gitDirTampered = !verifyWorktreeGitFile(worktree.path, gitDir);
     worktreeGroup = await gitGroup(worktree.path, home, {
@@ -417,8 +427,30 @@ export async function collectWorktree(
       '--cached',
       worktree.baseSha
     );
+    // Viewer data is best effort: a failure here must not fail a collect whose patch is already saved.
+    try {
+      fileList = parseNumstat(
+        (
+          await worktreeGroup.buffer(
+            worktree.path,
+            'diff',
+            '--no-ext-diff',
+            '--no-textconv',
+            '--numstat',
+            '-z',
+            '--cached',
+            worktree.baseSha
+          )
+        ).toString('utf8')
+      );
+    } catch {
+      fileList = undefined;
+    }
+    atomicWrite(join(dirname(patchPath), 'stat.txt'), stat);
+    if (fileList) atomicWrite(filesPath, JSON.stringify(fileList));
   }
   const patch = raw.toString('utf8').trimEnd();
+  const allFiles = fileList ?? filesFromPatch(patch);
   let removalError: string | undefined;
   if (remove !== 'none') {
     try {
@@ -463,6 +495,9 @@ export async function collectWorktree(
     patch: patch.slice(0, 20000),
     truncated: patch.length > 20000,
     patchPath,
+    files: allFiles.slice(0, MAX_FILES),
+    fileCount: allFiles.length,
+    ...(allFiles.length > MAX_FILES ? { filesTruncated: true } : {}),
     removed: worktree.removed ?? false,
     removalError,
     ...(gitDirTampered

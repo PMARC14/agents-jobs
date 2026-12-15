@@ -392,8 +392,27 @@ export function registerJobTools(
     z.object({
       jobId,
       name: z
-        .enum(['final', 'stdout', 'stderr', 'patch', 'prompt', 'verify', 'reasoning', 'notes'])
-        .describe('Saved output or full original prompt to read.'),
+        .enum([
+          'final',
+          'stdout',
+          'stderr',
+          'patch',
+          'stat',
+          'prompt',
+          'verify',
+          'reasoning',
+          'notes',
+        ])
+        .describe(
+          "Saved output or full original prompt to read. 'stat' is the per-file change list saved by agent_collect."
+        ),
+      file: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Repo-relative path; with name 'patch', pages only that file's section of the saved patch (a binary file is a one-line note)."
+        ),
       offset: z.number().int().min(0).default(0).describe('Zero-based character offset.'),
       limit: z
         .number()
@@ -403,7 +422,7 @@ export function registerJobTools(
         .default(20000)
         .describe('Page size, at most 20,000 characters.'),
     }),
-    (manager, args) => manager.read(args.jobId, args.name, args.offset, args.limit)
+    (manager, args) => manager.read(args.jobId, args.name, args.offset, args.limit, args.file)
   );
   add(
     'agent_retry',
@@ -420,7 +439,7 @@ export function registerJobTools(
   );
   add(
     'agent_collect',
-    'Collect stopped worktree changes, including new/binary files and worker commits. Saves patch.diff before any removal. Returns diff stat, patch path and removal errors; includePatch adds capped patch text.',
+    'Collect stopped worktree changes, including new/binary files and worker commits. Saves patch.diff before any removal. Returns diff stat, changed files (at most 200), patch path and removal errors; includePatch adds capped patch text. Page one file later with agent_read with name patch and file.',
     z.object({
       jobId,
       includePatch: z.boolean().default(false),

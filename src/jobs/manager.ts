@@ -58,6 +58,13 @@ import {
   diffMainCheckout,
   type MainCheckoutState,
 } from './worktree.js';
+import {
+  filesFromPatch,
+  findSection,
+  sectionText,
+  splitPatch,
+  statFromFiles,
+} from './patch-view.js';
 import { WakeHold } from './wakehold.js';
 import { watchJob, type WatchOptions } from './watch.js';
 import type { ApprovalDecision } from './stdin.js';
@@ -2953,10 +2960,36 @@ export class JobManager {
       writeFileSync(resolve(this.store.dir(jobId), 'collected'), '', { mode: PRIVATE_FILE });
   }
 
-  async read(jobId: string, name: JobFile, offset = 0, limit = 20000) {
+  async read(jobId: string, name: JobFile, offset = 0, limit = 20000, file?: string) {
     await this.initialize();
     this.store.get(jobId);
     const start = Math.max(0, Math.floor(offset));
+    const size = Math.min(20000, Math.max(1, Math.floor(limit)));
+    if (file !== undefined) {
+      if (name !== 'patch')
+        throw new JobError('invalid_arguments', "'file' is valid only with name: 'patch'");
+      const path = this.store.path(jobId, name);
+      const sections = splitPatch(readFileSync(path, 'utf8'));
+      const section = findSection(sections, file);
+      if (!section)
+        throw new JobError(
+          'invalid_arguments',
+          `No changes to ${file} in the saved patch; agent_read name: 'stat' lists the changed files`
+        );
+      return {
+        ...this.store.pageText(sectionText(section), start, size, path),
+        file: section.path,
+      };
+    }
+    if (name === 'stat') {
+      const path = this.store.path(jobId, name);
+      const saved = readFileSync(path, 'utf8');
+      // Jobs collected before stat.txt existed: derive a numstat-style listing from the patch headers.
+      const text =
+        saved ||
+        statFromFiles(filesFromPatch(readFileSync(this.store.path(jobId, 'patch'), 'utf8')));
+      return this.store.pageText(text, start, size, path);
+    }
     if (name === 'reasoning') {
       try {
         statSync(this.store.path(jobId, name));
@@ -2971,7 +3004,7 @@ export class JobManager {
         };
       }
     }
-    return this.store.page(jobId, name, start, Math.min(20000, Math.max(1, Math.floor(limit))));
+    return this.store.page(jobId, name, start, size);
   }
 
   async cancel(jobId: string) {
