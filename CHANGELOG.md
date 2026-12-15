@@ -19,7 +19,9 @@ Changes since the fork:
 - Redaction of secrets in the traffic log and bounded, root-confined `search_files` for bridged workers.
 - Updated Codex CLI compatibility and model catalog; dropped removed model names and approval policies.
 - Renamed to `agents-jobs`: package, state home, `AGENTS_JOBS_*` variables and hook names.
-- CI: Linux lint, build and pack on pull requests; the Windows test suite runs on request.
+- Safety: agy `read` jobs stay read-only (plan mode; approvals don't apply), `verify` runs only in `trusted` or `full` mode, deleting native agy conversations on retention is opt-in, and the agy installers never overwrite or remove another tool's entries.
+- Reliability: job slots stay reserved until a worker's process tree is confirmed gone; helper timeouts on Linux and macOS stop the helper's whole process group; quota pauses, hand-offs, retries and cross-server approvals, stops and task results are race-free under concurrent servers (deterministic concurrency tests).
+- CI: Linux lint, format check, build, POSIX tests and pack on pull requests; the Windows test suite runs on request.
 - Upgrading: servers still running older code do not write the task `.terminal` marker, so during a rolling upgrade old and new servers are not serialized against each other; restart them together.
 - Package contents: tests, test helpers, source maps and type declarations are not published.
 
