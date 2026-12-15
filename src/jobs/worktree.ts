@@ -17,7 +17,7 @@ import { readConfig } from './config.js';
 import { atomicWrite } from './store.js';
 import { mkdirPrivate } from './private-fs.js';
 import type { Worktree } from './connector.js';
-import { filesFromPatch, parseNumstat, type PatchFile } from './patch-view.js';
+import { filesFromPatch, parseNumstat, statFromFiles, type PatchFile } from './patch-view.js';
 
 const STRIP_GIT_ENV =
   /^(?:GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR|GIT_EXTERNAL_DIFF|GIT_CONFIG.*)$/i;
@@ -414,19 +414,12 @@ export async function collectWorktree(
       '--no-ext-diff',
       '--no-textconv',
       '--binary',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
       '--cached',
       worktree.baseSha
     );
     atomicWrite(patchPath, raw);
-    stat = await worktreeGroup.text(
-      worktree.path,
-      'diff',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--stat',
-      '--cached',
-      worktree.baseSha
-    );
     // Viewer data is best effort: a failure here must not fail a collect whose patch is already saved.
     try {
       fileList = parseNumstat(
@@ -446,6 +439,8 @@ export async function collectWorktree(
     } catch {
       fileList = undefined;
     }
+    // One format for new and old jobs: full paths, numstat-style, derived from the same list.
+    stat = statFromFiles(fileList ?? filesFromPatch(raw.toString('utf8')));
     atomicWrite(join(dirname(patchPath), 'stat.txt'), stat);
     if (fileList) atomicWrite(filesPath, JSON.stringify(fileList));
   }

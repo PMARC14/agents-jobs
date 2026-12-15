@@ -242,6 +242,8 @@ const FOREIGN_ANSWER_CLEAR_WAIT_MS = 2000;
 const ownSession = (job: Pick<JobMeta, 'ownSession' | 'resumeSession'>) =>
   job.ownSession ?? !job.resumeSession;
 
+const VIEWER_PATCH_LIMIT = 64 * 1024 * 1024;
+
 export class JobManager {
   readonly store: JobStore;
   readonly config: JobsConfig;
@@ -2960,6 +2962,17 @@ export class JobManager {
       writeFileSync(resolve(this.store.dir(jobId), 'collected'), '', { mode: PRIVATE_FILE });
   }
 
+  /** Whole-patch reads for the per-file view and the stat fallback are capped; name 'patch' pages any size. */
+  private readPatchForViewer(jobId: string): string {
+    const path = this.store.path(jobId, 'patch');
+    if (statSync(path).size > VIEWER_PATCH_LIMIT)
+      throw new JobError(
+        'invalid_arguments',
+        "The saved patch is too large for a per-file view; page it with agent_read name: 'patch'"
+      );
+    return readFileSync(path, 'utf8');
+  }
+
   async read(jobId: string, name: JobFile, offset = 0, limit = 20000, file?: string) {
     await this.initialize();
     this.store.get(jobId);
@@ -2969,12 +2982,12 @@ export class JobManager {
       if (name !== 'patch')
         throw new JobError('invalid_arguments', "'file' is valid only with name: 'patch'");
       const path = this.store.path(jobId, name);
-      const sections = splitPatch(readFileSync(path, 'utf8'));
+      const sections = splitPatch(this.readPatchForViewer(jobId));
       const section = findSection(sections, file);
       if (!section)
         throw new JobError(
           'invalid_arguments',
-          `No changes to ${file} in the saved patch; agent_read name: 'stat' lists the changed files`
+          `No changes to ${file} in the saved patch; agent_read name: 'stat' lists the changed paths (use them as file)`
         );
       return {
         ...this.store.pageText(sectionText(section), start, size, path),
@@ -2983,11 +2996,14 @@ export class JobManager {
     }
     if (name === 'stat') {
       const path = this.store.path(jobId, name);
-      const saved = readFileSync(path, 'utf8');
+      let saved = '';
+      try {
+        saved = readFileSync(path, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
       // Jobs collected before stat.txt existed: derive a numstat-style listing from the patch headers.
-      const text =
-        saved ||
-        statFromFiles(filesFromPatch(readFileSync(this.store.path(jobId, 'patch'), 'utf8')));
+      const text = saved || statFromFiles(filesFromPatch(this.readPatchForViewer(jobId)));
       return this.store.pageText(text, start, size, path);
     }
     if (name === 'reasoning') {

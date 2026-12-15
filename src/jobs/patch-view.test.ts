@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, truncateSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, fakeConnector, meta } from './test-helpers.js';
 import { JobManager } from './manager.js';
@@ -69,7 +69,7 @@ test('splitPatch handles plain, spaces, rename, quoted and binary sections', () 
   assert.equal(findSection(sections, 'old name.txt')?.path, 'new name.txt');
   assert.equal(findSection(sections, 'missing.txt'), undefined);
   assert.equal(sections[4].binary, true);
-  assert.equal(sectionText(sections[4]), 'Binary file img.bin: 7 bytes changed\n');
+  assert.equal(sectionText(sections[4]), 'Binary file img.bin changed (new size 7 bytes)\n');
   assert.match(sectionText(sections[1]), /^diff --git a\/b c\.txt/);
   assert.equal(findSection(sections, '.\\src\\a.ts')?.path, 'src/a.ts');
   assert.deepEqual(
@@ -150,6 +150,8 @@ test('collect saves stat and files.json; agent_read pages stat and one file of t
     const stat = await manager.read(job.id, 'stat');
     assert.match(stat.text, /tracked\.txt/);
     assert.match(stat.text, /new\.bin/);
+    assert.match(stat.text, /^1\t0\twith space\.txt$/m);
+    assert.match(stat.text, /renamed\.txt\t\(renamed from moved\.txt\)/);
     assert.equal(stat.total, stat.text.length);
     const page = await manager.read(job.id, 'stat', 5, 10);
     assert.equal(page.text, stat.text.slice(5, 15));
@@ -171,7 +173,7 @@ test('collect saves stat and files.json; agent_read pages stat and one file of t
     );
     assert.match(
       (await manager.read(job.id, 'patch', 0, 20000, 'new.bin')).text,
-      /^Binary file new\.bin: 7 bytes changed/
+      /^Binary file new\.bin changed \(new size 7 bytes\)/
     );
     await assert.rejects(manager.read(job.id, 'patch', 0, 20000, 'nope.txt'), /No changes to nope/);
     await assert.rejects(manager.read(job.id, 'final', 0, 20000, 'tracked.txt'), /only with name/);
@@ -189,6 +191,7 @@ test('a job collected before stat.txt existed derives stat and files from its pa
     await manager.initialize();
     manager.store.create(meta(f.home, { id: 'old-job', state: 'completed' }), 'prompt');
     writeFileSync(manager.store.path('old-job', 'patch'), PLAIN);
+    rmSync(manager.store.path('old-job', 'stat'));
     const stat = await manager.read('old-job', 'stat');
     assert.match(stat.text, /^1\t1\tsrc\/a\.ts/);
     assert.match(stat.text, /-\t-\timg\.bin/);
@@ -210,6 +213,49 @@ test('collect lists at most 200 files and reports the total', async () => {
     assert.equal(result.filesTruncated, true);
     rmSync(join(f.home, 'patch.diff.removal-attempted'), { force: true });
   } finally {
+    f.cleanup();
+  }
+});
+
+test('collect and the per-file view work under diff.mnemonicPrefix and diff.noprefix', async () => {
+  for (const option of ['diff.mnemonicPrefix', 'diff.noprefix']) {
+    const f = fixture();
+    const manager = new JobManager(fakeConnector(f.script), f.config);
+    try {
+      await manager.initialize();
+      const root = await repo(f.home);
+      await runCommand('git', ['config', option, 'true'], root);
+      const worktree = await createWorktree(root, 'prefix', 'prefix', 'codex', f.home);
+      manager.store.create(meta(f.home, { id: 'prefix-job', state: 'completed', worktree }), 'p');
+      writeFileSync(join(worktree.path, 'tracked.txt'), 'base\nchanged\n');
+      const result = await manager.collect('prefix-job');
+      assert.deepEqual(
+        result.files.map(file => file.path),
+        ['tracked.txt'],
+        option
+      );
+      const one = await manager.read('prefix-job', 'patch', 0, 20000, 'tracked.txt');
+      assert.match(one.text, /\+changed/, option);
+      await manager.collect('prefix-job', 'worktree+branch');
+    } finally {
+      await manager.dispose();
+      f.cleanup();
+    }
+  }
+});
+
+test('the per-file view and the stat fallback refuse an oversized patch', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    manager.store.create(meta(f.home, { id: 'big-job', state: 'completed' }), 'prompt');
+    truncateSync(manager.store.path('big-job', 'patch'), 65 * 1024 * 1024);
+    await assert.rejects(manager.read('big-job', 'patch', 0, 100, 'a.txt'), /too large/);
+    await assert.rejects(manager.read('big-job', 'stat'), /too large/);
+    assert.equal((await manager.read('big-job', 'patch', 0, 10)).text.length, 10);
+  } finally {
+    await manager.dispose();
     f.cleanup();
   }
 });

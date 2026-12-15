@@ -128,18 +128,23 @@ function buildSection(header: string, lines: string[]): PatchSection {
 /** Finds the section for a repo-relative path, matching the new path or, for renames, the old one. */
 export function findSection(sections: PatchSection[], file: string): PatchSection | undefined {
   const wanted = file.replace(/\\/g, '/').replace(/^\.\//, '');
-  return (
+  const exact =
     sections.find(section => section.path === wanted) ??
-    sections.find(section => section.oldPath === wanted)
+    sections.find(section => section.oldPath === wanted);
+  if (exact || process.platform !== 'win32') return exact;
+  const lower = wanted.toLowerCase();
+  return (
+    sections.find(section => section.path.toLowerCase() === lower) ??
+    sections.find(section => section.oldPath?.toLowerCase() === lower)
   );
 }
 
 /** What a client sees for one file: its section, or a one-line note for a binary change. */
 export function sectionText(section: PatchSection): string {
   if (!section.binary) return section.text;
-  return section.bytes === undefined
-    ? `Binary file ${section.path} changed\n`
-    : `Binary file ${section.path}: ${section.bytes} bytes changed\n`;
+  return section.bytes
+    ? `Binary file ${section.path} changed (new size ${section.bytes} bytes)\n`
+    : `Binary file ${section.path} changed\n`;
 }
 
 export function filesFromPatch(patch: string): PatchFile[] {
@@ -179,10 +184,10 @@ export function parseNumstat(output: string): PatchFile[] {
 /** A numstat-style text for jobs collected before `stat.txt` existed. */
 export function statFromFiles(files: PatchFile[]): string {
   return files
-    .map(f =>
-      f.binary
-        ? `-\t-\t${f.path}`
-        : `${f.added}\t${f.removed}\t${f.oldPath ? `${f.oldPath} => ` : ''}${f.path}`
+    .map(
+      f =>
+        (f.binary ? `-\t-\t${f.path}` : `${f.added}\t${f.removed}\t${f.path}`) +
+        (f.oldPath ? `\t(renamed from ${f.oldPath})` : '')
     )
     .join('\n');
 }
