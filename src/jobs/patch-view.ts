@@ -71,7 +71,7 @@ export function splitPatch(patch: string): PatchSection[] {
     if (current) sections.push(buildSection(current.header, current.lines));
   };
   for (const line of lines) {
-    const match = HEADER.exec(line);
+    const match = HEADER.exec(line.replace(/\r$/, ''));
     if (match && /^"?a\//.test(match[1])) {
       flush();
       current = { header: match[1], lines: [line] };
@@ -91,7 +91,8 @@ function buildSection(header: string, lines: string[]): PatchSection {
   let added = 0;
   let removed = 0;
   let inHunk = false;
-  for (const line of lines.slice(1)) {
+  for (const raw of lines.slice(1)) {
+    const line = raw.replace(/\r$/, '');
     if (inHunk) {
       if (line.startsWith('+')) added++;
       else if (line.startsWith('-')) removed++;

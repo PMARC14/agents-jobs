@@ -259,3 +259,36 @@ test('the per-file view and the stat fallback refuse an oversized patch', async 
     f.cleanup();
   }
 });
+
+test('splitPatch reads headers of a CRLF patch and keeps the original text', () => {
+  const crlf = PLAIN.replace(/\n/g, '\r\n');
+  const sections = splitPatch(crlf);
+  assert.deepEqual(
+    sections.map(s => s.path),
+    ['src/a.ts', 'b c.txt', 'new name.txt', 'café.txt', 'img.bin']
+  );
+  assert.equal(sections[2].oldPath, 'old name.txt');
+  assert.equal(sections[4].binary, true);
+  assert.equal(sections[4].bytes, 7);
+  assert.equal(findSection(sections, 'old name.txt')?.path, 'new name.txt');
+  assert.ok(sections[0].text.includes('\r\n'));
+});
+
+test('collect ignores color.ui=always', async () => {
+  const f = fixture();
+  try {
+    const root = await repo(f.home);
+    await runCommand('git', ['config', 'color.ui', 'always'], root);
+    const worktree = await createWorktree(root, 'color', 'color', 'codex', f.home);
+    writeFileSync(join(worktree.path, 'tracked.txt'), 'base\nchanged\n');
+    const patchPath = join(f.home, 'patch.diff');
+    const result = await collectWorktree(worktree, patchPath, 'worktree+branch');
+    assert.deepEqual(
+      result.files.map(file => file.path),
+      ['tracked.txt']
+    );
+    assert.doesNotMatch(readFileSync(patchPath, 'utf8'), /\x1b\[/);
+  } finally {
+    f.cleanup();
+  }
+});
