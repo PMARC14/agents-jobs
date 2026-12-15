@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import spawn from 'cross-spawn';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, meta } from '../jobs/test-helpers.js';
 import { JobStore, atomicWrite } from '../jobs/store.js';
@@ -9,6 +9,7 @@ import { splitPatch } from '../jobs/patch-view.js';
 import { MODERN_PROTOCOL } from './mcp-tasks.js';
 import {
   RECENT_JOBS,
+  ResourceNotFound,
   RESOURCE_CAP,
   listResources,
   readResource,
@@ -137,8 +138,7 @@ test('reads cover every artifact, strip binary hunks and never leak private file
     atomicWrite(store.path('job-a', 'stat'), '');
     const patch = await text('agents://jobs/job-a/patch');
     assert.match(patch, /\+TWO/);
-    assert.match(patch, /^Binary file logo\.png changed \(new size 1234 bytes\)$/m);
-    assert.ok(!patch.includes('GIT binary patch') && !patch.includes('zcmV'));
+    assert.equal(patch, PATCH, 'the whole patch is served raw, as agent_read pages it');
     const one = await text(`agents://jobs/job-a/patch/${encodeURIComponent('docs/my file.md')}`);
     assert.match(one, /^diff --git a\/docs\/my file\.md/);
     assert.ok(!one.includes('src/a.ts'));
@@ -240,6 +240,9 @@ test('forged, traversing and case-variant URIs are rejected', async () => {
       'agents://jobs/job-a/status?x=1',
       'agents://jobs/job-a/patch#frag',
       'agents://jobs/job-a/patch/',
+      'agents://jobs/job-a/patch/a b',
+      'agents://jobs/job-a/patch/src/a.ts',
+      `agents://jobs/job-a/patch/${'a'.repeat(1025)}`,
       'agents://jobs/job-a/patch/%00',
       'agents://jobs/job-a/patch/%E0%A4',
       'agents://jobs//status',
@@ -288,6 +291,138 @@ test('reads leave every job file, the collect state and the watch seq untouched'
     assert.deepEqual(snapshot(f.home, ['job-a']), before);
     assert.ok(!readdirSync(store.dir('job-a')).includes('collected'));
     assert.equal(store.get('job-a').seq, 7);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('pagination covers 101 resources in pages of 50, 50 and 1 without repeats', () => {
+  const f = fixture();
+  try {
+    const { store, add } = seed(f.home);
+    for (let i = 0; i < RECENT_JOBS + 5; i++) {
+      add(`job-${String(i).padStart(2, '0')}`, 1000 + i);
+      atomicWrite(store.path(`job-${String(i).padStart(2, '0')}`, 'final'), 'a');
+      atomicWrite(store.path(`job-${String(i).padStart(2, '0')}`, 'patch'), PATCH);
+    }
+    const sizes: number[] = [];
+    const uris: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = listResources(store, cursor) as {
+        resources: { uri: string }[];
+        nextCursor?: string;
+      };
+      sizes.push(page.resources.length);
+      uris.push(...page.resources.map(resource => resource.uri));
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.deepEqual(sizes, [50, 50, 1]);
+    assert.equal(new Set(uris).size, 101);
+    assert.deepEqual(uris.slice(0, 5), [
+      'agents://jobs',
+      'agents://jobs/job-29/status',
+      'agents://jobs/job-29/final',
+      'agents://jobs/job-29/stat',
+      'agents://jobs/job-29/patch',
+    ]);
+    assert.equal(uris.at(-1), 'agents://jobs/job-05/patch');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('the whole-patch footer offset matches agent_read even with a binary section', async () => {
+  const f = fixture();
+  try {
+    const { store, add } = seed(f.home);
+    add('job-a', 5);
+    const big = [
+      BINARY.trimEnd(),
+      'diff --git a/big.txt b/big.txt',
+      '--- a/big.txt',
+      '+++ b/big.txt',
+      '@@ -0,0 +1 @@',
+      ...Array.from({ length: 9000 }, (_, i) => `+line ${i}`),
+    ].join('\n');
+    atomicWrite(store.path('job-a', 'patch'), big);
+    const out = (await readResource(store, 'agents://jobs/job-a/patch')).contents[0]!.text;
+    const [body, tail] = out.split('\n\n[truncated');
+    assert.equal(body, big.slice(0, RESOURCE_CAP));
+    assert.match(tail!, new RegExp(`of ${big.length} characters.*name: "patch", offset: 65536`));
+    const page = await store.page('job-a', 'patch', RESOURCE_CAP, 20);
+    assert.equal(page.text, big.slice(RESOURCE_CAP, RESOURCE_CAP + 20));
+    // Beyond one read's reach the exact total is left out; the offset still lines up.
+    atomicWrite(store.path('job-a', 'patch'), big + '\n+' + 'x'.repeat(400000));
+    const huge = (await readResource(store, 'agents://jobs/job-a/patch')).contents[0]!.text;
+    assert.match(huge, /truncated at 65536 characters; .*offset: 65536\}\]$/);
+    assert.ok(huge.startsWith(big.slice(0, RESOURCE_CAP)));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('stat prefers stat.txt and never refuses it because of the patch size', async () => {
+  const f = fixture();
+  try {
+    const { store, add } = seed(f.home);
+    add('job-a', 5);
+    atomicWrite(store.path('job-a', 'patch'), Buffer.alloc(64 * 1024 * 1024 + 10, 'a'));
+    const stat = (id: string) => readResource(store, `agents://jobs/${id}/stat`);
+    await assert.rejects(stat('job-a'), /larger than/); // No saved stat: parsing is refused.
+    atomicWrite(store.path('job-a', 'stat'), '1\t2\tx.ts\n');
+    assert.equal((await stat('job-a')).contents[0]!.text, '1\t2\tx.ts\n');
+    await assert.rejects(readResource(store, 'agents://jobs/job-a/patch/x.ts'), error => {
+      assert.equal((error as { code: number }).code, -32602);
+      return true;
+    });
+    const head = (await readResource(store, 'agents://jobs/job-a/patch')).contents[0]!.text;
+    assert.ok(head.startsWith('aaaa') && head.includes('truncated at 65536'));
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('missing artifacts are not found and internal errors are sanitized', async () => {
+  const f = fixture();
+  try {
+    const { store, add } = seed(f.home);
+    add('job-a', 5);
+    add('job-bad', 6);
+    rmSync(store.path('job-a', 'patch'));
+    rmSync(store.path('job-a', 'final'));
+    for (const artifact of ['patch', 'final', 'stat', 'patch/x.ts'])
+      await assert.rejects(readResource(store, `agents://jobs/job-a/${artifact}`), error => {
+        assert.ok(error instanceof ResourceNotFound, artifact);
+        assert.ok(!error.message.includes(f.home));
+        return true;
+      });
+    rmSync(store.dir('job-a'), { recursive: true, force: true }); // Pruned.
+    await assert.rejects(readResource(store, 'agents://jobs/job-a/status'), ResourceNotFound);
+    writeFileSync(join(store.dir('job-bad'), 'meta.json'), '{ not json');
+    await assert.rejects(readResource(store, 'agents://jobs/job-bad/status'), error => {
+      assert.equal((error as { code: number }).code, -32603);
+      assert.equal((error as Error).message.includes(f.home), false);
+      assert.ok(!/JSON|position/.test((error as Error).message));
+      return true;
+    });
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('job metadata is bounded and the JSON stays valid', async () => {
+  const f = fixture();
+  try {
+    const { store, add } = seed(f.home);
+    add('job-a', 5, { label: 'L'.repeat(70000), model: 'm'.repeat(5000) });
+    const status = (await readResource(store, 'agents://jobs/job-a/status')).contents[0]!.text;
+    assert.ok(status.length < 2000);
+    assert.equal(JSON.parse(status).label.length, 203);
+    const index = (await readResource(store, 'agents://jobs')).contents[0]!.text;
+    assert.ok(index.length < RESOURCE_CAP && Array.isArray(JSON.parse(index)));
+    const names = (listResources(store).resources as { name: string }[]).map(r => r.name);
+    assert.ok(names.every(name => name.length < 300));
   } finally {
     f.cleanup();
   }
@@ -389,13 +524,17 @@ for (const era of ['legacy', 'modern'] as const) {
       assert.equal(templates.resourceTemplates.length, 5);
       const read = (await raw('resources/read', { uri: 'agents://jobs/job-a/patch' })).result;
       cacheable(read);
-      assert.match(read.contents[0].text, /Binary file logo\.png changed \(new size 1234 bytes\)/);
+      assert.equal(read.contents[0].text, PATCH);
+      const one = (await raw('resources/read', { uri: 'agents://jobs/job-a/patch/logo.png' }))
+        .result;
+      assert.match(one.contents[0].text, /Binary file logo\.png changed \(new size 1234 bytes\)/);
       const status = (await raw('resources/read', { uri: 'agents://jobs/job-a/status' })).result;
       assert.equal(JSON.parse(status.contents[0].text).seq, 4);
       const bad = await raw('resources/read', { uri: 'agents://jobs/job-a/prompt' });
       assert.equal(bad.error.code, -32602);
       const missing = await raw('resources/read', { uri: 'agents://jobs/nope/status' });
-      assert.equal(missing.error.code, -32002);
+      assert.equal(missing.error.code, era === 'legacy' ? -32002 : -32602);
+      assert.ok(!/[A-Za-z]:\\|jobs/.test(missing.error.message.replace('agents://jobs', '')));
       const subscribe = await raw('resources/subscribe', { uri: 'agents://jobs/job-a/status' });
       assert.ok(subscribe.error, 'subscriptions are not offered');
       assert.deepEqual(snapshot(f.home, ['job-a']), before);

@@ -211,18 +211,19 @@ Polling pattern: launch with `wait: false`, keep the `jobId`, then call `agent_f
 
 The server also offers read-only MCP resources over saved job files, for clients that browse resources. `agent_read` stays the way to page full output.
 
-| URI                               | Content                                                                                 |
-| --------------------------------- | --------------------------------------------------------------------------------------- |
-| `agents://jobs`                   | JSON status of the 25 most recent jobs.                                                 |
-| `agents://jobs/{id}/status`       | JSON: state, reason, mode, model, times, `seq`, verify result. No prompt or error text. |
-| `agents://jobs/{id}/final`        | Final answer.                                                                           |
-| `agents://jobs/{id}/stat`         | The saved `stat.txt` (numstat), or derived from the patch for older jobs.               |
-| `agents://jobs/{id}/patch`        | Saved patch.                                                                            |
-| `agents://jobs/{id}/patch/{file}` | One file of the patch; `file` is percent-encoded and matched against the patch headers. |
+| URI                               | Content                                                                                                                                                                |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agents://jobs`                   | JSON status of the 25 most recent jobs.                                                                                                                                |
+| `agents://jobs/{id}/status`       | JSON: state, reason, mode, model, times, `seq`, verify result. No prompt or error text.                                                                                |
+| `agents://jobs/{id}/final`        | Final answer.                                                                                                                                                          |
+| `agents://jobs/{id}/stat`         | The saved `stat.txt` (numstat), or derived from the patch for older jobs.                                                                                              |
+| `agents://jobs/{id}/patch`        | The saved patch, raw (binary hunks included), so the footer offset matches `agent_read` `name: 'patch'`.                                                               |
+| `agents://jobs/{id}/patch/{file}` | One file of the patch, binary hunks summarized as in `agent_read`; `file` is one percent-encoded segment (at most 1,024 characters) matched against the patch headers. |
 
 - `resources/list` offers the 25 newest jobs (their status, plus `final`, `stat` and `patch` when not empty) in pages of 50. Templates cover older jobs.
 - Prompts, stdout, stderr, reasoning and notes are not resources.
-- Each read returns at most 65,536 characters; a longer one ends with a footer naming the `agent_read` call for the rest. Binary patch hunks become one `Binary file <path> changed (new size <n> bytes)` line, as in `agent_read`. A patch over 64 MiB is refused with a pointer to `agent_read`.
+- Each read returns at most 65,536 characters; a longer one ends with a footer naming the `agent_read` call for the rest. Only `patch/{file}` parses a patch: binary hunks become one `Binary file <path> changed (new size <n> bytes)` line, and a patch over 64 MiB is refused (invalid params) with a pointer to `agent_read`. `stat` serves the saved `stat.txt` and parses the patch only when there is none. When the file is too long to know its total cheaply, the footer omits the total. Job labels and other strings are clipped to 200 characters.
+- A missing job, artifact or file is a not-found error: `-32002` for 2025-11-25 clients and `-32602` for 2026-07-28 ones. Other failures return a generic message; details go to the server log only.
 - Results carry `ttlMs: 0` and `cacheScope: 'private'` in both protocol dialects.
 - URIs follow a fixed grammar. The id passes the store's id check and must match the job's id exactly (case included); `file` is compared only with names parsed from the patch, never used as a path.
 - A read never collects a job, marks output collected or claims a watch event. There are no subscriptions and no `listChanged`; poll with `agent_status` or `agent_follow`.

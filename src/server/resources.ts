@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import {
   ErrorCode,
@@ -7,9 +7,11 @@ import {
   McpError,
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import { Logger } from './logger.js';
+import { modern } from './mcp-tasks.js';
 import { JobError } from '../jobs/errors.js';
 import type { JobMeta } from '../jobs/connector.js';
-import type { JobStore } from '../jobs/store.js';
+import type { JobFile, JobStore } from '../jobs/store.js';
 import {
   filesFromPatch,
   findSection,
@@ -24,7 +26,8 @@ export const RESOURCE_CAP = 65536;
 /** Jobs offered by `resources/list` and the `agents://jobs` index. */
 export const RECENT_JOBS = 25;
 const PAGE_SIZE = 50;
-const NOT_FOUND = -32002;
+/** 2025-11-25 recommends -32002 for a missing resource; 2026-07-28 uses invalid params. */
+const NOT_FOUND_LEGACY = -32002;
 const ARTIFACTS = ['status', 'stat', 'patch', 'final'] as const;
 type Artifact = (typeof ARTIFACTS)[number];
 
@@ -54,8 +57,22 @@ export const resourceTemplates = [
   },
 ];
 
-const footer = (id: string, name: string, total: number, file?: string) =>
-  `\n\n[truncated at ${RESOURCE_CAP} of ${total} characters; ` +
+/** Same ceiling as agent_read's patch viewer for anything that parses a whole patch. */
+const PATCH_READ_LIMIT = 64 * 1024 * 1024;
+const FILE_SEGMENT_MAX = 1024;
+/** Longest string any projected job field may carry. */
+const FIELD_MAX = 200;
+
+/** Thrown for a missing job, artifact or file; the handler picks the JSON-RPC code for the dialect. */
+export class ResourceNotFound extends Error {}
+
+const notFound = (message = 'Resource not found') => new ResourceNotFound(message);
+const invalid = (message: string) => new McpError(ErrorCode.InvalidParams, message);
+const clip = (value: string | undefined, max = FIELD_MAX) =>
+  value !== undefined && value.length > max ? `${value.slice(0, max)}...` : value;
+
+const footer = (id: string, name: string, total: number | undefined, file?: string) =>
+  `\n\n[truncated at ${RESOURCE_CAP}${total === undefined ? '' : ` of ${total}`} characters; ` +
   `read the saved file with agent_read {jobId: "${id}", name: "${name}", ${file === undefined ? '' : `file: ${JSON.stringify(file)}, `}offset: ${RESOURCE_CAP}}]`;
 
 function cap(text: string, id: string, name: string, file?: string): string {
@@ -64,41 +81,75 @@ function cap(text: string, id: string, name: string, file?: string): string {
     : text.slice(0, RESOURCE_CAP) + footer(id, name, text.length, file);
 }
 
-/** Same ceiling as agent_read's patch viewer. */
-const PATCH_READ_LIMIT = 64 * 1024 * 1024;
+/**
+ * First RESOURCE_CAP characters of a saved file through one descriptor, with a footer when more
+ * follows. The exact total is reported only when the whole file was within reach of that one read.
+ */
+function readHead(store: JobStore, id: string, name: JobFile): string {
+  let fd: number;
+  try {
+    fd = openSync(store.path(id, name), 'r');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw notFound();
+    throw error;
+  }
+  try {
+    const size = fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.min(size, 4 * (RESOURCE_CAP + 1)));
+    const length = readSync(fd, buffer, 0, buffer.length, 0);
+    const text = buffer.subarray(0, length).toString('utf8');
+    if (text.length <= RESOURCE_CAP && length >= size) return text;
+    const head = text.slice(0, RESOURCE_CAP);
+    return head + footer(id, name, length >= size ? text.length : undefined);
+  } finally {
+    closeSync(fd);
+  }
+}
 
-function readPatch(store: JobStore, id: string): string {
-  const path = store.path(id, 'patch');
-  if (statSync(path).size > PATCH_READ_LIMIT)
-    throw new McpError(
-      ErrorCode.InvalidRequest,
-      `patch.diff is larger than ${PATCH_READ_LIMIT} bytes; page it with agent_read {jobId: "${id}", name: "patch"}`
-    );
-  return readFileSync(path, 'utf8');
+/** A whole saved file for parsing; over the viewer's ceiling it is refused, never clipped. */
+function readWhole(store: JobStore, id: string, name: JobFile): string {
+  let fd: number;
+  try {
+    fd = openSync(store.path(id, name), 'r');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw notFound();
+    throw error;
+  }
+  try {
+    const size = fstatSync(fd).size;
+    if (size > PATCH_READ_LIMIT)
+      throw invalid(
+        `The saved ${name} is larger than ${PATCH_READ_LIMIT} bytes; page it with agent_read {jobId: "${id}", name: "${name}"}`
+      );
+    const buffer = Buffer.alloc(size);
+    const length = readSync(fd, buffer, 0, size, 0);
+    return buffer.subarray(0, length).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
 }
 
 // Resource reads.
-
-const notFound = (message: string) => new McpError(NOT_FOUND, message);
 
 /** The fixed URI grammar. Anything else is rejected before the store is touched. */
 export function parseUri(
   uri: string
 ): { kind: 'index' } | { kind: 'job'; id: string; artifact: Artifact; file?: string } {
   if (uri === 'agents://jobs') return { kind: 'index' };
-  const match =
-    /^agents:\/\/jobs\/([A-Za-z0-9-]{1,128})\/(status|stat|patch|final)(?:\/([^?#]+))?$/.exec(uri);
+  // `file` is exactly one percent-encoded path segment: no raw slash, space, `?` or `#`.
+  const match = new RegExp(
+    `^agents://jobs/([A-Za-z0-9-]{1,128})/(status|stat|patch|final)(?:/([A-Za-z0-9._~%!$&'()*+,;=:@-]{1,${FILE_SEGMENT_MAX}}))?$`
+  ).exec(uri);
   if (!match || (match[3] !== undefined && match[2] !== 'patch'))
-    throw new McpError(ErrorCode.InvalidParams, `Unsupported resource URI: ${uri.slice(0, 200)}`);
+    throw invalid(`Unsupported resource URI: ${uri.slice(0, 100)}`);
   let file: string | undefined;
   if (match[3] !== undefined) {
     try {
       file = decodeURIComponent(match[3]);
     } catch {
-      throw new McpError(ErrorCode.InvalidParams, 'Malformed percent-encoding in file.');
+      throw invalid('Malformed percent-encoding in file.');
     }
-    if (!file || file.includes('\0'))
-      throw new McpError(ErrorCode.InvalidParams, 'Invalid file in resource URI.');
+    if (!file || file.includes('\0')) throw invalid('Invalid file in resource URI.');
   }
   return { kind: 'job', id: match[1]!, artifact: match[2] as Artifact, file };
 }
@@ -106,13 +157,13 @@ export function parseUri(
 function statusOf(job: JobMeta) {
   return {
     jobId: job.id,
-    connector: job.connector,
-    label: job.label,
-    state: job.state,
-    reason: job.reason,
-    failureReason: job.failureReason,
-    mode: job.mode,
-    model: job.model,
+    connector: clip(job.connector),
+    label: clip(job.label),
+    state: clip(job.state),
+    reason: clip(job.reason),
+    failureReason: clip(job.failureReason),
+    mode: clip(job.mode),
+    model: clip(job.model),
     createdAt: job.createdAt,
     startedAt: job.startedAt,
     finishedAt: job.finishedAt,
@@ -136,50 +187,65 @@ function loadJob(store: JobStore, id: string): JobMeta {
     if (error instanceof JobError)
       throw error.reason === 'unknown_job'
         ? notFound(`Unknown job: ${id}`)
-        : new McpError(ErrorCode.InvalidParams, `Invalid job id: ${id}`);
+        : invalid(`Invalid job id: ${id}`);
     throw error;
   }
 }
 
-export async function readResource(store: JobStore, uri: string) {
+/** Valid JSON within the read cap: whole job entries are dropped from the end, never text. */
+function boundedJson(items: unknown[]): string {
+  let kept = items;
+  let text = JSON.stringify(kept, null, 2);
+  while (text.length > RESOURCE_CAP && kept.length > 0) {
+    kept = kept.slice(0, Math.floor(kept.length / 2));
+    text = JSON.stringify(kept, null, 2);
+  }
+  return text;
+}
+
+async function readResourceUnchecked(store: JobStore, uri: string) {
   const parsed = parseUri(uri);
   const done = (mimeType: string, text: string) => ({
     contents: [{ uri, mimeType, text }],
     ...FRESH,
   });
   if (parsed.kind === 'index')
-    return done(
-      'application/json',
-      JSON.stringify(store.list().slice(0, RECENT_JOBS).map(statusOf), null, 2)
-    );
+    return done('application/json', boundedJson(store.list().slice(0, RECENT_JOBS).map(statusOf)));
   const { id, artifact, file } = parsed;
   const job = loadJob(store, id);
   if (artifact === 'status') return done(MIME.status, JSON.stringify(statusOf(job), null, 2));
-  if (artifact === 'final') {
-    const page = await store.page(id, 'final', 0, RESOURCE_CAP);
-    return done(
-      MIME.final,
-      page.total > RESOURCE_CAP ? page.text + footer(id, 'final', page.total) : page.text
-    );
-  }
-  const patch = readPatch(store, id);
-  const sections = splitPatch(patch);
+  if (artifact === 'final') return done(MIME.final, readHead(store, id, 'final'));
   if (file !== undefined) {
-    const section = findSection(sections, file);
+    const section = findSection(splitPatch(readWhole(store, id, 'patch')), file);
     if (!section) throw notFound(`No such file in the patch of job ${id}`);
     return done(MIME.patch, cap(sectionText(section), id, 'patch', section.path));
   }
-  if (artifact === 'stat') {
-    let saved = '';
-    try {
-      saved = readFileSync(store.path(id, 'stat'), 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    return done(MIME.stat, cap(saved || statFromFiles(filesFromPatch(patch)), id, 'stat'));
+  // The whole patch is served raw so the footer offset lines up with agent_read name: 'patch'.
+  if (artifact === 'patch') return done(MIME.patch, readHead(store, id, 'patch'));
+  // stat: the saved stat.txt first; the patch is parsed only when there is none.
+  let saved: string | undefined;
+  try {
+    saved = readHead(store, id, 'stat');
+  } catch (error) {
+    if (!(error instanceof ResourceNotFound)) throw error;
   }
-  const body = sections.length ? sections.map(sectionText).join('\n') : patch;
-  return done(MIME.patch, cap(body, id, 'patch'));
+  if (saved) return done(MIME.stat, saved);
+  return done(
+    MIME.stat,
+    cap(statFromFiles(filesFromPatch(readWhole(store, id, 'patch'))), id, 'stat')
+  );
+}
+
+/** Logs the real failure server-side; the client sees a generic message with no paths. */
+export async function readResource(store: JobStore, uri: string) {
+  try {
+    return await readResourceUnchecked(store, uri);
+  } catch (error) {
+    if (error instanceof ResourceNotFound || error instanceof McpError) throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw notFound();
+    Logger.error(`resources/read ${uri.slice(0, 100)} failed:`, error);
+    throw new McpError(ErrorCode.InternalError, 'The resource could not be read.');
+  }
 }
 
 function sizeOf(store: JobStore, id: string, name: 'final' | 'patch'): number {
@@ -191,6 +257,11 @@ function sizeOf(store: JobStore, id: string, name: 'final' | 'patch'): number {
 }
 
 export function listResources(store: JobStore, cursor?: string) {
+  let start = 0;
+  if (cursor !== undefined) {
+    if (!/^[0-9]{1,6}$/.test(cursor)) throw invalid('Invalid cursor.');
+    start = Number(cursor);
+  }
   const resources: { uri: string; name: string; description?: string; mimeType: string }[] = [
     {
       uri: 'agents://jobs',
@@ -199,8 +270,9 @@ export function listResources(store: JobStore, cursor?: string) {
       mimeType: 'application/json',
     },
   ];
-  for (const job of store.list().slice(0, RECENT_JOBS)) {
-    const label = job.label ? `${job.label} (${job.id})` : job.id;
+  // peek() shares one scan for a couple of seconds, so paging does not rescan the store.
+  for (const job of store.peek().slice(0, RECENT_JOBS)) {
+    const label = job.label ? `${clip(job.label, 80)} (${job.id})` : job.id;
     const add = (artifact: Artifact) =>
       resources.push({
         uri: `agents://jobs/${job.id}/${artifact}`,
@@ -213,12 +285,6 @@ export function listResources(store: JobStore, cursor?: string) {
       add('stat');
       add('patch');
     }
-  }
-  let start = 0;
-  if (cursor !== undefined) {
-    if (!/^[0-9]{1,6}$/.test(cursor))
-      throw new McpError(ErrorCode.InvalidParams, 'Invalid cursor.');
-    start = Number(cursor);
   }
   const end = start + PAGE_SIZE;
   return {
@@ -237,7 +303,15 @@ export function registerResources(server: Server, store: JobStore) {
     resourceTemplates,
     ...FRESH,
   }));
-  server.setRequestHandler(ReadResourceRequestSchema, async request =>
-    readResource(store, request.params.uri)
-  );
+  server.setRequestHandler(ReadResourceRequestSchema, async request => {
+    try {
+      return await readResource(store, request.params.uri);
+    } catch (error) {
+      if (!(error instanceof ResourceNotFound)) throw error;
+      throw new McpError(
+        modern(request.params) ? ErrorCode.InvalidParams : NOT_FOUND_LEGACY,
+        error.message
+      );
+    }
+  });
 }
