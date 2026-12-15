@@ -32,6 +32,7 @@ import { toolRegistry, executeTool } from './registry.js';
 import { answeredInput, progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
 import { clientAgentTaskMeta, clientWireId } from './client-schemas.js';
 import { trafficLog, type TrafficLog } from './traffic-log.js';
+import { selfConnectorOf } from './self-connector.js';
 
 export const TASK_EXTENSION = 'io.modelcontextprotocol/tasks';
 export const MODERN_PROTOCOL = '2026-07-28';
@@ -538,7 +539,13 @@ export function registerMcpTasks(
     await managerFor(record.connector).initialize?.();
     return refresh(record);
   };
-  const agentMeta = (record: EventTask, job: JobMeta) => {
+  /** `com.anthropic/agent-task` is a Claude Code extension; other clients get plain task results. */
+  const agentMeta = (record: EventTask, job: JobMeta, requestMeta?: Record<string, unknown>) => {
+    const info = requestMeta?.['io.modelcontextprotocol/clientInfo'] as
+      | { name?: unknown }
+      | undefined;
+    const name = typeof info?.name === 'string' ? info.name : server.getClientVersion?.()?.name;
+    if (selfConnectorOf(name) !== 'claude') return undefined;
     const prefix = Object.keys(table).find(key => table[key].connector.id === job.connector)!;
     return {
       'com.anthropic/agent-task': clientAgentTaskMeta.parse({
@@ -656,11 +663,14 @@ export function registerMcpTasks(
     for (const file of files.filter(file => file.endsWith('.json'))) {
       let record: EventTask;
       try {
-        record = load(file.slice(0, -5));
+        // Listing reports what is stored (or held by a live watch) and never starts a watch.
+        const id = file.slice(0, -5);
+        const cached = records.get(id);
+        record = cached ?? read(id);
+        if (cached) managerFor(cached.connector).store.get(cached.jobId); // Skip tasks whose job is gone.
       } catch {
         continue;
       }
-      await refresh(record);
       tasks.push(observer(request.params) ? projection(record) : base(record));
     }
     return { tasks };
@@ -753,9 +763,10 @@ export function registerMcpTasks(
       const marker = join(manager.store.dir(jobId), 'mcp-task.json');
       if (!existsSync(marker)) atomicWrite(marker, '{}');
       await refresh(record);
+      const meta = agentMeta(record, job, requestMeta);
       return {
         task: base(record),
-        _meta: agentMeta(record, job),
+        ...(meta ? { _meta: meta } : {}),
         ...(context.advisory ? { advisory: context.advisory } : {}),
         ...(context.capabilities ? { capabilities: context.capabilities } : {}),
         ...(context.warning ? { warning: context.warning } : {}),

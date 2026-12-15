@@ -15,12 +15,13 @@ import {
   clientTaskNotification,
 } from './client-schemas.js';
 import { z } from 'zod';
+import { selfConnectorOf } from './self-connector.js';
 
 for (const prefix of ['codex', 'agy']) {
   const otherPrefix = prefix === 'codex' ? 'agy' : 'codex';
-  const modernMeta = (tasks = true) => ({
+  const modernMeta = (tasks = true, client = 'raw-task-test') => ({
     'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL,
-    'io.modelcontextprotocol/clientInfo': { name: 'raw-task-test', version: '1' },
+    'io.modelcontextprotocol/clientInfo': { name: client, version: '1' },
     'io.modelcontextprotocol/clientCapabilities': tasks
       ? { extensions: { [TASK_EXTENSION]: {} } }
       : {},
@@ -29,7 +30,7 @@ for (const prefix of ['codex', 'agy']) {
   async function setup(
     f = fixture(),
     era: 'legacy' | 'modern' = 'legacy',
-    options: { tasks?: boolean; slowInitialize?: boolean } = {}
+    options: { tasks?: boolean; slowInitialize?: boolean; client?: string } = {}
   ) {
     const detectsPath = join(f.home, 'detects');
     const initializeGate = join(f.home, 'initialize-release');
@@ -132,7 +133,9 @@ for (const prefix of ['codex', 'agy']) {
     const rpc = async (method: string, params: any = {}) => {
       const response = await raw(
         method,
-        era === 'modern' ? { ...params, _meta: modernMeta(options.tasks !== false) } : params
+        era === 'modern'
+          ? { ...params, _meta: modernMeta(options.tasks !== false, options.client) }
+          : params
       );
       assert.equal(response.error, undefined, JSON.stringify(response.error));
       if (era === 'modern') {
@@ -141,7 +144,9 @@ for (const prefix of ['codex', 'agy']) {
         if (method === 'tasks/list') clientTaskList.parse(response.result);
         if (response.result.resultType === 'task') {
           clientCreateTask.parse(response.result);
-          clientAgentTaskMeta.parse(response.result._meta['com.anthropic/agent-task']);
+          if (selfConnectorOf(options.client ?? 'raw-task-test') === 'claude')
+            clientAgentTaskMeta.parse(response.result._meta['com.anthropic/agent-task']);
+          else assert.equal(response.result._meta?.['com.anthropic/agent-task'], undefined);
         }
       }
       return response.result;
@@ -168,7 +173,7 @@ for (const prefix of ['codex', 'agy']) {
           ? await rpc('initialize', {
               protocolVersion: '2025-11-25',
               capabilities: options.tasks === false ? {} : { tasks: { list: {}, cancel: {} } },
-              clientInfo: { name: 'raw-task-test', version: '1' },
+              clientInfo: { name: options.client ?? 'raw-task-test', version: '1' },
             })
           : await rpc('server/discover');
       if (era === 'legacy')
@@ -906,6 +911,42 @@ for (const prefix of ['codex', 'agy']) {
       s.f.cleanup();
     }
   });
+
+  for (const client of ['claude-code', 'raw-task-test'])
+    test(`${prefix}: agent-task metadata goes only to Claude Code (${client})`, async () => {
+      const s = await setup(undefined, 'modern', { client });
+      try {
+        const meta = (
+          await s.raw('tools/call', {
+            name: `${prefix}_agent`,
+            arguments: { cwd: s.f.home, prompt: JSON.stringify({ waitMs: 10 }) },
+            _meta: modernMeta(true, client),
+          })
+        ).result._meta;
+        assert.equal(meta?.['com.anthropic/agent-task'] !== undefined, client === 'claude-code');
+      } finally {
+        await s.cleanup();
+        s.f.cleanup();
+      }
+    });
+
+  for (const client of ['claude-code', 'raw-task-test'])
+    test(`${prefix}: legacy task-augmented calls get agent-task metadata only from Claude Code (${client})`, async () => {
+      const s = await setup(undefined, 'legacy', { client });
+      try {
+        const meta = (
+          await s.raw('tools/call', {
+            name: `${prefix}_agent`,
+            arguments: { cwd: s.f.home, prompt: JSON.stringify({ waitMs: 10 }) },
+            task: {},
+          })
+        ).result._meta;
+        assert.equal(meta?.['com.anthropic/agent-task'] !== undefined, client === 'claude-code');
+      } finally {
+        await s.cleanup();
+        s.f.cleanup();
+      }
+    });
 
   test(`${prefix}: task reads skip working and completed records whose jobs are missing`, async () => {
     const s = await setup(undefined, 'modern');

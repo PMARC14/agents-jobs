@@ -97,12 +97,12 @@ test('a registered connector supplies launch and task labels, health, quota and 
       tools
     );
     t.after(() => tasks.close());
-    const ack = await tasks.call(launch.name, {
-      prompt: 'example',
-      cwd: f.home,
-      model: 'example-model',
-    });
-    const taskMeta = ack._meta['com.anthropic/agent-task'];
+    const ack = await tasks.call(
+      launch.name,
+      { prompt: 'example', cwd: f.home, model: 'example-model' },
+      { 'io.modelcontextprotocol/clientInfo': { name: 'claude-code', version: '2' } }
+    );
+    const taskMeta = ack._meta!['com.anthropic/agent-task'];
     assert.equal(taskMeta.kind, 'example-agent');
     assert.match(taskMeta.modelImmediateResponse!, /^Example Worker agent/);
     assert.equal(ack.advisory?.windows[0].observed.usedPercent, 34);
