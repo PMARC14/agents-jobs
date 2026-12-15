@@ -1,0 +1,253 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fakeConnector, fixture, meta, until } from './test-helpers.js';
+import { JobManager } from './manager.js';
+import { currentOwner } from './proc.js';
+import type { Connector } from './connector.js';
+import type { StdinHandler } from './stdin.js';
+
+/**
+ * A next-turn steerable worker: its first stdin line is `{gate}` (it exits once the gate file exists)
+ * and every steer line comes back as the final message. A resumed job's prompt is echoed and ends it.
+ */
+function steerable(f: ReturnType<typeof fixture>): Connector {
+  writeFileSync(
+    f.script,
+    `
+    const fs = require('node:fs');
+    let gate;
+    const say = event => console.log(JSON.stringify(event));
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      if (gate === undefined) {
+        say({ type: 'thread.started', thread_id: 'fake' });
+        try { gate = JSON.parse(line).gate; } catch { say({ type: 'item.completed', item: { text: line } }); process.exit(0); }
+        return;
+      }
+      say({ type: 'item.completed', item: { text: line } });
+    });
+    const tick = () => (gate && fs.existsSync(gate) ? process.exit(0) : setTimeout(tick, 20));
+    tick();
+  `
+  );
+  const connector = {
+    ...fakeConnector(f.script, 'other'),
+    capabilities: { steering: 'next-turn', approvals: 'none', resume: true } as const,
+  };
+  const build = connector.build;
+  connector.build = job => ({
+    ...build(job),
+    stdin: job.prompt.split('\n')[0] + '\n',
+    stdinPlan: () => {
+      const handler: StdinHandler = () => undefined;
+      handler.onSteer = message => ({ write: message + '\n', delivered: 'queued' });
+      return handler;
+    },
+  });
+  return connector;
+}
+
+function barrier() {
+  let open!: () => void;
+  const opened = new Promise<void>(resolve => (open = resolve));
+  return { open, opened };
+}
+
+/** Holds the owner's `steer` until released; `entered()` waits until the owner took the request. */
+function holdSteer(owner: JobManager) {
+  const release = barrier();
+  let taken = false;
+  const real = owner.steer.bind(owner);
+  (owner as any).steer = async (jobId: string, message: string) => {
+    taken = true;
+    await release.opened;
+    return real(jobId, message);
+  };
+  return { entered: () => until(() => taken, 'the owner took the request'), release: release.open };
+}
+
+async function setup(callerDeps: ConstructorParameters<typeof JobManager>[3] = {}) {
+  const f = fixture();
+  const connector = steerable(f);
+  const owner = new JobManager(connector, f.config);
+  const other = new JobManager(connector, f.config, undefined, callerDeps);
+  await owner.initialize();
+  await other.initialize();
+  const gate = join(f.home, 'gate');
+  const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
+  await until(() => owner.store.get(jobId).state === 'running');
+  const control = join(owner.store.dir(jobId), 'control');
+  const steerLog = () => {
+    try {
+      return readFileSync(join(owner.store.dir(jobId), 'steer.log'), 'utf8')
+        .trim()
+        .split('\n');
+    } catch {
+      return [];
+    }
+  };
+  return {
+    f,
+    owner,
+    other,
+    jobId,
+    control,
+    steerLog,
+    finish: () => writeFileSync(gate, ''),
+    files: () => (existsSync(control) ? readdirSync(control) : []),
+    async dispose() {
+      writeFileSync(gate, '');
+      await owner.dispose();
+      await other.dispose();
+      f.cleanup();
+    },
+  };
+}
+
+test('foreign steer: the owner delivers it once and its ack outlives settlement until collected', async () => {
+  const caller = barrier();
+  let held = false;
+  const s = await setup({
+    sleep: async ms => {
+      if (held) await caller.opened;
+      await new Promise(resolve => setTimeout(resolve, ms));
+    },
+  });
+  try {
+    held = true;
+    const sent = s.other.message(s.jobId, 'use tabs');
+    await until(() => s.files().some(name => name.endsWith('.ack.json')), 'the owner acked');
+    s.finish();
+    await until(() => s.owner.store.get(s.jobId).state === 'completed', 'the job settled');
+    assert.equal(
+      s.files().filter(name => name.endsWith('.ack.json')).length,
+      1,
+      'settlement kept the uncollected ack'
+    );
+    held = false;
+    caller.open();
+    assert.deepEqual(await sent, {
+      jobId: s.jobId,
+      delivered: 'queued',
+      message: 'Message queued for the next turn.',
+    });
+    assert.deepEqual(s.files(), [], 'the caller collected its ack');
+    assert.equal(s.steerLog().length, 1);
+    assert.equal(s.owner.store.get(s.jobId).steers, 1);
+    assert.equal(s.owner.store.list().length, 1, 'no follow-up job');
+  } finally {
+    await s.dispose();
+  }
+});
+
+test('foreign steer: a timeout reports delivery unknown and never resends; the late ack stays', async () => {
+  const s = await setup();
+  try {
+    const held = holdSteer(s.owner);
+    const real = (s.other as any).requestControl.bind(s.other);
+    (s.other as any).requestControl = (id: string, body: unknown, _ms: number, text: string) =>
+      real(id, body, 600, text);
+    await assert.rejects(s.other.message(s.jobId, 'use tabs'), /Delivery unknown/);
+    await held.entered();
+    assert.equal(s.owner.store.list().length, 1, 'no follow-up job');
+    held.release();
+    await until(() => s.files().some(name => name.endsWith('.ack.json')), 'the late ack');
+    const ack = JSON.parse(
+      readFileSync(join(s.control, s.files().find(name => name.endsWith('.ack.json'))!), 'utf8')
+    );
+    assert.equal(ack.status, 'applied');
+    assert.ok(ack.expiresAt > Date.now(), 'the ack is retained past the caller deadline');
+    assert.equal(s.steerLog().length, 1, 'delivered exactly once');
+    assert.equal(s.owner.store.list().length, 1);
+  } finally {
+    await s.dispose();
+  }
+});
+
+test('foreign steer: a request the owner took as the job ended resumes as one follow-up', async () => {
+  let polls = 0;
+  const s = await setup({
+    sleep: ms => {
+      polls++;
+      return new Promise(resolve => setTimeout(resolve, ms));
+    },
+  });
+  try {
+    const held = holdSteer(s.owner);
+    const sent = s.other.message(s.jobId, 'use tabs');
+    await held.entered();
+    s.finish();
+    await until(() => s.owner.store.get(s.jobId).state === 'completed', 'the job settled');
+    const seen = polls;
+    await until(() => polls >= seen + 2, 'the caller saw the ended job without an ack');
+    held.release();
+    const result = await sent;
+    assert.equal(result.delivered, 'resume-after-stop');
+    assert.ok('resumedJobId' in result && result.resumedJobId);
+    assert.equal((await s.other.watch(result.resumedJobId!, 20)).final, 'use tabs');
+    assert.equal(s.owner.store.list().length, 2, 'exactly one follow-up');
+    assert.deepEqual(s.steerLog(), [], 'the original job never got it');
+  } finally {
+    await s.dispose();
+  }
+});
+
+test('foreign steer: settlement answers a request the owner never took, so it resumes', async () => {
+  const s = await setup();
+  try {
+    (s.owner as any).applyControl = () => {};
+    const sent = s.other.message(s.jobId, 'use tabs');
+    await until(() => s.files().some(name => !name.endsWith('.ack.json')), 'the request');
+    s.finish();
+    const result = await sent;
+    assert.equal(result.delivered, 'resume-after-stop');
+    assert.equal((await s.other.watch((result as any).resumedJobId, 20)).final, 'use tabs');
+    assert.equal(s.owner.store.list().length, 2, 'exactly one follow-up');
+    assert.deepEqual(s.steerLog(), []);
+  } finally {
+    await s.dispose();
+  }
+});
+
+test('foreign steer: a dead owner fails fast; a request written after the job stopped is closed', async () => {
+  const f = fixture();
+  const other = new JobManager(steerable(f), f.config);
+  try {
+    await other.initialize();
+    other.store.create(
+      meta(f.home, {
+        id: 'dead',
+        connector: 'other',
+        state: 'running',
+        owner: { pid: 2147483647, startTime: 'gone' },
+        managerId: 'someone-else',
+      }),
+      'x'
+    );
+    const started = Date.now();
+    await assert.rejects(other.message('dead', 'use tabs'), /stopped before applying/);
+    assert.ok(Date.now() - started < 10000, 'failed fast, not at the deadline');
+    assert.equal(other.store.list().length, 1, 'no follow-up job');
+
+    other.store.create(
+      meta(f.home, {
+        id: 'ended',
+        connector: 'other',
+        state: 'completed',
+        owner: await currentOwner(),
+        managerId: 'someone-else',
+      }),
+      'x'
+    );
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await assert.rejects(
+      (other as any).requestControl('ended', { kind: 'steer', message: 'm' }, 30000, 'timed out'),
+      (error: Error) => error.name === 'JobInputClosedError'
+    );
+    assert.deepEqual(readdirSync(join(other.store.dir('ended'), 'control')), []);
+  } finally {
+    await other.dispose();
+    f.cleanup();
+  }
+});
