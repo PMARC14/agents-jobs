@@ -54,14 +54,14 @@ export const resourceTemplates = [
   },
 ];
 
-const footer = (id: string, name: string, total: number) =>
+const footer = (id: string, name: string, total: number, file?: string) =>
   `\n\n[truncated at ${RESOURCE_CAP} of ${total} characters; ` +
-  `read the saved file with agent_read {jobId: "${id}", name: "${name}", offset: ${RESOURCE_CAP}}]`;
+  `read the saved file with agent_read {jobId: "${id}", name: "${name}", ${file === undefined ? '' : `file: ${JSON.stringify(file)}, `}offset: ${RESOURCE_CAP}}]`;
 
-function cap(text: string, id: string, name: string): string {
+function cap(text: string, id: string, name: string, file?: string): string {
   return text.length <= RESOURCE_CAP
     ? text
-    : text.slice(0, RESOURCE_CAP) + footer(id, name, text.length);
+    : text.slice(0, RESOURCE_CAP) + footer(id, name, text.length, file);
 }
 
 /** Same ceiling as agent_read's patch viewer. */
@@ -167,7 +167,7 @@ export async function readResource(store: JobStore, uri: string) {
   if (file !== undefined) {
     const section = findSection(sections, file);
     if (!section) throw notFound(`No such file in the patch of job ${id}`);
-    return done(MIME.patch, cap(sectionText(section), id, 'patch'));
+    return done(MIME.patch, cap(sectionText(section), id, 'patch', section.path));
   }
   if (artifact === 'stat') {
     let saved = '';

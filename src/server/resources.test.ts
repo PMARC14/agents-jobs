@@ -193,6 +193,33 @@ test('large final and patch reads are capped with a pointer to agent_read', asyn
   }
 });
 
+test('a truncated single-file read points agent_read at that file', async () => {
+  const f = fixture();
+  try {
+    const { store, add } = seed(f.home);
+    add('job-big', 5);
+    const lines = Array.from({ length: 9000 }, (_, i) => `+line ${i}`);
+    atomicWrite(
+      store.path('job-big', 'patch'),
+      [
+        'diff --git a/big.txt b/big.txt',
+        '--- a/big.txt',
+        '+++ b/big.txt',
+        '@@ -0,0 +1 @@',
+        ...lines,
+      ].join('\n')
+    );
+    const out = (await readResource(store, 'agents://jobs/job-big/patch/big.txt')).contents[0]!
+      .text;
+    assert.match(
+      out,
+      /agent_read \{jobId: "job-big", name: "patch", file: "big\.txt", offset: 65536\}/
+    );
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('forged, traversing and case-variant URIs are rejected', async () => {
   const f = fixture();
   try {
