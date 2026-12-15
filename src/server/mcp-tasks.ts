@@ -544,7 +544,7 @@ export function registerMcpTasks(
     const info = requestMeta?.['io.modelcontextprotocol/clientInfo'] as
       | { name?: unknown }
       | undefined;
-    const name = typeof info?.name === 'string' ? info.name : server.getClientVersion()?.name;
+    const name = typeof info?.name === 'string' ? info.name : server.getClientVersion?.()?.name;
     if (selfConnectorOf(name) !== 'claude') return undefined;
     const prefix = Object.keys(table).find(key => table[key].connector.id === job.connector)!;
     return {
