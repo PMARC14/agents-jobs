@@ -264,11 +264,11 @@ function resetSeconds(text: string, now: Date): number | undefined {
   }
 }
 
-/** Reads the session and weekly lines of the `/usage` text; a missing or unreadable line is skipped. */
+/** Reads the session and weekly lines of the `/usage` text (any segments between "% used" and "resets", such as "12m of 5h", are skipped); a missing or unreadable line is skipped. */
 export function parseClaudeUsageText(text: string, now: Date): ClaudeUsageWindows {
   const windowFor = (label: RegExp, minutes: number): UsageWindow | undefined => {
     const match = new RegExp(
-      `^\\s*${label.source}:\\s*(\\d+(?:\\.\\d+)?)\\s*%\\s*used\\s*[·•|-]?\\s*resets\\s+(.+?)\\s*$`,
+      `^\\s*${label.source}:\\s*(\\d+(?:\\.\\d+)?)\\s*%\\s*used\\b[^\\n]*?\\bresets\\s+(.+?)\\s*$`,
       'im'
     ).exec(text);
     if (!match) return undefined;

@@ -307,6 +307,21 @@ test('claude usage text: resets are read in the named zone (UTC)', () => {
   assert.equal(parsed.weekly?.resetAtIso, '2026-11-25T16:59:00.000Z');
 });
 
+test('claude usage text: segments between "% used" and "resets" are skipped (Claude Code 2.1.347)', () => {
+  const now = new Date('2026-12-15T15:00:00Z');
+  const parsed = parseClaudeUsageText(
+    [
+      'Current session: 17% used · 12m of 5h · resets Dec 15, 3pm (UTC)',
+      'Current week (all models): 30% used · day 6 of 7 · resets Dec 16, 12pm (UTC)',
+    ].join('\n'),
+    now
+  );
+  assert.equal(parsed.fiveHour?.usedPercent, 17);
+  assert.equal(parsed.fiveHour?.resetAtIso, '2026-12-15T15:00:00.000Z');
+  assert.equal(parsed.weekly?.usedPercent, 30);
+  assert.equal(parsed.weekly?.resetAtIso, '2026-12-16T12:00:00.000Z');
+});
+
 test('claude usage text: DST offsets, year rollover and same-day times', () => {
   const summer = parseClaudeUsageText(
     'Current session: 5% used · resets Jul 4, 11pm (Europe/Berlin)',
