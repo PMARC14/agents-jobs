@@ -968,8 +968,10 @@ export function startProcess(options: {
               child.stdin.writableEnded;
             if (stdinClosed()) throw new JobInputClosedError();
             const action = await inputHandler.onSteer!(message);
-            if (stdinClosed()) throw new JobInputClosedError();
+            // A handler that delivered on its own (an RPC that succeeded) has delivered, even if the job
+            // stopped meanwhile; only a write still to do can find the input closed.
             if (action.write !== undefined) {
+              if (stdinClosed()) throw new JobInputClosedError();
               try {
                 child.stdin!.write(action.write, 'utf8');
               } catch (error) {
