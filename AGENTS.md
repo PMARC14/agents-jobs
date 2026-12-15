@@ -12,4 +12,6 @@
 - Land changes by pull request with a review; maintainers merge. PRs squash-merge.
 - A running server loads `dist`: after a merge, rebuild (`npm run build`), restart the MCP client, and reinstall the agy hook (`bash scripts/install-agy-hooks.sh`) when its shim changes.
 
+- When Codex, agy, Claude Code or an MCP client updates, follow [docs/cli-updates.md](docs/cli-updates.md): smoke-test, fix the affected parser or builder with fixtures, then bump the verified versions.
+
 See [ROADMAP.md](ROADMAP.md) for open gaps and planned work.
