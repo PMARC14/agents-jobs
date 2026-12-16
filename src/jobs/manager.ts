@@ -3825,8 +3825,18 @@ export class JobManager {
       });
     const inspectInFlight = (record: PrRecord): { busy: JobMeta } | PrInFlightOutcome => {
       const jobs = this.store.list();
-      const child = jobs.find(job => job.id === record.inFlight!.childId);
-      if (!child) return { commit: false };
+      const childId = record.inFlight!.childId;
+      // A live retry/handoff/follow-up spawned from the in-flight child blocks a re-send, even if
+      // retention has already removed the child. A paused job whose pause was cleared never resumes.
+      const continuation = jobs.find(
+        other =>
+          other.id !== childId &&
+          (other.reserved ||
+            (!terminal(other) && !(other.state === 'paused' && other.pauseCleared))) &&
+          [other.requeuedFrom, other.handoffFrom, other.followUpOf].includes(childId)
+      );
+      const child = jobs.find(job => job.id === childId);
+      if (!child) return continuation ? { busy: continuation } : { commit: false };
       if (child.followUpOf !== record.anchorJobId) {
         throw new PrError(
           'corrupt_record',
@@ -3849,13 +3859,7 @@ export class JobManager {
           anchorSession: child.sessionId ?? child.resumeSession,
         };
       }
-      // On discard, avoid overlapping a live retry/handoff/follow-up spawned from the discarded child.
-      const continuation = jobs.find(
-        other =>
-          other.id !== child.id &&
-          (!terminal(other) || other.reserved) &&
-          [other.requeuedFrom, other.handoffFrom, other.followUpOf].includes(child.id)
-      );
+      // On discard, avoid overlapping a live continuation spawned from the discarded child.
       if (continuation) return { busy: continuation };
       const usable = !!child.sessionId && child.reason !== 'superseded' && worktreeOk(child);
       return {

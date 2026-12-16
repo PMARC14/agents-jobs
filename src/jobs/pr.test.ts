@@ -2884,6 +2884,88 @@ test('cross-connector retry/handoff/follow-up overlap: discard returns busy whil
   }
 });
 
+test('continuation guard: a pruned child with a live retry stays busy; a cleared-pause continuation does not block', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const gh1 = fakeGh({ reviews: [], inline: [fixtures.inline[0]], issue: [], checks: [] });
+  try {
+    const parent = await manager.start({ prompt: 'work', cwd: f.home });
+    await until(() => manager.store.get(parent.jobId).state === 'completed');
+    const record = (url: string) => ({
+      ...newPrRecord(url, parent.jobId),
+      anchorConnector: 'codex',
+      anchorSession: 'fake-session',
+    });
+
+    // The in-flight child is gone (pruned) but its cross-connector retry is still running.
+    const prunedUrl = 'https://github.com/acme/widgets/pull/320';
+    manager.store.create(
+      meta(f.home, {
+        id: 'retry-of-pruned',
+        connector: 'agy',
+        state: 'running',
+        requeuedFrom: 'pruned-child',
+      }),
+      'retry'
+    );
+    markPrInFlight(
+      f.home,
+      record(prunedUrl),
+      { 'inline:100': 'v1' },
+      'pruned-child',
+      'op-pruned',
+      new Set()
+    );
+    const busy = await manager.prFeedback({ jobId: parent.jobId, pr: prunedUrl, gh: gh1 });
+    assert.equal(busy.state, 'busy');
+    assert.equal(busy.jobId, 'retry-of-pruned');
+    manager.store.write({
+      ...manager.store.get('retry-of-pruned'),
+      state: 'completed',
+      finishedAt: Date.now(),
+    });
+
+    // A handoff whose pause was cleared (worktree collected) never resumes, so it must not block.
+    const clearedUrl = 'https://github.com/acme/widgets/pull/321';
+    manager.store.create(
+      meta(f.home, {
+        id: 'failed-child-cleared',
+        connector: 'codex',
+        followUpOf: parent.jobId,
+        resumeSession: 'fake-session',
+        state: 'failed',
+        reason: 'cli_error',
+        finishedAt: Date.now(),
+      }),
+      'failed pr prompt'
+    );
+    manager.store.create(
+      meta(f.home, {
+        id: 'cleared-handoff',
+        connector: 'agy',
+        state: 'paused',
+        pauseCleared: true,
+        handoffFrom: 'failed-child-cleared',
+      }),
+      'handoff'
+    );
+    markPrInFlight(
+      f.home,
+      record(clearedUrl),
+      { 'inline:100': 'v1' },
+      'failed-child-cleared',
+      'op-cleared',
+      new Set()
+    );
+    const resumed = await manager.prFeedback({ jobId: parent.jobId, pr: clearedUrl, gh: gh1 });
+    assert.equal(resumed.state, 'resumed');
+    await until(() => manager.store.get(resumed.jobId).state === 'completed');
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
 test('selectFeedback counts dropped only for new untrusted items, not already-delivered ones', async () => {
   const snap = await fetchPrSnapshot(URL, fakeGh());
   const first = selectFeedback(snap, newPrRecord(URL, 'j1'));
