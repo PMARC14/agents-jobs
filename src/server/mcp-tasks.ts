@@ -33,13 +33,18 @@ import { answeredInput, progressMessage, watchJob, type AnsweredInput } from '..
 import { clientAgentTaskMeta, clientWireId } from './client-schemas.js';
 import { trafficLog, type TrafficLog } from './traffic-log.js';
 import { selfConnectorOf } from './self-connector.js';
+import {
+  MODERN_PROTOCOL,
+  SERVER_INFO,
+  SERVER_INFO_META,
+  TASK_EXTENSION,
+  discoverResult,
+} from './discover.js';
 
-export const TASK_EXTENSION = 'io.modelcontextprotocol/tasks';
-export const MODERN_PROTOCOL = '2026-07-28';
+export { MODERN_PROTOCOL, SERVER_INFO, TASK_EXTENSION, taskCapabilities } from './discover.js';
+
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
 const CLIENT_META = 'io.modelcontextprotocol/clientCapabilities';
-const SERVER_INFO_META = 'io.modelcontextprotocol/serverInfo';
-export const SERVER_INFO = { name: 'agents', version: '3.0.0' };
 /** 2026-07-28 results that extend CacheableResult and so carry `ttlMs` and `cacheScope`. */
 const CACHEABLE = [
   'server/discover',
@@ -53,7 +58,6 @@ const MISSING_CLIENT_CAPABILITY = -32021;
 const POLL_MS = 15000;
 /** How long an unreadable terminal marker is treated as a winner still writing it (or briefly locked) before the json wins. */
 const UNREADABLE_MARKER_GRACE_MS = 5000;
-export const taskCapabilities = { list: {}, cancel: {}, requests: { tools: { call: {} } } };
 /** Whether a request carries the 2026-07-28 protocol version in its `_meta`. */
 export const modern = (params: any) => params?._meta?.[VERSION_META] === MODERN_PROTOCOL;
 /** Capabilities are per request in 2026-07-28; nothing is inferred from earlier requests. */
@@ -589,14 +593,8 @@ export function registerMcpTasks(
     }),
     async () => {
       connectionModern = true;
-      // The extension replaces the 2025 `tasks` capability, and logging is deprecated (SEP-2577);
-      // the stdio transport adds `resultType`, the cache hints and the server identity.
-      const { tasks: _tasks, logging: _logging, ...capabilities } = discovery.capabilities;
-      return {
-        supportedVersions: [MODERN_PROTOCOL],
-        capabilities: { ...capabilities, extensions: { [TASK_EXTENSION]: {} } },
-        ...(discovery.instructions ? { instructions: discovery.instructions } : {}),
-      };
+      // The same reply the entry sends before the server has loaded (see discover.ts).
+      return discoverResult(discovery.capabilities, discovery.instructions);
     }
   );
   /** Modern task requests need the extension in their own capabilities; legacy ones pass. */

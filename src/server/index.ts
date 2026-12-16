@@ -26,23 +26,12 @@ import {
 } from './tools.js';
 import { ProgressReporter } from './progress.js';
 import { executeJobWatch, needsJobWatch } from './job-watch-progress.js';
-import {
-  registerMcpTasks,
-  SERVER_INFO,
-  TaskStdioTransport,
-  taskCapabilities,
-} from './mcp-tasks.js';
+import { registerMcpTasks, TaskStdioTransport } from './mcp-tasks.js';
+import { SERVER_CAPABILITIES as capabilities, SERVER_INFO, takeEarlyInput } from './discover.js';
 import { registerResources } from './resources.js';
 import { toolErrorResult } from './errors.js';
 import { JobError } from '../jobs/errors.js';
-import { hiddenForCurrentClient, setClientName } from './self-connector.js';
-
-const capabilities = {
-  tools: {},
-  logging: {},
-  resources: {},
-  tasks: taskCapabilities,
-};
+import { hiddenForCurrentClient, hiddenForRequest, setClientName } from './self-connector.js';
 
 const server = new Server(SERVER_INFO, { capabilities });
 installRequestErrorReporting(server);
@@ -135,7 +124,7 @@ server.setRequestHandler(
 server.setRequestHandler(
   ListToolsRequestSchema,
   async (_request: ListToolsRequest): Promise<{ tools: Tool[] }> => {
-    const hidden = hiddenForCurrentClient(prefixOf);
+    const hidden = hiddenForRequest(prefixOf, _request.params);
     return {
       tools: getToolDefinitions().filter(tool => !hidden.has(tool.name)) as unknown as Tool[],
     };
@@ -147,7 +136,7 @@ server.setRequestHandler(
   CallToolRequestSchema,
   async (request: CallToolRequest, extra): Promise<CallToolResult | CreateTaskResult> => {
     const toolName: string = request.params.name;
-    if (hiddenForCurrentClient(prefixOf).has(toolName))
+    if (hiddenForRequest(prefixOf, request.params).has(toolName))
       throw new JobError(
         'unknown_tool',
         `${toolName} is hidden from this client, which has its own native subagents; set showSelfConnector (or AGENTS_JOBS_SHOW_SELF_CONNECTOR=1) to use it`
@@ -238,7 +227,19 @@ server.setRequestHandler(
 // Start the server
 async function main() {
   Logger.debug('init agents-jobs');
-  const transport = new TaskStdioTransport(connectors.map(entry => entry.prefix));
+  // The entry may have read stdin already to answer server/discover early (see discover.ts).
+  const early = takeEarlyInput();
+  for (const { request, reply } of early?.answered ?? []) {
+    trafficLog.message('in', request as any);
+    trafficLog.message('out', reply as any);
+  }
+  const input = early?.input ?? process.stdin;
+  const transport = new TaskStdioTransport(
+    connectors.map(entry => entry.prefix),
+    trafficLog,
+    input,
+    process.stdout
+  );
   server.onclose = () => {
     mcpTasks.close();
     // The SDK aborts in-flight requests. Job processes and their queue keep running;
@@ -251,8 +252,8 @@ async function main() {
     void server.close().catch(error => Logger.error('Failed to close MCP transport:', error));
   };
   // The stdio transport does not close itself on EOF or a broken output pipe.
-  process.stdin.once('end', disconnect);
-  process.stdin.once('close', disconnect);
+  input.once('end', disconnect);
+  input.once('close', disconnect);
   process.stdout.once('error', disconnect);
   await server.connect(transport);
   Logger.debug('agents-jobs listening on stdio');
