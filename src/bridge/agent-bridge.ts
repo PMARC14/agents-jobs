@@ -186,7 +186,12 @@ export function createBridge(
                     description: "With what: 'patch', the repo-relative path of one changed file",
                   },
                   offset: { type: 'integer', default: 0, minimum: 0 },
-                  limit: { type: 'integer', default: READ_JOB_CAP, maximum: READ_JOB_CAP },
+                  limit: {
+                    type: 'integer',
+                    default: READ_JOB_CAP,
+                    minimum: 1,
+                    maximum: READ_JOB_CAP,
+                  },
                 },
                 required: ['jobId', 'what'],
               },

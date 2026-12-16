@@ -119,7 +119,8 @@ export interface StartOptions {
   /** Hand-off from the orchestrator: summary text and an optional read-only transcript path. */
   handoff?: { summary: string; transcriptPath?: string };
   /** Continue a stopped job: a different connector gets a hand-off summary, the same one its native session. */
-  handoffFrom?: string /** Jobs the worker may read through the bridge's `read_job`; at most 10, each must exist. */;
+  handoffFrom?: string;
+  /** Jobs the worker may read through the bridge's `read_job`; at most 10, each must exist. */
   readableJobs?: string[];
   /** The worker job launching this one (a nested server's AGENT_JOB_ID); dropped when unknown. */
   parentJobId?: string;
@@ -256,6 +257,8 @@ const ownSession = (job: Pick<JobMeta, 'ownSession' | 'resumeSession'>) =>
 
 const VIEWER_PATCH_LIMIT = 64 * 1024 * 1024;
 export const MAX_READABLE_JOBS = 10;
+/** Children `agent_status` names for one job; `childCount` gives the full number. */
+const MAX_LISTED_CHILDREN = 50;
 /** Deepest parent chain `agent_stop` cascade follows. */
 const MAX_JOB_DEPTH = 10;
 
@@ -2946,7 +2949,8 @@ export class JobManager {
       }
       level = next;
     }
-    const live = new Set(jobs.filter(job => !terminal(job)).map(job => job.id));
+    // Like status and cancel: a kill-failed or lost job that still holds its slot is live.
+    const live = new Set(jobs.filter(job => !terminal(job) || job.reserved).map(job => job.id));
     return found
       .filter(entry => live.has(entry.id))
       .sort((a, b) => b.depth - a.depth)
@@ -3016,10 +3020,15 @@ export class JobManager {
           .slice(0, 100)
       ).map(job => this.summary(job));
     const job = this.store.get(jobId);
-    const children = this.store
+    const allChildren = this.store
       .list()
-      .filter(child => child.parentJobId === jobId)
-      .map(child => ({ jobId: child.id, label: child.label, state: child.state }));
+      .filter(child => child.parentJobId === jobId && child.id !== jobId);
+    const children = allChildren.slice(0, MAX_LISTED_CHILDREN).map(child => ({
+      jobId: child.id,
+      label:
+        child.label && child.label.length > 200 ? `${child.label.slice(0, 200)}...` : child.label,
+      state: child.state,
+    }));
     const exit = this.store.readExit(jobId);
     const finishedAt = (terminal(job) ? exit?.finishedAt : undefined) ?? job.finishedAt;
     const activity =
@@ -3058,7 +3067,13 @@ export class JobManager {
       worktree: job.worktree?.path,
       ...(job.parentJobId ? { parentJobId: job.parentJobId } : {}),
       ...(job.readableJobs?.length ? { readableJobs: job.readableJobs } : {}),
-      ...(children.length ? { children } : {}),
+      ...(children.length
+        ? {
+            children,
+            childCount: allChildren.length,
+            ...(allChildren.length > children.length ? { childrenTruncated: true } : {}),
+          }
+        : {}),
       lastActivity: activity.replace(/\s+/g, ' ').slice(0, 200),
     };
   }
@@ -3203,6 +3218,23 @@ export class JobManager {
       }
     }
     return this.store.page(jobId, name, start, size);
+  }
+
+  /**
+   * Throws when this server cannot stop the job: it exists, is live and its owner is another server
+   * that is gone (recovery marks it lost). Returns true when the job has already ended, so there is
+   * nothing to stop.
+   */
+  async assertCancellable(jobId: string): Promise<boolean> {
+    await this.initialize();
+    const job = this.store.get(jobId);
+    if (terminal(job) && !job.reserved) return true;
+    if (this.owns(job) || !job.owner) return false;
+    if (job.state === 'paused' || (job.state === 'queued' && !job.reserved)) return false;
+    if (await ownerAlive(job.owner)) return false;
+    throw new Error(
+      'The server that owns this job is gone; recovery will mark it lost and end its process tree'
+    );
   }
 
   async cancel(jobId: string) {

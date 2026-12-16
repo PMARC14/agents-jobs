@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
+import spawn from 'cross-spawn';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -17,6 +18,7 @@ import { codexBridge } from '../connectors/codex/codexBridge.js';
 import { buildClaudeArgs } from '../connectors/claude/claudeCommandBuilder.js';
 import { classifyAgyCall, isOtherMcpCall } from '../hooks/agy-policy.js';
 import { textPatch } from './job-view.js';
+import { expireQuestion } from './question-expiry.js';
 
 const SECRET = 'SENTINEL-do-not-leak';
 const prefixOf = (id: string) => id;
@@ -116,8 +118,75 @@ test('the server hides and refuses control tools for a client named in readOnlyC
       assert.equal(refused.isError, true);
       assert.match(refused.content[0].text, /readOnlyClients/);
     }
+    // health reports the hidden tools for this client.
+    const health = (await client.callTool({ name: 'health', arguments: {} })) as {
+      content: { text: string }[];
+    };
+    const reported = JSON.parse(health.content[0].text).client;
+    assert.equal(reported.name, 'viewer-test');
+    for (const name of ['codex_agent', ...CONTROL]) assert.ok(reported.hiddenTools.includes(name));
   } finally {
     await client.close();
+    f.cleanup();
+  }
+});
+
+test('a legacy read-only client is refused before it sends notifications/initialized', async () => {
+  const f = fixture();
+  writeFileSync(
+    join(f.home, 'config.json'),
+    JSON.stringify({ wakeHold: false, readOnlyClients: ['early-viewer'] })
+  );
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    AGENTS_JOBS_HOME: f.home,
+    CODEX_CLI_PATH: join(f.home, 'missing-codex'),
+    PATH: f.home,
+  };
+  delete env.AGENT_JOB_ID;
+  delete env.AGENTS_JOBS_ALLOW_NESTED;
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../index.js', import.meta.url))], {
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let buffer = '';
+  const replies = new Map<number, any>();
+  child.stdout!.setEncoding('utf8');
+  child.stdout!.on('data', chunk => {
+    buffer += chunk;
+    let end: number;
+    while ((end = buffer.indexOf('\n')) >= 0) {
+      const message = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      if (message.id !== undefined) replies.set(message.id, message);
+    }
+  });
+  const request = async (id: number, method: string, params: object) => {
+    child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    await until(() => replies.has(id), method);
+    return replies.get(id);
+  };
+  try {
+    await request(1, 'initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'early-viewer', version: '1' },
+    });
+    // No notifications/initialized: the initialize name still applies.
+    const names = (await request(2, 'tools/list', {})).result.tools.map((t: any) => t.name);
+    assert.ok(!names.includes('agent_stop') && !names.includes('codex_agent'));
+    const refused = await request(3, 'tools/call', {
+      name: 'agent_stop',
+      arguments: { jobId: 'x' },
+    });
+    assert.match(
+      refused.error?.message ?? refused.result?.content?.[0]?.text ?? '',
+      /readOnlyClients/
+    );
+  } finally {
+    child.kill();
+    await new Promise(done => child.once('close', done));
     f.cleanup();
   }
 });
@@ -406,6 +475,206 @@ test('a child question names the child and its parent', async () => {
     assert.equal(event.event, 'question');
     assert.equal(event.label, 'reviewer');
     assert.deepEqual(event.parent, { jobId: 'boss', label: 'label-boss' });
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('retries and expired-question resumes keep readableJobs and parentJobId', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    seedJob(manager.store, f.home, 'target');
+    seedJob(manager.store, f.home, 'boss');
+    const inherited = { readableJobs: ['target'], parentJobId: 'boss' };
+    seedJob(manager.store, f.home, 'failed-job', { state: 'failed', ...inherited });
+    const retried = await manager.requeue('failed-job');
+    const retry = manager.store.get(retried.jobId);
+    assert.deepEqual([retry.readableJobs, retry.parentJobId], [['target'], 'boss']);
+    await until(() => manager.store.get(retried.jobId).state === 'completed');
+
+    // An expired question on an orphan pauses it; answering resumes the session as a new job.
+    const orphan = meta(f.home, {
+      id: 'expired-kid',
+      state: 'running',
+      sessionId: 'session',
+      owner: { pid: 2147483647, startTime: 'dead' },
+      ...inherited,
+    });
+    manager.store.create(orphan, 'original');
+    writeFileSync(
+      join(manager.store.dir(orphan.id), 'question.json'),
+      JSON.stringify({ id: 'qid', question: 'Need a decision?', askedAt: Date.now() })
+    );
+    assert.equal(expireQuestion(manager.store.dir(orphan.id), 'qid'), true);
+    const second = new JobManager(fakeConnector(f.script), f.config);
+    try {
+      await second.initialize();
+      assert.equal(second.store.get(orphan.id).reason, 'question_expired');
+      const answered = (await second.respond(orphan.id, { answer: 'go' })) as {
+        resumedJobId?: string;
+      };
+      const resumed = second.store.get(answered.resumedJobId!);
+      assert.deepEqual([resumed.readableJobs, resumed.parentJobId], [['target'], 'boss']);
+      await until(() => second.store.get(answered.resumedJobId!).state === 'completed');
+    } finally {
+      await second.dispose();
+    }
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('read_job edge cases: file without patch, paging, and a pruned granted job', async () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  seedJob(store, f.home, 'target');
+  writeFileSync(store.path('target', 'final'), 'abcdefghij');
+  store.create(meta(f.home, { id: 'worker', state: 'running', readableJobs: ['target'] }), 'w');
+  const p = await bridgePeer(f.home, 'worker');
+  try {
+    const bad = await p.read({ jobId: 'target', what: 'final', file: 'a.ts' });
+    assert.equal(bad.isError, true);
+    assert.match(bad.content[0].text, /only with what: 'patch'/);
+    const pages: string[] = [];
+    for (let offset = 0; ; ) {
+      const page = JSON.parse(
+        (await p.read({ jobId: 'target', what: 'final', offset, limit: 4 })).content[0].text
+      );
+      pages.push(page.text);
+      assert.equal(page.total, 10);
+      if (page.nextOffset >= page.total) break;
+      offset = page.nextOffset;
+    }
+    assert.deepEqual(pages, ['abcd', 'efgh', 'ij']);
+    const past = JSON.parse(
+      (await p.read({ jobId: 'target', what: 'final', offset: 50 })).content[0].text
+    );
+    assert.equal(past.text, '');
+    // A granted job that retention pruned reads as unknown, with no path in the message.
+    rmSync(store.dir('target'), { recursive: true, force: true });
+    const gone = await p.read({ jobId: 'target', what: 'status' });
+    assert.equal(gone.isError, true);
+    assert.match(gone.content[0].text, /Unknown jobId: target/);
+    assert.ok(!gone.content[0].text.includes(f.home));
+  } finally {
+    await p.close();
+    f.cleanup();
+  }
+});
+
+test('groupByParent nests three levels under their roots, newest first', () => {
+  const job = (id: string, parentJobId?: string) => ({ id, parentJobId }) as any;
+  // Newest first, as the store lists them.
+  const grouped = groupByParent([
+    job('grandchild', 'child'),
+    job('other-root'),
+    job('child2', 'root'),
+    job('child', 'root'),
+    job('root'),
+  ]);
+  assert.deepEqual(
+    grouped.map(entry => entry.id),
+    ['other-root', 'root', 'child2', 'child', 'grandchild']
+  );
+});
+
+test('agent_stop cascade survives one failing child and a live parent cycle', async () => {
+  const f = fixture();
+  f.config.maxJobs = 4;
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const registry: JobTool[] = [];
+  let broken = '';
+  registerJobTools(
+    Object.assign(registry, { some: registry.some.bind(registry) }),
+    'codex',
+    manager,
+    {
+      managerForJob: id => {
+        if (id && id === broken) throw new Error('lookup failed');
+        return manager;
+      },
+    }
+  );
+  const stop = registry.find(tool => tool.name === 'agent_stop')!;
+  const gate = join(f.home, 'never');
+  const prompt = JSON.stringify({ gate });
+  try {
+    const parent = await manager.start({ prompt, cwd: f.home });
+    const good = await manager.start({ prompt, cwd: f.home, parentJobId: parent.jobId });
+    const bad = await manager.start({ prompt, cwd: f.home, parentJobId: parent.jobId });
+    await until(() =>
+      [parent, good, bad].every(j => manager.store.get(j.jobId).state === 'running')
+    );
+    // A live cycle: the parent claims its own child as parent.
+    manager.store.write({ ...manager.store.get(parent.jobId), parentJobId: good.jobId });
+    broken = bad.jobId;
+    const out = JSON.parse(await stop.execute({ jobId: parent.jobId, cascade: true }));
+    const byId = Object.fromEntries(
+      out.cascade.map((entry: { jobId: string }) => [entry.jobId, entry])
+    );
+    assert.equal(byId[good.jobId].state, 'killed');
+    assert.match(byId[bad.jobId].error, /lookup failed/);
+    assert.equal(out.cascade.length, 2, 'the cycle does not repeat the parent');
+    assert.equal(manager.store.get(parent.jobId).state, 'killed');
+    assert.equal(manager.store.get(good.jobId).state, 'killed');
+    broken = '';
+    await stop.execute({ jobId: bad.jobId });
+  } finally {
+    writeFileSync(gate, '');
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('a child approval names the child and its parent', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    seedJob(manager.store, f.home, 'boss');
+    manager.store.create(
+      meta(f.home, {
+        id: 'kid',
+        label: 'builder',
+        parentJobId: 'boss',
+        state: 'running',
+        pendingApproval: {
+          id: 'a1',
+          kind: 'commandExecution',
+          summary: 'npm test',
+          requestedAt: 1,
+        },
+      }),
+      'p'
+    );
+    const event = (await manager.watch('kid', 1, { untilNextEvent: {} })) as any;
+    assert.equal(event.event, 'approval');
+    assert.equal(event.label, 'builder');
+    assert.deepEqual(event.parent, { jobId: 'boss', label: 'label-boss' });
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('agent_status children exclude the job itself, clip labels and cap at 50', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    seedJob(manager.store, f.home, 'root', { parentJobId: 'root' });
+    for (let i = 0; i < 52; i++)
+      seedJob(manager.store, f.home, `kid-${i}`, { parentJobId: 'root', label: 'x'.repeat(300) });
+    const status = (await manager.status('root')) as any;
+    assert.equal(status.children.length, 50);
+    assert.equal(status.childCount, 52);
+    assert.equal(status.childrenTruncated, true);
+    assert.ok(status.children.every((child: any) => child.jobId !== 'root'));
+    assert.equal(status.children[0].label.length, 203);
   } finally {
     await manager.dispose();
     f.cleanup();

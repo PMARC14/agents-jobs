@@ -57,7 +57,10 @@ const bridgeTools = (readJob: boolean) => [...BRIDGE_TOOLS, ...(readJob ? ['read
 function isBridgeCall(name: string, args: Record<string, unknown>, readJob = false): boolean {
   const tools = bridgeTools(readJob);
   if (name === 'call_mcp_tool')
-    return args.ServerName === 'agent_bridge' && tools.includes(String(args.ToolName));
+    return (
+      (args.ServerName ?? args.serverName) === 'agent_bridge' &&
+      tools.includes(String(args.ToolName ?? args.toolName))
+    );
   return new RegExp(`^mcp_{1,2}agent_bridge_{1,2}(?:${tools.join('|')})$`, 'i').test(name);
 }
 
@@ -67,7 +70,9 @@ export function isOtherMcpCall(
   args: Record<string, unknown>,
   readJob = false
 ): boolean {
-  if (name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource')
+  // A bridge tool the job may not call (read_job without a grant) counts as another MCP call.
+  if (name === 'call_mcp_tool') return !isBridgeCall(name, args, readJob);
+  if (name === 'list_resources' || name === 'read_resource')
     return (args.ServerName ?? args.serverName) !== 'agent_bridge';
   return /^mcp_{1,2}/i.test(name) && !isBridgeCall(name, args, readJob);
 }

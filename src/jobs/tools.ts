@@ -391,18 +391,42 @@ export function registerJobTools(
     }),
     async (manager, args) => {
       if (!args.cascade) return manager.cancel(args.jobId);
+      // Refuse before touching children when the job itself cannot be stopped from here.
+      const parentDone = await manager.assertCancellable(args.jobId);
       // Children first: a child's owner is the nested server inside the parent's process tree.
+      // Passes repeat (bounded) so children launched while stopping are stopped too.
       const children: { jobId: string; state?: unknown; error?: string }[] = [];
-      for (const id of manager.liveDescendants(args.jobId)) {
-        const owner = options.managerForJob?.(id) ?? manager;
-        try {
-          const stopped = (await owner.cancel(id)) as { state?: unknown };
-          children.push({ jobId: id, state: stopped.state });
-        } catch (error) {
-          children.push({ jobId: id, error: (error as Error).message });
+      const tried = new Set<string>();
+      for (let pass = 0; pass < 3; pass++) {
+        const pending = manager.liveDescendants(args.jobId).filter(id => !tried.has(id));
+        if (!pending.length) break;
+        for (const id of pending) {
+          tried.add(id);
+          try {
+            const current = manager.store.get(id);
+            // Ended on its own since the scan: nothing to stop, whoever owns it.
+            if (
+              ['completed', 'failed', 'killed', 'lost'].includes(current.state) &&
+              !current.reserved
+            ) {
+              children.push({ jobId: id, state: current.state });
+              continue;
+            }
+            const owner = options.managerForJob?.(id) ?? manager;
+            const stopped = (await owner.cancel(id)) as { state?: unknown };
+            children.push({ jobId: id, state: stopped.state });
+          } catch (error) {
+            children.push({ jobId: id, error: (error as Error).message });
+          }
         }
       }
-      return { ...((await manager.cancel(args.jobId)) as object), cascade: children };
+      if (parentDone)
+        return { ...((await manager.status(args.jobId)) as object), cascade: children };
+      try {
+        return { ...((await manager.cancel(args.jobId)) as object), cascade: children };
+      } catch (error) {
+        return { jobId: args.jobId, error: (error as Error).message, cascade: children };
+      }
     }
   );
   add(

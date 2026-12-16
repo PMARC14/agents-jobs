@@ -426,29 +426,56 @@ for (const prefix of ['codex', 'agy']) {
       }
     });
 
-    if (era === 'legacy')
-      test(`${prefix} a read-only client cannot stop a worker through tasks/cancel`, async () => {
-        const owner = await setup(undefined, era);
-        let viewer: Awaited<ReturnType<typeof setup>> | undefined;
-        try {
-          const taskId = taskIdOf(await owner.start({ waitMs: 60000 }, taskArg));
-          await until(() => owner.store.get(taskId).state === 'running');
-          // The owner started before this config existed, so only the viewer is read-only.
-          writeFileSync(
-            join(owner.f.home, 'config.json'),
-            JSON.stringify({ wakeHold: false, readOnlyClients: ['task-viewer'] })
+    test(`${prefix} ${era} a read-only client sees no control tools and cannot stop a worker`, async () => {
+      const owner = await setup(undefined, era);
+      let viewer: Awaited<ReturnType<typeof setup>> | undefined;
+      try {
+        const taskId = taskIdOf(await owner.start({ waitMs: 60000 }, taskArg));
+        await until(() => owner.store.get(taskId).state === 'running');
+        // The owner started before this config existed, so only the viewer is read-only.
+        writeFileSync(
+          join(owner.f.home, 'config.json'),
+          JSON.stringify({ wakeHold: false, readOnlyClients: ['task-viewer'] })
+        );
+        viewer = await setup(owner.f, era, { client: 'task-viewer' });
+        const meta = era === 'modern' ? { _meta: modernMeta(true, 'task-viewer') } : {};
+        const names = (await viewer.rpc('tools/list')).tools.map((t: any) => t.name);
+        assert.ok(!names.includes(`${prefix}_agent`) && !names.includes('agent_stop'));
+        assert.ok(names.includes('agent_follow'));
+        for (const [name, args] of [
+          ['agent_stop', { jobId: taskId }],
+          [`${prefix}_agent`, { prompt: 'x', cwd: owner.f.home }],
+        ] as const) {
+          const reply = await viewer.raw('tools/call', { name, arguments: args, ...meta });
+          const text = reply.error?.message ?? reply.result?.content?.[0]?.text ?? '';
+          assert.match(text, /readOnlyClients/, name);
+          // Task-augmented calls are refused the same way.
+          const tasked = await viewer.raw('tools/call', {
+            name,
+            arguments: args,
+            ...(era === 'legacy' ? { task: {} } : {}),
+            ...meta,
+          });
+          assert.match(
+            tasked.error?.message ?? tasked.result?.content?.[0]?.text ?? '',
+            /readOnlyClients/
           );
-          viewer = await setup(owner.f, era, { client: 'task-viewer' });
-          const refused = await viewer.raw('tasks/cancel', { taskId });
-          assert.match(refused.error?.message ?? '', /readOnlyClients/);
-          assert.equal(owner.store.get(taskId).state, 'running');
-          assert.equal((await owner.rpc('tasks/cancel', { taskId })).status, 'cancelled');
-        } finally {
-          await viewer?.cleanup();
-          await owner.cleanup();
-          owner.f.cleanup();
         }
-      });
+        const refused = await viewer.raw('tasks/cancel', { taskId, ...meta });
+        assert.match(refused.error?.message ?? '', /readOnlyClients/);
+        assert.equal(owner.store.get(taskId).state, 'running');
+        // Cancelling its own follow task only ends the watch, so a viewer may.
+        const follow = taskIdOf(await viewer.call('agent_follow', { jobId: taskId }, taskArg));
+        await viewer.rpc('tasks/cancel', { taskId: follow });
+        assert.equal(owner.store.get(taskId).state, 'running');
+        await owner.rpc('tasks/cancel', { taskId });
+        await until(() => owner.store.get(taskId).state === 'killed');
+      } finally {
+        await viewer?.cleanup();
+        await owner.cleanup();
+        owner.f.cleanup();
+      }
+    });
 
     test(`${prefix} ${era} retry and resume return tasks that complete at a pause or stop`, async () => {
       const s = await setup(undefined, era);
