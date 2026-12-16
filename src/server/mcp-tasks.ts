@@ -42,7 +42,8 @@ const POLL_MS = 15000;
 /** How long an unreadable terminal marker is treated as a winner still writing it (or briefly locked) before the json wins. */
 const UNREADABLE_MARKER_GRACE_MS = 5000;
 export const taskCapabilities = { list: {}, cancel: {}, requests: { tools: { call: {} } } };
-const modern = (params: any) => params?._meta?.[VERSION_META] === MODERN_PROTOCOL;
+/** Whether a request carries the 2026-07-28 protocol version in its `_meta`. */
+export const modern = (params: any) => params?._meta?.[VERSION_META] === MODERN_PROTOCOL;
 const supportsTask = (prefix: string | readonly string[], name: string): boolean =>
   ['agent_follow', 'agent_retry', 'agent_answer', 'agent_message'].includes(name) ||
   (typeof prefix === 'string' ? [prefix] : prefix).some(item => name === `${item}_agent`);
