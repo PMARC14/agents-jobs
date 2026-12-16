@@ -127,7 +127,9 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
       }, 3000);
       pending.set(id, {
         resolve: message =>
-          message.error ? reject(new Error(message.error.message)) : resolve(message.result),
+          message.error
+            ? reject(Object.assign(new Error(message.error.message), { code: message.error.code }))
+            : resolve(message.result),
         timer,
       });
       input.write(
@@ -217,14 +219,16 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
       specGetTaskResult.parse(reply);
     });
     await check('no tasks/list or tasks/result', async () => {
-      for (const method of ['tasks/list', 'tasks/result'])
-        if (
-          await rpc(method, { taskId }).then(
-            () => true,
-            () => false
-          )
-        )
-          throw new Error(`${method} must be method-not-found under 2026-07-28`);
+      for (const method of ['tasks/list', 'tasks/result']) {
+        const code = await rpc(method, { taskId }).then(
+          () => undefined,
+          error => error.code
+        );
+        if (code !== -32601)
+          throw new Error(
+            `${method} must be method-not-found (-32601) under 2026-07-28, got ${code}`
+          );
+      }
     });
     for (const state of ['queued', 'paused', 'running'] as const) {
       await check(`get ${state === 'running' ? 'question' : state}`, async () => {
