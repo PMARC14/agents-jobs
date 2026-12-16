@@ -779,6 +779,7 @@ export class JobManager {
               ? original.worktree
               : undefined;
           if (reusable) this.assertWorktreeFree(reusable.path, original);
+          this.assertSessionFree(original);
           // A resume that paused on a quota pause before starting is still pending: the new message joins its
           // prompt and replaces it, whether sent to the pending follow-up or to the job it continues.
           if (internal.mergePending) {
@@ -822,6 +823,7 @@ export class JobManager {
             parentJobId: original.parentJobId,
           };
           meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
+          if (meta.resumeSession) this.assertSessionFree(meta);
           this.store.create(meta, prompt);
           // A follow-up supersedes a paused job's automatic retry, like requeue does.
           if (original.state === 'paused') this.supersede(original, id);
@@ -834,6 +836,7 @@ export class JobManager {
               throw new Error('handoffFrom job changed state while preparing hand-off');
           }
           meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
+          if (meta.resumeSession) this.assertSessionFree(meta);
           this.store.create(meta, prompt);
           if (from?.state === 'paused') this.supersede(from, id);
         }
@@ -914,6 +917,27 @@ export class JobManager {
       );
     if (!job.sessionId && !(this.quotaPaused(job) && job.resumeSession))
       throw new JobError('no_session', 'Job has no sessionId; cannot send a follow-up');
+  }
+
+  /** Any other queued, running or reserved job on the same connector and native session. */
+  private liveSessionContinuation(target: JobMeta): JobMeta | undefined {
+    const sessions = [target.sessionId, target.resumeSession].filter((s): s is string => !!s);
+    if (!sessions.length) return undefined;
+    return this.store.list().find(other => {
+      if (other.id === target.id || other.connector !== target.connector) return false;
+      if (other.state !== 'queued' && other.state !== 'running' && !other.reserved) return false;
+      return sessions.some(s => other.sessionId === s || other.resumeSession === s);
+    });
+  }
+
+  /** Must run under the shared lock. Two live continuations must never resume one native session. */
+  private assertSessionFree(original: JobMeta): void {
+    const active = this.liveSessionContinuation(original);
+    if (active)
+      throw new JobError(
+        active.reserved ? 'still_reserved' : 'not_resumable',
+        `Job ${active.id} already continues this session; wait for it to stop or stop it first`
+      );
   }
 
   /** Must run under the shared lock. Two continuations must never edit one worktree at once. */
@@ -1924,6 +1948,15 @@ export class JobManager {
             .map(job => job.worktree!.path)
         );
         for (const path of await this.liveCollects(sweepForeign)) busyWorktrees.add(path);
+        const jobSessions = (job: Pick<JobMeta, 'connector' | 'sessionId' | 'resumeSession'>) =>
+          [...new Set([job.sessionId, job.resumeSession].filter(Boolean))].map(
+            session => `${job.connector}:${session}`
+          );
+        const busySessions = new Set<string>();
+        for (const job of jobs) {
+          if (job.state !== 'running' && !job.reserved) continue;
+          for (const key of jobSessions(job)) busySessions.add(key);
+        }
         for (const job of jobs.reverse()) {
           if (job.connector !== this.connector.id || terminal(job)) continue;
           if (!job.owner && job.state === 'queued') {
@@ -1991,7 +2024,10 @@ export class JobManager {
           if (slots >= this.config.maxJobs) continue;
           if (job.worktree && !job.worktree.removed && busyWorktrees.has(job.worktree.path))
             continue;
+          const keys = jobSessions(job);
+          if (keys.some(key => busySessions.has(key))) continue;
           if (job.worktree && !job.worktree.removed) busyWorktrees.add(job.worktree.path);
+          for (const key of keys) busySessions.add(key);
           // Reserve before spawning, under the same lock used by both forks.
           if (job.usage)
             job.usage = stampUsage(this.config.home, this.usagePools, job, job.usage.category);
@@ -3466,6 +3502,7 @@ export class JobManager {
       targetConnector?.validateLaunch?.(meta);
       meta.manualRequeue = true;
       meta.requeuedFrom = original.id;
+      if (meta.resumeSession) this.assertSessionFree(meta);
       this.store.create(
         meta,
         handoff +
