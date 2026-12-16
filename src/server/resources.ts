@@ -256,7 +256,7 @@ function sizeOf(store: JobStore, id: string, name: 'final' | 'patch'): number {
   }
 }
 
-export function listResources(store: JobStore, cursor?: string) {
+function listUnchecked(store: JobStore, cursor?: string) {
   let start = 0;
   if (cursor !== undefined) {
     if (!/^[0-9]{1,6}$/.test(cursor)) throw invalid('Invalid cursor.');
@@ -292,6 +292,17 @@ export function listResources(store: JobStore, cursor?: string) {
     ...(end < resources.length ? { nextCursor: String(end) } : {}),
     ...FRESH,
   };
+}
+
+/** Same sanitizing as reads: a store failure is logged here and never reaches the client or traffic log. */
+export function listResources(store: JobStore, cursor?: string) {
+  try {
+    return listUnchecked(store, cursor);
+  } catch (error) {
+    if (error instanceof McpError) throw error;
+    Logger.error('resources/list failed:', error);
+    throw new McpError(ErrorCode.InternalError, 'The resource list could not be read.');
+  }
 }
 
 /** Advertises nothing but `resources: {}`: no subscribe and no listChanged. */

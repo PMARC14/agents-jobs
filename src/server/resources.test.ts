@@ -411,6 +411,28 @@ test('missing artifacts are not found and internal errors are sanitized', async 
   }
 });
 
+test('a store failure while listing returns a generic error without paths', () => {
+  const f = fixture();
+  try {
+    const { store } = seed(f.home);
+    store.peek = () => {
+      throw Object.assign(new Error(`EACCES: scandir ${f.home}/private/jobs`), { code: 'EACCES' });
+    };
+    assert.throws(
+      () => listResources(store),
+      error => {
+        assert.equal((error as { code: number }).code, -32603);
+        assert.ok(!/EACCES|scandir|private/.test((error as Error).message));
+        assert.ok(!(error as Error).message.includes(f.home));
+        return true;
+      }
+    );
+    assert.throws(() => listResources(store, 'nope'), /Invalid cursor/);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('job metadata is bounded and the JSON stays valid', async () => {
   const f = fixture();
   try {
