@@ -24,6 +24,7 @@ export const CONTROL_TOOLS = [
   'agent_retry',
   'agent_stop',
   'agent_collect',
+  'agent_pr_feedback',
 ] as const;
 
 /** A client named in `readOnlyClients` (case-insensitive) may view jobs but not launch, steer or stop them. */

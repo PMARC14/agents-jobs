@@ -106,6 +106,7 @@ test('portable registration exposes prefixed tools with bounded schemas and expl
         'agent_read',
         'agent_retry',
         'agent_collect',
+        'agent_pr_feedback',
       ]
     );
     assert.equal(tools[0].title, 'Codex agent');

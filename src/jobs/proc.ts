@@ -229,7 +229,8 @@ export function runCommandBuffer(
   exe: string,
   args: string[],
   cwd?: string,
-  timeoutMs = 30000
+  timeoutMs = 30000,
+  env?: NodeJS.ProcessEnv
 ): Promise<Buffer> {
   return new Promise((resolveResult, reject) => {
     // Short-lived checks (--version, usage, power, git) also go through the launcher on Windows:
@@ -238,7 +239,7 @@ export function runCommandBuffer(
     const child = safeSpawn(
       exe,
       args,
-      { cwd, stdio: ['ignore', 'pipe', 'pipe'] },
+      { cwd, ...(env ? { env } : {}), stdio: ['ignore', 'pipe', 'pipe'] },
       process.platform === 'win32'
     );
     const stdout: Buffer[] = [];
@@ -275,8 +276,11 @@ export function runCommandBuffer(
         else if (code === 0) resolveResult(Buffer.concat(stdout));
         else
           reject(
-            new Error(
-              `${exe} exited ${code}: ${Buffer.concat(stderr).toString('utf8') || Buffer.concat(stdout).toString('utf8')}`
+            Object.assign(
+              new Error(
+                `${exe} exited ${code}: ${Buffer.concat(stderr).toString('utf8') || Buffer.concat(stdout).toString('utf8')}`
+              ),
+              { exitCode: code }
             )
           );
       });
@@ -288,9 +292,10 @@ export async function runCommand(
   exe: string,
   args: string[],
   cwd?: string,
-  timeoutMs = 30000
+  timeoutMs = 30000,
+  env?: NodeJS.ProcessEnv
 ): Promise<string> {
-  return (await runCommandBuffer(exe, args, cwd, timeoutMs)).toString('utf8').trimEnd();
+  return (await runCommandBuffer(exe, args, cwd, timeoutMs, env)).toString('utf8').trimEnd();
 }
 
 export function systemBinary(name: string): string {

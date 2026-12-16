@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { JobError } from './errors.js';
+import { DEFAULT_ROUNDS, MAX_ROUNDS } from './pr.js';
 
 type ToolSchema = z.ZodType<Record<string, any>>;
 import { JobManager, MAX_READABLE_JOBS, type StartOptions } from './manager.js';
@@ -110,7 +111,11 @@ export function registerJobTools(
         if (name === 'agent') checkTransport(args);
         if (name === 'agent') options.validate?.(parsed);
         let selected =
-          name === 'agent' ? manager : (options.managerForJob?.(parsed.jobId) ?? manager);
+          name === 'agent'
+            ? manager
+            : parsed.jobId
+              ? (options.managerForJob?.(parsed.jobId) ?? manager)
+              : manager;
         if (name === 'agent_retry') {
           options.validateRetry?.(selected, parsed);
           if (parsed.connector)
@@ -513,5 +518,32 @@ export function registerJobTools(
       const { patch, ...result } = await manager.collect(args.jobId, args.remove);
       return { ...result, ...(args.includePatch ? { patch } : {}) };
     }
+  );
+  add(
+    'agent_pr_feedback',
+    'Read new GitHub PR review comments and failed checks through gh and resume the stopped worker that wrote the PR, once per call. Deduplicates by persisted PR cursor and never pushes or creates PRs. Pass dryRun: true to preview the prompt without resuming.',
+    z.object({
+      jobId,
+      pr: z
+        .string()
+        .min(1)
+        .describe('GitHub pull request URL (https://<host>/<owner>/<repo>/pull/<number>).'),
+      dryRun: z
+        .boolean()
+        .default(false)
+        .describe(
+          'Read the PR and return the feedback summary and follow-up prompt without creating or resuming a job.'
+        ),
+      maxRounds: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_ROUNDS)
+        .optional()
+        .describe(
+          `Maximum feedback rounds for this PR (default ${DEFAULT_ROUNDS}, at most ${MAX_ROUNDS}).`
+        ),
+    }),
+    (manager, args) => manager.prFeedback(args)
   );
 }
