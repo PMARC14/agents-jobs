@@ -18,6 +18,7 @@ Changes since the fork:
 - MCP tasks support, structured tool errors with stable reasons, and an optional `claude/channel` wake.
 - The server hides a client's own connector from its tool list.
 - The `com.anthropic/agent-task` task metadata goes only to Claude Code, `tasks/list` starts no watchers, and `selftest` also runs plain (non-task) launch and follow calls.
+- MCP `2026-07-28` alignment: a spec-conformant `server/discover` (result type, cache hints, server identity, no deprecated `logging`), `tasks/update` and acknowledgement-only `tasks/cancel` for the Tasks extension, `-32021` for task requests without it, and no `tasks/list` or `tasks/result` for modern clients; the `2025-11-25` dialect is unchanged.
 - Redaction of secrets in the traffic log and bounded, root-confined `search_files` for bridged workers.
 - Updated Codex CLI compatibility and model catalog; dropped removed model names and approval policies.
 - Renamed to `agents-jobs`: package, state home, `AGENTS_JOBS_*` variables and hook names.

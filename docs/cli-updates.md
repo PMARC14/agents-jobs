@@ -32,7 +32,7 @@ agents-jobs drives three fast-moving CLIs (Codex, agy and Claude Code) and talks
 | Claude Code | `-p` stream-json and input stream                                                   | `src/connectors/claude/claudeParse.ts`, `claudeCommandBuilder.ts`  | message types change; for example, a synthetic `result` for a leftover background task (`origin.kind: task-notification`) |
 | Claude Code | `/usage` text                                                                       | `claudeParse.ts` (`parseClaudeUsageText`)                          | line format changes (2.1.347 added `· 12m of 5h ·` before `resets`)                                                       |
 | Claude Code | allowed tools, permission modes, `--permission-prompt-tool`                         | `claudeCommandBuilder.ts`, `constants.ts`                          | flag names or tool names change                                                                                           |
-| All clients | MCP handshake and Tasks negotiation                                                 | `src/server/mcp-tasks.ts`, `src/server/index.ts`                   | a client adopts a newer protocol revision (Claude Code 2.1.347 probes `server/discover` first)                            |
+| All clients | MCP handshake and Tasks negotiation                                                 | `src/server/mcp-tasks.ts`, `src/server/index.ts`                   | a client adopts a newer protocol revision (Claude Code 2.1.347 probes `server/discover`, `initialize` after ~3 s)         |
 
 ## Rules for fixes
 
