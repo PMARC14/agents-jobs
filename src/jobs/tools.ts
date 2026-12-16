@@ -420,9 +420,13 @@ export function registerJobTools(
           }
         }
       }
-      if (parentDone)
-        return { ...((await manager.status(args.jobId)) as object), cascade: children };
       try {
+        // The job may have ended on its own while its children were stopped.
+        const parent = manager.store.get(args.jobId);
+        const ended =
+          ['completed', 'failed', 'killed', 'lost'].includes(parent.state) && !parent.reserved;
+        if (parentDone || ended)
+          return { ...((await manager.status(args.jobId)) as object), cascade: children };
         return { ...((await manager.cancel(args.jobId)) as object), cascade: children };
       } catch (error) {
         return { jobId: args.jobId, error: (error as Error).message, cascade: children };

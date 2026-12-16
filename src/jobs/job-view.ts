@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import { join, resolve } from 'node:path';
 import type { JobMeta } from './connector.js';
 import { files, type JobFile } from './store.js';
@@ -22,6 +23,8 @@ const FIELD_MAX = 200;
 export const PATCH_PARSE_LIMIT = 64 * 1024 * 1024;
 /** `read_job` page cap, in characters. */
 export const READ_JOB_CAP = 20000;
+/** Bytes `read_job` reads at a time from a saved file. */
+const PAGE_CHUNK_BYTES = 64 * 1024;
 export const READ_JOB_VIEWS = ['status', 'stat', 'patch', 'final'] as const;
 export type ReadJobView = (typeof READ_JOB_VIEWS)[number];
 const JOB_ID = /^[a-zA-Z0-9-]{1,128}$/;
@@ -110,8 +113,8 @@ function readWhole(home: string, id: string, name: JobFile): string {
 }
 
 /**
- * One page of a saved text file through one descriptor, reading only the bytes that can hold
- * characters [0, offset + limit). `total` is exact only when the whole file was read.
+ * One page of a saved text file through one descriptor, read up to one character past the page.
+ * `total` is exact only when the read reached the end of the file; otherwise `more` is true.
  */
 function readPage(home: string, id: string, name: JobFile, offset: number, limit: number) {
   let fd: number;
@@ -122,14 +125,30 @@ function readPage(home: string, id: string, name: JobFile, offset: number, limit
     throw error;
   }
   try {
+    // Fixed chunks, like JobStore.page: memory stays O(limit) for any offset. Reading stops one
+    // character past the page, which is enough to say whether more follows.
     const size = fstatSync(fd).size;
-    // A UTF-8 character is at most 4 bytes; one more character shows whether more follows.
-    const buffer = Buffer.alloc(Math.min(size, 4 * (offset + limit + 1)));
-    const length = readSync(fd, buffer, 0, buffer.length, 0);
-    const text = buffer.subarray(0, length).toString('utf8');
-    const whole = length >= size;
-    const page = pageOf(text, offset, limit);
-    return whole ? page : { ...page, total: undefined, more: page.nextOffset < text.length };
+    const decoder = new StringDecoder('utf8');
+    const chunk = Buffer.alloc(PAGE_CHUNK_BYTES);
+    const end = offset + limit;
+    let bytes = 0;
+    let seen = 0;
+    let text = '';
+    let eof = false;
+    while (seen <= end) {
+      const length = readSync(fd, chunk, 0, chunk.length, null);
+      bytes += length;
+      eof = length === 0 || bytes >= size;
+      const part = decoder.write(chunk.subarray(0, length)) + (eof ? decoder.end() : '');
+      if (seen < end && seen + part.length > offset)
+        text += part.slice(Math.max(0, offset - seen), Math.max(0, end - seen));
+      seen += part.length;
+      if (eof) break;
+    }
+    const nextOffset = Math.min(offset + text.length, seen);
+    return eof
+      ? { text, offset, nextOffset, total: seen as number | undefined }
+      : { text, offset, nextOffset, total: undefined, more: true };
   } finally {
     closeSync(fd);
   }

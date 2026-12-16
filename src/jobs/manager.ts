@@ -3221,19 +3221,19 @@ export class JobManager {
   }
 
   /**
-   * Throws when this server cannot stop the job: it exists, is live and its owner is another server
-   * that is gone (recovery marks it lost). Returns true when the job has already ended, so there is
-   * nothing to stop.
+   * Whether `cancel` can stop this job from here, checked by the same rules `cancel` applies: an
+   * owned job, or a live job whose owning server is alive (it is ended under the lock or asked to
+   * stop). Returns true when the job has already ended, so there is nothing to stop; throws for
+   * anything `cancel` would refuse.
    */
   async assertCancellable(jobId: string): Promise<boolean> {
     await this.initialize();
     const job = this.store.get(jobId);
     if (terminal(job) && !job.reserved) return true;
-    if (this.owns(job) || !job.owner) return false;
-    if (job.state === 'paused' || (job.state === 'queued' && !job.reserved)) return false;
-    if (await ownerAlive(job.owner)) return false;
+    if (this.owns(job)) return false;
+    if (!terminal(job) && job.owner && (await ownerAlive(job.owner))) return false;
     throw new Error(
-      'The server that owns this job is gone; recovery will mark it lost and end its process tree'
+      'Only the owning server can cancel this job, and it is gone; recovery will mark it lost and end its process tree'
     );
   }
 

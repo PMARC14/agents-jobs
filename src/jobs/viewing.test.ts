@@ -680,3 +680,137 @@ test('agent_status children exclude the job itself, clip labels and cap at 50', 
     f.cleanup();
   }
 });
+
+test('read_job pages a long final in bounded chunks and reports more instead of a total', async () => {
+  const f = fixture();
+  const store = new JobStore(f.home);
+  seedJob(store, f.home, 'big');
+  // Two-byte characters, so pages straddle chunk boundaries mid-character.
+  writeFileSync(store.path('big', 'final'), 'é'.repeat(200_000));
+  store.create(meta(f.home, { id: 'worker', state: 'running', readableJobs: ['big'] }), 'w');
+  const p = await bridgePeer(f.home, 'worker');
+  try {
+    const read = async (offset: number, limit: number) =>
+      JSON.parse((await p.read({ jobId: 'big', what: 'final', offset, limit })).content[0].text);
+    const first = await read(0, 10);
+    assert.equal(first.text, 'é'.repeat(10));
+    assert.equal(first.more, true);
+    assert.equal('total' in first, false);
+    const deep = await read(150_000, 5);
+    assert.equal(deep.text, 'ééééé');
+    assert.equal(deep.nextOffset, 150_005);
+    assert.equal(deep.more, true);
+    const last = await read(199_998, 10);
+    assert.equal(last.text, 'éé');
+    assert.equal(last.total, 200_000);
+    assert.equal(last.more, undefined);
+  } finally {
+    await p.close();
+    f.cleanup();
+  }
+});
+
+/** A manager with an agent_stop tool and gated fake workers. */
+function cascadeRig() {
+  const f = fixture();
+  f.config.maxJobs = 4;
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const registry: JobTool[] = [];
+  registerJobTools(
+    Object.assign(registry, { some: registry.some.bind(registry) }),
+    'codex',
+    manager
+  );
+  const stop = registry.find(tool => tool.name === 'agent_stop')!;
+  const gate = (name: string) => join(f.home, `gate-${name}`);
+  return { f, manager, stop, gate, prompt: (name: string) => JSON.stringify({ gate: gate(name) }) };
+}
+
+test('cascade refuses a parent this server cannot stop before touching any child', async () => {
+  const { f, manager, stop, gate, prompt } = cascadeRig();
+  try {
+    await manager.initialize();
+    // Lost but still holding its slot, owned by another (live) manager: cancel would refuse it.
+    manager.store.create(
+      meta(f.home, {
+        id: 'dead-parent',
+        state: 'lost',
+        reserved: true,
+        owner: (manager as any).owner,
+        managerId: 'another-server',
+      }),
+      'p'
+    );
+    const child = await manager.start({
+      prompt: prompt('child'),
+      cwd: f.home,
+      parentJobId: 'dead-parent',
+    });
+    await until(() => manager.store.get(child.jobId).state === 'running');
+    await assert.rejects(stop.execute({ jobId: 'dead-parent', cascade: true }), /owning server/);
+    assert.equal(manager.store.get(child.jobId).state, 'running', 'no child was stopped');
+    await stop.execute({ jobId: child.jobId });
+    writeFileSync(gate('child'), '');
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('cascade returns a parent stop failure beside the children it stopped', async () => {
+  const { f, manager, stop, gate, prompt } = cascadeRig();
+  try {
+    const parent = await manager.start({ prompt: prompt('parent'), cwd: f.home });
+    const child = await manager.start({
+      prompt: prompt('child'),
+      cwd: f.home,
+      parentJobId: parent.jobId,
+    });
+    await until(() => [parent, child].every(j => manager.store.get(j.jobId).state === 'running'));
+    const cancel = manager.cancel.bind(manager);
+    manager.cancel = async (id: string) => {
+      if (id === parent.jobId) throw new Error('stop failed');
+      return cancel(id);
+    };
+    const out = JSON.parse(await stop.execute({ jobId: parent.jobId, cascade: true }));
+    assert.equal(out.jobId, parent.jobId);
+    assert.equal(out.error, 'stop failed');
+    assert.deepEqual(out.cascade, [{ jobId: child.jobId, state: 'killed' }]);
+    manager.cancel = cancel;
+    writeFileSync(gate('parent'), '');
+    await until(() => manager.store.get(parent.jobId).state === 'completed');
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('cascade returns the status of a parent that ended while its children were stopped', async () => {
+  const { f, manager, stop, gate, prompt } = cascadeRig();
+  try {
+    const parent = await manager.start({ prompt: prompt('parent'), cwd: f.home });
+    const child = await manager.start({
+      prompt: prompt('child'),
+      cwd: f.home,
+      parentJobId: parent.jobId,
+    });
+    await until(() => [parent, child].every(j => manager.store.get(j.jobId).state === 'running'));
+    const cancel = manager.cancel.bind(manager);
+    manager.cancel = async (id: string) => {
+      const result = await cancel(id);
+      if (id === child.jobId) {
+        // The parent finishes its own work meanwhile.
+        writeFileSync(gate('parent'), '');
+        await until(() => manager.store.get(parent.jobId).state === 'completed');
+      }
+      return result;
+    };
+    const out = JSON.parse(await stop.execute({ jobId: parent.jobId, cascade: true }));
+    assert.equal(out.error, undefined);
+    assert.equal(out.state, 'completed');
+    assert.deepEqual(out.cascade, [{ jobId: child.jobId, state: 'killed' }]);
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
