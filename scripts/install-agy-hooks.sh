@@ -116,7 +116,10 @@ const shimSource = [
   `          let call; try { call = JSON.parse(raw).toolCall; } catch {}`,
   `          const name = call && typeof call.name === 'string' ? call.name : '';`,
   `          const server = call && call.args ? (call.args.ServerName ?? call.args.serverName) : undefined;`,
-  `          const mcp = /^(call_mcp_tool|list_resources|read_resource)$/.test(name) ? server !== 'agent_bridge' : /^mcp_{1,2}/i.test(name) && !/^mcp_{1,2}agent_bridge_{1,2}(ask_orchestrator|report_progress|search_files)$/i.test(name);`,
+  // The same bridge tools as agy-policy.ts: read_job only for a job with readableJobs.
+  `          const tool = call && call.args ? (call.args.ToolName ?? call.args.toolName) : undefined;`,
+  `          const tools = ['ask_orchestrator', 'report_progress', 'search_files'].concat(Array.isArray(meta.readableJobs) && meta.readableJobs.length ? ['read_job'] : []);`,
+  `          const mcp = name === 'call_mcp_tool' ? server !== 'agent_bridge' || !tools.includes(String(tool)) : /^(list_resources|read_resource)$/.test(name) ? server !== 'agent_bridge' : /^mcp_{1,2}/i.test(name) && !new RegExp('^mcp_{1,2}agent_bridge_{1,2}(' + tools.join('|') + ')$', 'i').test(name);`,
   `          deny = !name || mcp;`,
   `        }`,
   // An absent record is a stale ID, unless the hook already ran for this job (its hook-seen marker exists).

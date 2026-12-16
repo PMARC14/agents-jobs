@@ -167,6 +167,22 @@ test('installed shim denies only an identified on-request job when the hook cann
       'mcp_docs_search_files',
     ])
       assert.equal(JSON.parse(direct(name)).decision, 'deny', `read: ${name}`);
+    // The fallback shim mirrors the hook: read_job only for a job with readableJobs.
+    const shimReadJob = JSON.stringify({
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: { ServerName: 'agent_bridge', ToolName: 'read_job' },
+      },
+    });
+    assert.equal(
+      JSON.parse(readCall(shimReadJob).stdout).decision,
+      'deny',
+      'read: ungranted read_job'
+    );
+    assert.equal(JSON.parse(direct('mcp_agent_bridge_read_job')).decision, 'deny');
+    store.write({ ...store.get(read.id), readableJobs: [read.id] });
+    assert.equal(readCall(shimReadJob).stdout, '', 'read: granted read_job stays no opinion');
+    assert.equal(direct('mcp_agent_bridge_read_job'), '');
     const denied = shimRun({ AGENT_JOB_ID: onRequest.id, AGENTS_JOBS_HOME: f.home });
     assert.equal(denied.status, 0, denied.stderr);
     assert.equal(JSON.parse(denied.stdout).decision, 'deny');
@@ -247,6 +263,26 @@ test('read agy jobs are denied MCP calls to servers other than the worker bridge
           `${approvals}: ${input}`
         );
       }
+      // read_job only with a grant, in either argument casing.
+      const readJob = JSON.stringify({
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: { serverName: 'agent_bridge', toolName: 'read_job' },
+        },
+      });
+      const ungranted = run(process.execPath, [entry, 'hook', 'agy-pretool'], env, readJob);
+      assert.equal(
+        JSON.parse(ungranted.stdout).decision,
+        'deny',
+        `${approvals}: ungranted read_job`
+      );
+      store.write({ ...store.get(job.id), readableJobs: [job.id] });
+      const granted = run(process.execPath, [entry, 'hook', 'agy-pretool'], env, readJob);
+      assert.notEqual(
+        granted.stdout && JSON.parse(granted.stdout).decision,
+        'deny',
+        `${approvals}: granted read_job`
+      );
     }
     // Write jobs keep the user's servers (no opinion without approvals).
     const write = meta(f.home, {

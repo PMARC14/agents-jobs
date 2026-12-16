@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { JobError } from './errors.js';
 
 type ToolSchema = z.ZodType<Record<string, any>>;
-import { JobManager, type StartOptions } from './manager.js';
+import { JobManager, MAX_READABLE_JOBS, type StartOptions } from './manager.js';
 
 // Structural registry contract keeps this directory independent of either fork.
 export interface JobTool {
@@ -55,6 +55,8 @@ export function registerJobTools(
     validateRetry?: (manager: JobManager, args: any) => void;
     /** Registered connector IDs: `agent_retry.connector` accepts only these. */
     connectorIds?: readonly [string, ...string[]];
+    /** A nested server inside a worker: its job id, stamped as `parentJobId` on every launch. */
+    parentJobId?: string;
   } = {}
 ): void {
   /** The only transport, for a connector that has one (set once the connector's options are known). */
@@ -249,11 +251,22 @@ export function registerJobTools(
           .positive()
           .default(120)
           .describe('Wall-clock limit in minutes; timeout kills the whole process tree.'),
+        readableJobs: z
+          .array(z.string().regex(/^[a-zA-Z0-9-]{1,128}$/, 'Invalid jobId'))
+          .max(MAX_READABLE_JOBS)
+          .optional()
+          .describe(
+            `Existing jobs (at most ${MAX_READABLE_JOBS}) this worker may review through its read-only bridge tool read_job: status, stat, patch and final text, never prompts or raw output.`
+          ),
       })
       .refine(args => (args.prompt === undefined) !== (args.promptFile === undefined), {
         message: 'Provide exactly one of prompt or promptFile',
       }),
-    (manager, args) => manager.start(args as StartOptions)
+    (manager, args) =>
+      manager.start({
+        ...args,
+        ...(options.parentJobId ? { parentJobId: options.parentJobId } : {}),
+      } as StartOptions)
   );
   add(
     'agent_status',
@@ -368,9 +381,57 @@ export function registerJobTools(
   );
   add(
     'agent_stop',
-    'Cancel an owned job and kill its process tree. Waits up to 33 seconds on Windows (13 elsewhere) for termination; reports kill-failed if termination cannot be confirmed. Another server cannot cancel your job.',
-    z.object({ jobId }),
-    (manager, args) => manager.cancel(args.jobId)
+    'Cancel an owned job and kill its process tree. Waits up to 33 seconds on Windows (13 elsewhere) for termination; reports kill-failed if termination cannot be confirmed. Another server cannot cancel your job. cascade: true first stops its live child jobs (launched by the worker), deepest first.',
+    z.object({
+      jobId,
+      cascade: z
+        .boolean()
+        .default(false)
+        .describe('Also stop live descendant jobs, deepest first, before this one.'),
+    }),
+    async (manager, args) => {
+      if (!args.cascade) return manager.cancel(args.jobId);
+      // Refuse before touching children when the job itself cannot be stopped from here.
+      const parentDone = await manager.assertCancellable(args.jobId);
+      // Children first: a child's owner is the nested server inside the parent's process tree.
+      // Passes repeat (bounded) so children launched while stopping are stopped too.
+      const children: { jobId: string; state?: unknown; error?: string }[] = [];
+      const tried = new Set<string>();
+      for (let pass = 0; pass < 3; pass++) {
+        const pending = manager.liveDescendants(args.jobId).filter(id => !tried.has(id));
+        if (!pending.length) break;
+        for (const id of pending) {
+          tried.add(id);
+          try {
+            const current = manager.store.get(id);
+            // Ended on its own since the scan: nothing to stop, whoever owns it.
+            if (
+              ['completed', 'failed', 'killed', 'lost'].includes(current.state) &&
+              !current.reserved
+            ) {
+              children.push({ jobId: id, state: current.state });
+              continue;
+            }
+            const owner = options.managerForJob?.(id) ?? manager;
+            const stopped = (await owner.cancel(id)) as { state?: unknown };
+            children.push({ jobId: id, state: stopped.state });
+          } catch (error) {
+            children.push({ jobId: id, error: (error as Error).message });
+          }
+        }
+      }
+      try {
+        // The job may have ended on its own while its children were stopped.
+        const parent = manager.store.get(args.jobId);
+        const ended =
+          ['completed', 'failed', 'killed', 'lost'].includes(parent.state) && !parent.reserved;
+        if (parentDone || ended)
+          return { ...((await manager.status(args.jobId)) as object), cascade: children };
+        return { ...((await manager.cancel(args.jobId)) as object), cascade: children };
+      } catch (error) {
+        return { jobId: args.jobId, error: (error as Error).message, cascade: children };
+      }
+    }
   );
   add(
     'agent_list',

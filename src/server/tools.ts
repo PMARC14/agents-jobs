@@ -12,6 +12,8 @@ for (const entry of connectors) {
     validate: args => validateOptions(entry, args),
     managerForJob,
     connectorIds: connectors.map(candidate => candidate.id) as [string, ...string[]],
+    // Set only in a nested server (AGENTS_JOBS_ALLOW_NESTED=1) running inside a worker job.
+    parentJobId: process.env.AGENT_JOB_ID || undefined,
     managerForConnector: id => (Object.hasOwn(jobManagers, id) ? jobManagers[id] : undefined),
     validateRetry: (source, args) => {
       const job = source.store.get(args.jobId);

@@ -11,6 +11,7 @@ import { Logger } from './logger.js';
 import { modern } from './mcp-tasks.js';
 import { JobError } from '../jobs/errors.js';
 import type { JobMeta } from '../jobs/connector.js';
+import { jobStatusView as statusOf } from '../jobs/job-view.js';
 import type { JobFile, JobStore } from '../jobs/store.js';
 import {
   filesFromPatch,
@@ -152,32 +153,6 @@ export function parseUri(
     if (!file || file.includes('\0')) throw invalid('Invalid file in resource URI.');
   }
   return { kind: 'job', id: match[1]!, artifact: match[2] as Artifact, file };
-}
-
-function statusOf(job: JobMeta) {
-  return {
-    jobId: job.id,
-    connector: clip(job.connector),
-    label: clip(job.label),
-    state: clip(job.state),
-    reason: clip(job.reason),
-    failureReason: clip(job.failureReason),
-    mode: clip(job.mode),
-    model: clip(job.model),
-    createdAt: job.createdAt,
-    startedAt: job.startedAt,
-    finishedAt: job.finishedAt,
-    seq: job.seq ?? 0,
-    exitCode: job.exitCode,
-    verify: job.verify && {
-      passed: job.verify.passed,
-      exitCode: job.verify.exitCode,
-      timedOut: job.verify.timedOut,
-    },
-    worktreeEscape: job.worktreeEscape ? true : undefined,
-    awaitingInput: job.awaitingInput ? true : undefined,
-    pendingApproval: job.pendingApproval ? true : undefined,
-  };
 }
 
 function loadJob(store: JobStore, id: string): JobMeta {

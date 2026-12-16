@@ -10,6 +10,7 @@ import type { UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { workerEnv } from '../../jobs/worker-env.js';
 import { executeCommand } from '../../server/commandExecutor.js';
 import { BRIDGE_PREAMBLE } from '../codex/codexBridge.js';
+import { readJobPreamble } from '../../jobs/job-view.js';
 import {
   buildClaudeArgs,
   bridgeMcpConfig,
@@ -262,8 +263,11 @@ export class ClaudeConnector implements Connector {
         addDirs: this.sandboxDirs(job),
         resumeSession: job.resumeSession,
         approvals: job.approvals,
+        readJob: !!job.readableJobs?.length,
       }),
-      stdin: claudeUserLine(`${BRIDGE_PREAMBLE}\n\n${job.prompt}`),
+      stdin: claudeUserLine(
+        `${BRIDGE_PREAMBLE}${job.readableJobs?.length ? ` ${readJobPreamble(job.readableJobs)}` : ''}\n\n${job.prompt}`
+      ),
       stdinPlan: createClaudeStdinPlan(),
       // MCP_TOOL_TIMEOUT outlasts the longest bridge wait (ask_orchestrator allows 24 hours).
       env: workerEnv(

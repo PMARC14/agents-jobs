@@ -29,6 +29,8 @@ Changes since the fork:
 - CI: Linux lint, format check, build, POSIX tests and pack on pull requests; the Windows test suite runs on request.
 - Upgrading: servers still running older code do not write the task `.terminal` marker, so during a rolling upgrade old and new servers are not serialized against each other, and an older owner refuses a steer from another server (or, as the job ends, leaves it to time out as delivery unknown); restart them together.
 - Resources: read-only `agents://jobs` MCP resources (status, final, stat, patch, patch/{file}) for the 25 most recent jobs; capped at 65,536 characters, binary hunks summarized, private and uncached, no subscriptions.
+- Viewing rights: `readOnlyClients` in `config.json` hides and refuses the launch, steer, stop and collect tools (and worker-stopping `tasks/cancel`) for the named clients; `readableJobs` on launch (at most 10) gives a worker the read-only bridge tool `read_job` (status, stat, binary-free patch, final; untrusted, 20,000-character pages, grant rechecked on every call).
+- Child jobs: a nested `agents` server stamps launches with its worker's job as `parentJobId`; `agent_list` groups children under their parent, `agent_status` shows `children`, question and approval events name the job and its parent, and `agent_stop` takes `cascade: true`.
 - Package contents: tests, test helpers, source maps and type declarations are not published.
 
 ## Versioning

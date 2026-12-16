@@ -120,6 +120,10 @@ export interface StartOptions {
   handoff?: { summary: string; transcriptPath?: string };
   /** Continue a stopped job: a different connector gets a hand-off summary, the same one its native session. */
   handoffFrom?: string;
+  /** Jobs the worker may read through the bridge's `read_job`; at most 10, each must exist. */
+  readableJobs?: string[];
+  /** The worker job launching this one (a nested server's AGENT_JOB_ID); dropped when unknown. */
+  parentJobId?: string;
 }
 
 const sleep = (ms: number) => new Promise(resolveResult => setTimeout(resolveResult, ms));
@@ -252,6 +256,33 @@ const ownSession = (job: Pick<JobMeta, 'ownSession' | 'resumeSession'>) =>
   job.ownSession ?? !job.resumeSession;
 
 const VIEWER_PATCH_LIMIT = 64 * 1024 * 1024;
+export const MAX_READABLE_JOBS = 10;
+/** Children `agent_status` names for one job; `childCount` gives the full number. */
+const MAX_LISTED_CHILDREN = 50;
+/** Deepest parent chain `agent_stop` cascade follows. */
+const MAX_JOB_DEPTH = 10;
+
+/** Newest first, with each job's children (newest first) directly after it; orphans keep their place. */
+export function groupByParent(jobs: JobMeta[]): JobMeta[] {
+  const ids = new Set(jobs.map(job => job.id));
+  const children = new Map<string, JobMeta[]>();
+  for (const job of jobs)
+    if (job.parentJobId && job.parentJobId !== job.id && ids.has(job.parentJobId))
+      children.set(job.parentJobId, [...(children.get(job.parentJobId) ?? []), job]);
+  const out: JobMeta[] = [];
+  const placed = new Set<string>();
+  const place = (job: JobMeta) => {
+    if (placed.has(job.id)) return;
+    placed.add(job.id);
+    out.push(job);
+    for (const child of children.get(job.id) ?? []) place(child);
+  };
+  for (const job of jobs)
+    if (!job.parentJobId || !ids.has(job.parentJobId) || job.parentJobId === job.id) place(job);
+  // A parent cycle has no root in the list: keep those jobs in their original place.
+  for (const job of jobs) place(job);
+  return out;
+}
 
 export class JobManager {
   readonly store: JobStore;
@@ -571,6 +602,23 @@ export class JobManager {
     let resumeSession = options.resumeSession;
     if (options.handoff && options.handoffFrom)
       throw new Error('Provide handoff or handoffFrom, not both');
+    const readableJobs = options.readableJobs?.length
+      ? [...new Set(options.readableJobs)]
+      : undefined;
+    if (readableJobs && readableJobs.length > MAX_READABLE_JOBS)
+      throw new JobError(
+        'invalid_arguments',
+        `readableJobs names at most ${MAX_READABLE_JOBS} jobs`
+      );
+    for (const readable of readableJobs ?? []) this.store.get(readable);
+    let parentJobId: string | undefined;
+    if (options.parentJobId && !followUpOf) {
+      try {
+        parentJobId = this.store.get(options.parentJobId).id;
+      } catch {
+        parentJobId = undefined;
+      }
+    }
     if (options.handoff) {
       prompt = orchestratorToWorkerHandoff(options.handoff) + prompt;
       handoffFrom = ORCHESTRATOR;
@@ -707,6 +755,8 @@ export class JobManager {
         verifyTimeoutMin: options.verifyTimeoutMin ?? 10,
         worktree,
         commits: options.commits || undefined,
+        readableJobs,
+        parentJobId,
         originalCwd: resolve(options.cwd),
         finalPath: this.store.path(id, 'final'),
         state: 'queued',
@@ -768,6 +818,8 @@ export class JobManager {
               options.approvals ?? original.approvals
             ),
             followUpOf,
+            readableJobs: readableJobs ?? original.readableJobs,
+            parentJobId: original.parentJobId,
           };
           meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
           this.store.create(meta, prompt);
@@ -2876,10 +2928,33 @@ export class JobManager {
 
   async list(limit = 50) {
     await this.initialize();
-    return this.store
-      .list()
-      .slice(0, Math.min(100, Math.max(1, limit)))
-      .map(job => this.summary(job));
+    return groupByParent(this.store.list().slice(0, Math.min(100, Math.max(1, limit)))).map(job =>
+      this.summary(job)
+    );
+  }
+
+  /** Live descendants of a job, deepest first, for a cascading stop. Cycles and chains past MAX_JOB_DEPTH stop the walk. */
+  liveDescendants(jobId: string): string[] {
+    const jobs = this.store.list();
+    const found: { id: string; depth: number }[] = [];
+    const seen = new Set([jobId]);
+    let level = [jobId];
+    for (let depth = 1; depth <= MAX_JOB_DEPTH && level.length; depth++) {
+      const next = jobs
+        .filter(job => job.parentJobId && level.includes(job.parentJobId) && !seen.has(job.id))
+        .map(job => job.id);
+      for (const id of next) {
+        seen.add(id);
+        found.push({ id, depth });
+      }
+      level = next;
+    }
+    // Like status and cancel: a kill-failed or lost job that still holds its slot is live.
+    const live = new Set(jobs.filter(job => !terminal(job) || job.reserved).map(job => job.id));
+    return found
+      .filter(entry => live.has(entry.id))
+      .sort((a, b) => b.depth - a.depth)
+      .map(entry => entry.id);
   }
 
   private tail(id: string, name: 'stdout' | 'stderr', count = 20): string {
@@ -2928,6 +3003,7 @@ export class JobManager {
       label: job.label,
       state: job.state,
       model: job.model,
+      ...(job.parentJobId ? { parentJobId: job.parentJobId } : {}),
       ...(job.finishedAt
         ? { finishedAt: job.finishedAt }
         : { elapsedSec: (Date.now() - (job.startedAt ?? job.createdAt)) / 1000 }),
@@ -2937,12 +3013,22 @@ export class JobManager {
   async status(jobId?: string, verbose = false): Promise<unknown> {
     await this.initialize();
     if (!jobId)
-      return this.store
-        .list()
-        .filter(job => !terminal(job) || job.reserved)
-        .slice(0, 100)
-        .map(job => this.summary(job));
+      return groupByParent(
+        this.store
+          .list()
+          .filter(job => !terminal(job) || job.reserved)
+          .slice(0, 100)
+      ).map(job => this.summary(job));
     const job = this.store.get(jobId);
+    const allChildren = this.store
+      .list()
+      .filter(child => child.parentJobId === jobId && child.id !== jobId);
+    const children = allChildren.slice(0, MAX_LISTED_CHILDREN).map(child => ({
+      jobId: child.id,
+      label:
+        child.label && child.label.length > 200 ? `${child.label.slice(0, 200)}...` : child.label,
+      state: child.state,
+    }));
     const exit = this.store.readExit(jobId);
     const finishedAt = (terminal(job) ? exit?.finishedAt : undefined) ?? job.finishedAt;
     const activity =
@@ -2979,6 +3065,15 @@ export class JobManager {
       pendingApproval: job.pendingApproval,
       ...(pauseNote(job) ? { pauseNote: pauseNote(job) } : {}),
       worktree: job.worktree?.path,
+      ...(job.parentJobId ? { parentJobId: job.parentJobId } : {}),
+      ...(job.readableJobs?.length ? { readableJobs: job.readableJobs } : {}),
+      ...(children.length
+        ? {
+            children,
+            childCount: allChildren.length,
+            ...(allChildren.length > children.length ? { childrenTruncated: true } : {}),
+          }
+        : {}),
       lastActivity: activity.replace(/\s+/g, ' ').slice(0, 200),
     };
   }
@@ -3123,6 +3218,23 @@ export class JobManager {
       }
     }
     return this.store.page(jobId, name, start, size);
+  }
+
+  /**
+   * Whether `cancel` can stop this job from here, checked by the same rules `cancel` applies: an
+   * owned job, or a live job whose owning server is alive (it is ended under the lock or asked to
+   * stop). Returns true when the job has already ended, so there is nothing to stop; throws for
+   * anything `cancel` would refuse.
+   */
+  async assertCancellable(jobId: string): Promise<boolean> {
+    await this.initialize();
+    const job = this.store.get(jobId);
+    if (terminal(job) && !job.reserved) return true;
+    if (this.owns(job)) return false;
+    if (!terminal(job) && job.owner && (await ownerAlive(job.owner))) return false;
+    throw new Error(
+      'Only the owning server can cancel this job, and it is gone; recovery will mark it lost and end its process tree'
+    );
   }
 
   async cancel(jobId: string) {

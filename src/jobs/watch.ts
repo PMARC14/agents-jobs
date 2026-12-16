@@ -136,6 +136,21 @@ export function progressMessage(
   return head + ' | ' + step.slice(0, 120 - head.length - 3);
 }
 
+/** Who raised a question or approval: the job's label and, for a child job, its parent. */
+function originOf(manager: Pick<JobManager, 'store'>, job: JobMeta) {
+  let parentLabel: string | undefined;
+  if (job.parentJobId)
+    try {
+      parentLabel = manager.store.get(job.parentJobId).label;
+    } catch {
+      /* A pruned parent still names its id. */
+    }
+  return {
+    label: job.label,
+    ...(job.parentJobId ? { parent: { jobId: job.parentJobId, label: parentLabel } } : {}),
+  };
+}
+
 /** Wait using store transitions and a heartbeat only; never start or inspect a process here. */
 export async function watchJob(
   manager: JobManager,
@@ -164,6 +179,7 @@ export async function watchJob(
   let abort = () => {};
   let approvalKey: string | undefined;
   let input: Pick<JobMeta, 'awaitingInput' | 'pendingApproval'> | undefined;
+  let origin: ReturnType<typeof originOf> | undefined;
   let event: JobEvent | undefined;
   let eventState: JobMeta['state'] | undefined;
   let ended = false;
@@ -225,6 +241,8 @@ export async function watchJob(
             event = candidate;
             eventState = job.state;
             input = { awaitingInput: job.awaitingInput, pendingApproval: job.pendingApproval };
+            if (candidate === 'question' || candidate === 'approval')
+              origin = originOf(manager, job);
             finish(false);
           } else if (candidate === 'stopped') {
             alreadyDelivered = true;
@@ -274,6 +292,7 @@ export async function watchJob(
   const response = {
     ...result,
     ...input,
+    ...origin,
     ...(event ? { event, seq: seq!, state: eventState! } : {}),
     ...(alreadyFinal ? { alreadyFinal: true } : {}),
     ...(alreadyDelivered ? { alreadyDelivered: true } : {}),

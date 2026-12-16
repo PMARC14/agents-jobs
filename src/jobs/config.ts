@@ -12,6 +12,8 @@ export interface JobsConfig {
   defaultWait?: boolean;
   /** Show a client its own connector's tools (claude_agent to Claude Code, and so on). Default false; AGENTS_JOBS_SHOW_SELF_CONNECTOR=0|1 wins. */
   showSelfConnector?: boolean;
+  /** Client names (clientInfo.name, case-insensitive) that may only view jobs: launch, steer and stop tools are hidden and refused. */
+  readOnlyClients?: string[];
   /** Minutes between CLI version/sign-in checks and usage probes (AC / battery). */
   usage?: { intervalMin?: number; batteryIntervalMin?: number };
   /** Terminal jobs older than this many days are pruned (startup and hourly). */
@@ -89,6 +91,12 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   const showSelfConnector = rawSelf
     ? rawSelf === '1' || rawSelf === 'true'
     : config.showSelfConnector === true;
+  const readOnlyClients: unknown = config.readOnlyClients;
+  if (
+    readOnlyClients !== undefined &&
+    (!Array.isArray(readOnlyClients) || readOnlyClients.some(name => typeof name !== 'string'))
+  )
+    throw new Error('readOnlyClients must be an array of client names');
   const connectors = config.connectors ?? {};
   const transport =
     env.AGENTS_JOBS_CODEX_TRANSPORT ?? connectors.codex?.defaultTransport ?? 'app-server';
@@ -140,6 +148,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
     wakeHold: config.wakeHold ?? true,
     defaultWait,
     showSelfConnector,
+    readOnlyClients: readOnlyClients as string[] | undefined,
     connectors,
     usage: config.usage,
     workerEnv,

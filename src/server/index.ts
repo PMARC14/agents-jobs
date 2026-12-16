@@ -31,11 +31,22 @@ import { SERVER_CAPABILITIES as capabilities, SERVER_INFO, takeEarlyInput } from
 import { registerResources } from './resources.js';
 import { toolErrorResult } from './errors.js';
 import { JobError } from '../jobs/errors.js';
-import { hiddenForCurrentClient, hiddenForRequest, setClientName } from './self-connector.js';
+import {
+  configureClients,
+  hiddenForCurrentClient,
+  hiddenForRequest,
+  refusalForRequest,
+  setClientName,
+} from './self-connector.js';
 
 const server = new Server(SERVER_INFO, { capabilities });
 installRequestErrorReporting(server);
 const prefixOf = (id: string) => connectors.find(entry => entry.id === id)?.prefix;
+// Requests can arrive before notifications/initialized, so the initialize name is read lazily.
+configureClients({
+  prefixes: connectors.map(entry => entry.prefix),
+  initializeName: () => server.getClientVersion()?.name,
+});
 server.oninitialized = () => {
   const name = server.getClientVersion()?.name;
   setClientName(name);
@@ -49,6 +60,7 @@ const mcpTasks = registerMcpTasks(
   Object.fromEntries(connectors.map(entry => [entry.prefix, jobManagers[entry.id]])),
   {
     capabilities,
+    stopRefused: params => refusalForRequest('agent_stop', prefixOf, params),
   }
 );
 
@@ -136,11 +148,8 @@ server.setRequestHandler(
   CallToolRequestSchema,
   async (request: CallToolRequest, extra): Promise<CallToolResult | CreateTaskResult> => {
     const toolName: string = request.params.name;
-    if (hiddenForRequest(prefixOf, request.params).has(toolName))
-      throw new JobError(
-        'unknown_tool',
-        `${toolName} is hidden from this client, which has its own native subagents; set showSelfConnector (or AGENTS_JOBS_SHOW_SELF_CONNECTOR=1) to use it`
-      );
+    const refused = refusalForRequest(toolName, prefixOf, request.params);
+    if (refused) throw new JobError('unknown_tool', refused);
 
     if (request.params.task !== undefined) {
       return mcpTasks.call(toolName, request.params.arguments || {}, request.params._meta);

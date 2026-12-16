@@ -98,13 +98,15 @@ export async function main(input?: string) {
         /* unclassifiable */
       }
       const { isOtherMcpCall, isReadModeForbidden } = await import('./agy-policy.js');
+      const readJob = !!job.readableJobs?.length;
       if (!call || typeof call.name !== 'string') return true;
       const args = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<
         string,
         unknown
       >;
       return (
-        isOtherMcpCall(call.name, args) || (alsoShellEdit && isReadModeForbidden(call.name, args))
+        isOtherMcpCall(call.name, args, readJob) ||
+        (alsoShellEdit && isReadModeForbidden(call.name, args, readJob))
       );
     };
     const READ_DENY = {
