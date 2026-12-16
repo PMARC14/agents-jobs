@@ -41,7 +41,14 @@ const CLIENT_META = 'io.modelcontextprotocol/clientCapabilities';
 const SERVER_INFO_META = 'io.modelcontextprotocol/serverInfo';
 export const SERVER_INFO = { name: 'agents', version: '3.0.0' };
 /** 2026-07-28 results that extend CacheableResult and so carry `ttlMs` and `cacheScope`. */
-const CACHEABLE = ['server/discover', 'tools/list'];
+const CACHEABLE = [
+  'server/discover',
+  'tools/list',
+  'prompts/list',
+  'resources/list',
+  'resources/templates/list',
+  'resources/read',
+];
 const MISSING_CLIENT_CAPABILITY = -32021;
 const POLL_MS = 15000;
 /** How long an unreadable terminal marker is treated as a winner still writing it (or briefly locked) before the json wins. */
