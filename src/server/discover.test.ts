@@ -307,8 +307,15 @@ test('replay waits for each drain without leaving listeners behind', async () =>
     early.input.pause();
     setTimeout(() => early.input.resume(), 1);
   });
-  await new Promise<void>(resolve => {
-    const check = () => (received >= lines.join('').length ? resolve() : setImmediate(check));
+  const total = lines.join('').length;
+  const deadline = Date.now() + 10000;
+  await new Promise<void>((resolve, reject) => {
+    const check = () => {
+      if (received >= total) resolve();
+      else if (Date.now() > deadline)
+        reject(new Error(`replay stalled: ${received} of ${total} bytes`));
+      else setImmediate(check);
+    };
     check();
   });
   assert.ok(mostClose < 5, `${mostClose} close listeners: one leaked per drain wait`);
@@ -347,10 +354,12 @@ test('the entry exits after its output pipe breaks, as it does without the early
   child.stdin.on('error', () => undefined);
   const ping = setInterval(() => child.stdin.write(line({ id: 'p', method: 'ping' })), 200);
   try {
+    let timer: NodeJS.Timeout | undefined;
     const code = await Promise.race([
       exited,
-      new Promise(resolve => setTimeout(() => resolve('still running'), 15000)),
+      new Promise(resolve => (timer = setTimeout(() => resolve('still running'), 15000))),
     ]);
+    clearTimeout(timer);
     assert.equal(code, 0);
   } finally {
     clearInterval(ping);
