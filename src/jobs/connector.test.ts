@@ -100,7 +100,10 @@ test('a registered connector supplies launch and task labels, health, quota and 
     const ack = await tasks.call(
       launch.name,
       { prompt: 'example', cwd: f.home, model: 'example-model' },
-      { 'io.modelcontextprotocol/clientInfo': { name: 'claude-code', version: '2' } }
+      {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientInfo': { name: 'claude-code', version: '2' },
+      }
     );
     const taskMeta = ack._meta!['com.anthropic/agent-task'];
     assert.equal(taskMeta.kind, 'example-agent');

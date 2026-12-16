@@ -29,7 +29,9 @@ export interface UnifiedTool {
   execute: (
     args: ToolArguments,
     onProgress?: (newOutput: string) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** The request's `_meta`, for tools that report on the requesting client. */
+    meta?: Record<string, unknown>
   ) => Promise<ToolExecuteResult>;
   category?: 'simple' | 'utility' | 'codex';
 }
@@ -68,7 +70,8 @@ export async function executeTool(
   toolName: string,
   args: ToolArguments,
   onProgress?: (newOutput: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  meta?: Record<string, unknown>
 ): Promise<ToolExecuteResult> {
   const tool = toolRegistry.find(t => t.name === toolName);
   if (!tool) {
@@ -77,7 +80,7 @@ export async function executeTool(
   try {
     tool.checkArgs?.(args);
     const validatedArgs = tool.zodSchema.parse(args);
-    return tool.execute(validatedArgs, onProgress, signal);
+    return tool.execute(validatedArgs, onProgress, signal, meta);
   } catch (error) {
     if (error instanceof ZodError) {
       const issues = error.issues

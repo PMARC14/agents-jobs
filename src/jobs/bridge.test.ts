@@ -21,7 +21,6 @@ import {
 } from '../server/mcp-tasks.js';
 import {
   clientTaskGet,
-  clientTaskList,
   clientTaskNotification,
   clientCreateTask,
 } from '../server/client-schemas.js';
@@ -144,7 +143,7 @@ async function wire(s: ReturnType<typeof setup>) {
     };
   });
   await server.connect(new TaskStdioTransport(s.manager.connector.id, log, input, output));
-  const rpc = (method: string, params: object = {}) =>
+  const send = (method: string, params: object = {}) =>
     new Promise<any>((resolve, reject) => {
       const next = ++id;
       const timer = setTimeout(() => {
@@ -169,6 +168,16 @@ async function wire(s: ReturnType<typeof setup>) {
         }) + '\n'
       );
     });
+  // A 2026-07-28 client has no blocking tasks/result (SEP-2663): it polls tasks/get for the result.
+  const rpc = async (method: string, params: object = {}): Promise<any> => {
+    if (method !== 'tasks/result') return send(method, params);
+    await assert.rejects(send(method, params), /not part of the 2026-07-28 Tasks extension/);
+    for (;;) {
+      const task = await send('tasks/get', params);
+      if (task.status !== 'working') return task.result;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  };
   return {
     rpc,
     notices,
@@ -219,17 +228,21 @@ test('fake worker question completes its task; agent_answer creates a new task w
     assert.equal(poll.status, 'completed');
     assert.equal(poll.inputRequests, undefined);
     const qid = question.awaitingInput.qid;
-    clientTaskList.parse(await w.rpc('tasks/list'));
+    await assert.rejects(w.rpc('tasks/list'), /not part of the 2026-07-28 Tasks extension/);
     // Let multiple samples run while pending: no stall killing.
     await new Promise(resolve => setTimeout(resolve, 1100));
     assert.equal(s.manager.store.get(jobId).state, 'running');
-    await assert.rejects(
-      w.rpc('tasks/update', {
-        taskId,
-        inputResponses: { [qid]: { action: 'accept', content: { answer: 'wrong' } } },
-      }),
-      /method not found/i
+    // tasks/update acknowledges and ignores keys this server never requested: answers go through agent_answer.
+    assert.equal(
+      (
+        await w.rpc('tasks/update', {
+          taskId,
+          inputResponses: { [qid]: { action: 'accept', content: { answer: 'wrong' } } },
+        })
+      ).resultType,
+      'complete'
     );
+    assert.equal(existsSync(join(s.manager.store.dir(jobId), `answer-${qid}.json`)), false);
     await assert.rejects(
       w.rpc('tools/call', {
         name: 'agent_answer',
@@ -575,13 +588,16 @@ test('bridge timeout cannot change the completed question task; follow observes 
     assert.equal(final.event, 'paused');
     assert.equal(final.reason, 'question_expired');
     assert.equal(final.awaitingInput.qid, qid);
-    await assert.rejects(
-      w.rpc('tasks/update', {
-        taskId,
-        inputResponses: { [qid]: { action: 'accept', content: { answer: 'late' } } },
-      }),
-      /method not found/i
+    assert.equal(
+      (
+        await w.rpc('tasks/update', {
+          taskId,
+          inputResponses: { [qid]: { action: 'accept', content: { answer: 'late' } } },
+        })
+      ).resultType,
+      'complete'
     );
+    assert.equal(existsSync(join(s.manager.store.dir(taskId), `answer-${qid}.json`)), false);
     assert.ok(w.notices.every(n => n.params?.status !== 'input_required'));
   } finally {
     await w.close();
@@ -736,7 +752,7 @@ test('tasks/update cannot answer a worker question or open a user form', async (
         taskId: jobId,
         inputResponses: { [qid]: { action: 'accept', content: { answer: 'fake' } } },
       }),
-      /method not found/i
+      /Unknown task/
     );
     assert.equal(existsSync(join(s.manager.store.dir(jobId), `answer-${qid}.json`)), false);
     const followed = await w.rpc('tools/call', { name: 'agent_follow', arguments: { jobId } });

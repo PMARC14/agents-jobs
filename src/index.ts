@@ -45,5 +45,9 @@ if (process.argv[2] === 'hook' && process.argv[3] === 'agy-pretool') {
   process.stdout.once('error', disconnect);
   await server.connect(new StdioServerTransport());
 } else {
+  // Answer server/discover while the server modules load (a cold start can pass a client's probe bound).
+  const { startEarlyDiscover } = await import('./server/discover.js');
+  await startEarlyDiscover();
+  await new Promise(resolve => setImmediate(resolve)); // Let the reply reach the pipe first.
   await import('./server/index.js');
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hiddenToolsFor, selfConnectorOf } from './self-connector.js';
+import { clientNameForRequest, hiddenToolsFor, selfConnectorOf } from './self-connector.js';
 import { execFileSync } from 'node:child_process';
 import { fixture } from '../jobs/test-helpers.js';
 
@@ -16,6 +16,29 @@ test('a client is matched to its own connector by the name it sends', () => {
   assert.equal(selfConnectorOf('agy'), 'agy');
   assert.equal(selfConnectorOf('other-client'), undefined);
   assert.equal(selfConnectorOf(undefined), undefined);
+});
+
+test('a request is identified only by its own dialect', () => {
+  const modern = (name?: string) => ({
+    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+    ...(name ? { 'io.modelcontextprotocol/clientInfo': { name, version: '1' } } : {}),
+  });
+  const claudeInfo = {
+    'io.modelcontextprotocol/clientInfo': { name: 'claude-code', version: '1' },
+  };
+  // 2025: the client that initialized, whatever _meta says.
+  assert.equal(clientNameForRequest(claudeInfo, 'codex'), 'codex');
+  assert.equal(clientNameForRequest(undefined, 'codex'), 'codex');
+  assert.equal(
+    clientNameForRequest(
+      { ...claudeInfo, 'io.modelcontextprotocol/protocolVersion': '2025-11-25' },
+      'codex'
+    ),
+    'codex'
+  );
+  // 2026-07-28: only the request's clientInfo, with no fallback to initialize.
+  assert.equal(clientNameForRequest(modern('claude-code'), 'codex'), 'claude-code');
+  assert.equal(clientNameForRequest(modern(), 'codex'), undefined);
 });
 
 test('a client does not see its own connector unless showSelfConnector is set', () => {

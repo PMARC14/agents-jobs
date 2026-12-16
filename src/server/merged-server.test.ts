@@ -177,7 +177,12 @@ for (const read of [false, true])
       observer = await make(observerStore);
     const params = {
       taskId: job.id,
-      _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL },
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL,
+        'io.modelcontextprotocol/clientCapabilities': {
+          extensions: { 'io.modelcontextprotocol/tasks': {} },
+        },
+      },
     };
     const getSchema = (await import('./client-schemas.js')).clientTaskGet;
     const resultSchema = (await import('@modelcontextprotocol/sdk/types.js')).CallToolResultSchema;
@@ -187,7 +192,11 @@ for (const read of [false, true])
         (await observer.client.request({ method: 'tasks/get', params }, getSchema)).status,
         'working'
       );
-      const pending = observer.client.request({ method: 'tasks/result', params }, resultSchema);
+      // The blocking read is legacy-only (SEP-2663 removed it).
+      const pending = observer.client.request(
+        { method: 'tasks/result', params: { taskId: job.id } },
+        resultSchema
+      );
       // Only the owner sees the transient question; the observer's job heartbeat never sees it.
       ownerStore.write({
         ...job,

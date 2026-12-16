@@ -26,28 +26,14 @@ import {
 } from './tools.js';
 import { ProgressReporter } from './progress.js';
 import { executeJobWatch, needsJobWatch } from './job-watch-progress.js';
-import { registerMcpTasks, TaskStdioTransport, taskCapabilities } from './mcp-tasks.js';
+import { registerMcpTasks, TaskStdioTransport } from './mcp-tasks.js';
+import { SERVER_CAPABILITIES as capabilities, SERVER_INFO, takeEarlyInput } from './discover.js';
 import { registerResources } from './resources.js';
 import { toolErrorResult } from './errors.js';
 import { JobError } from '../jobs/errors.js';
-import { hiddenForCurrentClient, setClientName } from './self-connector.js';
+import { hiddenForCurrentClient, hiddenForRequest, setClientName } from './self-connector.js';
 
-const capabilities = {
-  tools: {},
-  logging: {},
-  resources: {},
-  tasks: taskCapabilities,
-};
-
-const server = new Server(
-  {
-    name: 'agents',
-    version: '3.0.0',
-  },
-  {
-    capabilities,
-  }
-);
+const server = new Server(SERVER_INFO, { capabilities });
 installRequestErrorReporting(server);
 const prefixOf = (id: string) => connectors.find(entry => entry.id === id)?.prefix;
 server.oninitialized = () => {
@@ -138,7 +124,7 @@ server.setRequestHandler(
 server.setRequestHandler(
   ListToolsRequestSchema,
   async (_request: ListToolsRequest): Promise<{ tools: Tool[] }> => {
-    const hidden = hiddenForCurrentClient(prefixOf);
+    const hidden = hiddenForRequest(prefixOf, _request.params);
     return {
       tools: getToolDefinitions().filter(tool => !hidden.has(tool.name)) as unknown as Tool[],
     };
@@ -150,7 +136,7 @@ server.setRequestHandler(
   CallToolRequestSchema,
   async (request: CallToolRequest, extra): Promise<CallToolResult | CreateTaskResult> => {
     const toolName: string = request.params.name;
-    if (hiddenForCurrentClient(prefixOf).has(toolName))
+    if (hiddenForRequest(prefixOf, request.params).has(toolName))
       throw new JobError(
         'unknown_tool',
         `${toolName} is hidden from this client, which has its own native subagents; set showSelfConnector (or AGENTS_JOBS_SHOW_SELF_CONNECTOR=1) to use it`
@@ -195,7 +181,8 @@ server.setRequestHandler(
                   progressData.state.latestOutput = newOutput;
                 }
               },
-              extra.signal
+              extra.signal,
+              request.params._meta
             );
 
         // Stop progress updates
@@ -241,9 +228,24 @@ server.setRequestHandler(
 // Start the server
 async function main() {
   Logger.debug('init agents-jobs');
-  const transport = new TaskStdioTransport(connectors.map(entry => entry.prefix));
+  // The entry may have read stdin already to answer server/discover early (see discover.ts).
+  const early = takeEarlyInput();
+  for (const { request, reply } of early?.answered ?? []) {
+    trafficLog.message('in', request as any);
+    trafficLog.message('out', reply as any);
+  }
+  // A discover answered early makes this a 2026-07-28 connection, as the server's own handler would.
+  if (early?.answered.some(({ reply }) => 'result' in (reply as object))) mcpTasks.markModern();
+  const input = early?.input ?? process.stdin;
+  const transport = new TaskStdioTransport(
+    connectors.map(entry => entry.prefix),
+    trafficLog,
+    input,
+    process.stdout
+  );
   server.onclose = () => {
     mcpTasks.close();
+    early?.release(); // Stop reading stdin, as the SDK does when it owns stdin.
     // The SDK aborts in-flight requests. Job processes and their queue keep running;
     // their open pipes keep this server alive until their results have been saved.
   };
@@ -254,9 +256,10 @@ async function main() {
     void server.close().catch(error => Logger.error('Failed to close MCP transport:', error));
   };
   // The stdio transport does not close itself on EOF or a broken output pipe.
-  process.stdin.once('end', disconnect);
-  process.stdin.once('close', disconnect);
-  process.stdout.once('error', disconnect);
+  input.once('end', disconnect);
+  input.once('close', disconnect);
+  // `on`, not `once`: a second write error (EPIPE) after the disconnect must not go unhandled.
+  process.stdout.on('error', disconnect);
   await server.connect(transport);
   Logger.debug('agents-jobs listening on stdio');
   trafficLog.prune();
