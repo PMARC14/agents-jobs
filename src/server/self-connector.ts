@@ -1,4 +1,5 @@
 import { startupConfig } from '../jobs/config.js';
+import { MODERN_PROTOCOL } from './discover.js';
 
 /**
  * Which connector the connected MCP client itself is, from the name it sends at initialize. A client
@@ -34,22 +35,25 @@ export function setClientName(name: string | undefined) {
 }
 type RequestParams = { _meta?: Record<string, unknown> };
 /**
- * The client a request comes from. A 2026-07-28 request names it in
- * `_meta["io.modelcontextprotocol/clientInfo"]` (there is no initialize); a 2025 request falls
- * back to the name recorded at initialize.
+ * The client a request comes from, by the request's own dialect. A 2026-07-28 request names it
+ * only in `_meta["io.modelcontextprotocol/clientInfo"]` (there is no initialize, and no fallback);
+ * a 2025 request is the client that initialized, whatever its `_meta` says.
+ * `initializeName` overrides the name recorded at initialize (for a server other than this one).
  */
-function clientNameFor(params?: RequestParams) {
-  const info = params?._meta?.['io.modelcontextprotocol/clientInfo'] as
-    | { name?: unknown }
-    | undefined;
-  return typeof info?.name === 'string' ? info.name : clientName;
+export function clientNameForRequest(
+  meta?: Record<string, unknown>,
+  initializeName: string | undefined = clientName
+): string | undefined {
+  if (meta?.['io.modelcontextprotocol/protocolVersion'] !== MODERN_PROTOCOL) return initializeName;
+  const info = meta['io.modelcontextprotocol/clientInfo'] as { name?: unknown } | undefined;
+  return typeof info?.name === 'string' ? info.name : undefined;
 }
 /** What health reports about the requesting client. */
 export function clientInfo(
   prefixOf: (connector: string) => string | undefined,
   params?: RequestParams
 ) {
-  const name = clientNameFor(params);
+  const name = clientNameForRequest(params?._meta);
   return {
     name: name ?? null,
     connector: selfConnectorOf(name) ?? null,
@@ -67,5 +71,5 @@ export function hiddenForRequest(
   prefixOf: (connector: string) => string | undefined,
   params?: RequestParams
 ) {
-  return hiddenToolsFor(clientNameFor(params), prefixOf);
+  return hiddenToolsFor(clientNameForRequest(params?._meta), prefixOf);
 }

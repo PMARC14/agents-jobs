@@ -799,8 +799,11 @@ test('com.anthropic/agent-task is emitted only to Claude Code', async () => {
   const h = await harness();
   try {
     const { tasks } = h.instance();
-    const clientMeta = (name?: string) =>
-      name ? { 'io.modelcontextprotocol/clientInfo': { name, version: '1' } } : undefined;
+    // A 2026-07-28 request names its client per request; a 2025 one only at initialize.
+    const clientMeta = (name?: string) => ({
+      'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL,
+      ...(name ? { 'io.modelcontextprotocol/clientInfo': { name, version: '1' } } : {}),
+    });
     const meta = async (name?: string) =>
       (await tasks.call('codex_agent', { prompt: 'work' }, clientMeta(name)))._meta;
     assert.equal(await meta(), undefined, 'a client that did not identify itself');
@@ -808,6 +811,14 @@ test('com.anthropic/agent-task is emitted only to Claude Code', async () => {
     assert.equal(await meta('raw-task-test'), undefined);
     const claude = await meta('claude-code');
     assert.equal(claude!['com.anthropic/agent-task'].kind, 'codex-agent');
+    const legacy = await tasks.call(
+      'codex_agent',
+      { prompt: 'work' },
+      {
+        'io.modelcontextprotocol/clientInfo': { name: 'claude-code', version: '1' },
+      }
+    );
+    assert.equal(legacy._meta, undefined, 'a 2025 request is the client that initialized');
   } finally {
     await h.cleanup();
   }

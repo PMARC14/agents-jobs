@@ -32,7 +32,7 @@ import { toolRegistry, executeTool } from './registry.js';
 import { answeredInput, progressMessage, watchJob, type AnsweredInput } from '../jobs/watch.js';
 import { clientAgentTaskMeta, clientWireId } from './client-schemas.js';
 import { trafficLog, type TrafficLog } from './traffic-log.js';
-import { selfConnectorOf } from './self-connector.js';
+import { clientNameForRequest, selfConnectorOf } from './self-connector.js';
 import {
   MODERN_PROTOCOL,
   SERVER_INFO,
@@ -590,10 +590,7 @@ export function registerMcpTasks(
   };
   /** `com.anthropic/agent-task` is a Claude Code extension; other clients get plain task results. */
   const agentMeta = (record: EventTask, job: JobMeta, requestMeta?: Record<string, unknown>) => {
-    const info = requestMeta?.['io.modelcontextprotocol/clientInfo'] as
-      | { name?: unknown }
-      | undefined;
-    const name = typeof info?.name === 'string' ? info.name : server.getClientVersion?.()?.name;
+    const name = clientNameForRequest(requestMeta, server.getClientVersion?.()?.name);
     if (selfConnectorOf(name) !== 'claude') return undefined;
     const prefix = Object.keys(table).find(key => table[key].connector.id === job.connector)!;
     return {
