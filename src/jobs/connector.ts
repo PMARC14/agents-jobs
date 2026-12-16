@@ -47,6 +47,8 @@ export interface JobSpec {
   worktree?: Worktree;
   /** Worktree job whose brief asks it to commit: the server omits its do-not-commit line. */
   commits?: boolean;
+  /** Jobs this worker may read through the bridge's `read_job` (at most 10); none means no `read_job`. */
+  readableJobs?: string[];
 }
 
 export type FailureReason =
@@ -119,6 +121,8 @@ export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   usage?: JobUsage;
   /** Job this one continues from another connector, or `orchestrator` for a hand-off from the launching client (records before the claude connector used `claude`; read both through `handoffSource`). */
   handoffFrom?: string;
+  /** The worker job whose nested `agents` server launched this one. */
+  parentJobId?: string;
   /** Set at settle when a worktree job changed the main checkout; a warning, not a failure. */
   worktreeEscape?: { changed: string[]; headMoved: boolean };
 }

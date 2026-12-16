@@ -45,6 +45,7 @@ function usagePool(short: string, models: string[]): UsagePoolSource {
 export { usageReset as agyUsageReset } from '../../jobs/usage-reset.js';
 export { isUnauthenticated } from './agyUsage.js';
 import { usageLimit } from '../../jobs/usage-reset.js';
+import { readJobPreamble } from '../../jobs/job-view.js';
 
 function quotaEvent(message: string, now?: Date): JobEvent {
   return {
@@ -255,8 +256,9 @@ export class AgyConnector implements Connector {
       job.mode === 'read'
         ? ' To search file contents, call `search_files` on the `agent_bridge` server (a regular expression, with optional `path` and `glob`).'
         : '';
+    const review = job.readableJobs?.length ? ` ${readJobPreamble(job.readableJobs)}` : '';
     const prompt = this.bridgeInstalled()
-      ? `If you need a decision or information from the orchestrator, call \`ask_orchestrator\`; use \`report_progress\` for milestone notes.${search}\n\n${job.prompt}`
+      ? `If you need a decision or information from the orchestrator, call \`ask_orchestrator\`; use \`report_progress\` for milestone notes.${search}${review}\n\n${job.prompt}`
       : job.prompt;
     const built = this.builder.buildSync(prompt, {
       model: job.model ?? this.defaultModel,

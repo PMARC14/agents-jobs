@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JobSpec } from '../../jobs/connector.js';
+import { readJobPreamble } from '../../jobs/job-view.js';
 
 export const BRIDGE_PREAMBLE =
   'If you need a decision or information from the orchestrator, call `ask_orchestrator`; use `report_progress` for milestone notes.';
@@ -13,17 +14,22 @@ export function codexBridge(
 ): { config: Record<string, unknown>; args: string[]; prompt: string } {
   if (!existsSync(path)) return { config: {}, args: [] as string[], prompt: job.prompt };
   const base = 'mcp_servers.agent_bridge';
+  // read_job is enabled only for a job granted readable jobs.
+  const tools = [
+    'ask_orchestrator',
+    'report_progress',
+    ...(job.readableJobs?.length ? ['read_job'] : []),
+  ];
   const overrides: Record<string, unknown> = {
     [`${base}.command`]: process.execPath,
     [`${base}.args`]: [path],
     [`${base}.env.AGENTS_JOBS_HOME`]: dirname(dirname(dirname(job.finalPath))),
     [`${base}.env.AGENT_JOB_ID`]: job.id,
     [`${base}.enabled`]: true,
-    [`${base}.enabled_tools`]: ['ask_orchestrator', 'report_progress'],
+    [`${base}.enabled_tools`]: tools,
     // Covers the bridge's maximum timeout, including process/transport overhead.
     [`${base}.tool_timeout_sec`]: 86500,
-    [`${base}.tools.ask_orchestrator.approval_mode`]: 'approve',
-    [`${base}.tools.report_progress.approval_mode`]: 'approve',
+    ...Object.fromEntries(tools.map(tool => [`${base}.tools.${tool}.approval_mode`, 'approve'])),
   };
   const config = {
     mcp_servers: {
@@ -32,12 +38,9 @@ export function codexBridge(
         args: [path],
         env: { AGENTS_JOBS_HOME: dirname(dirname(dirname(job.finalPath))), AGENT_JOB_ID: job.id },
         enabled: true,
-        enabled_tools: ['ask_orchestrator', 'report_progress'],
+        enabled_tools: tools,
         tool_timeout_sec: 86500,
-        tools: {
-          ask_orchestrator: { approval_mode: 'approve' },
-          report_progress: { approval_mode: 'approve' },
-        },
+        tools: Object.fromEntries(tools.map(tool => [tool, { approval_mode: 'approve' }])),
       },
     },
   };
@@ -47,6 +50,6 @@ export function codexBridge(
       '-c',
       `${key}=${JSON.stringify(value)}`,
     ]),
-    prompt: `${BRIDGE_PREAMBLE}\n\n${job.prompt}`,
+    prompt: `${BRIDGE_PREAMBLE}${job.readableJobs?.length ? ` ${readJobPreamble(job.readableJobs)}` : ''}\n\n${job.prompt}`,
   };
 }

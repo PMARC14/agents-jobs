@@ -48,29 +48,37 @@ function isAgentsMcpCall(name: string, args: Record<string, unknown>): boolean {
   return /^mcp_{1,2}agents_{1,2}/i.test(name);
 }
 
-/** An MCP call to any server but the worker's own bridge. Read jobs deny these (no mode limits MCP tools). */
-export function isOtherMcpCall(name: string, args: Record<string, unknown>): boolean {
-  if (name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource')
-    return (args.ServerName ?? args.serverName) !== 'agent_bridge';
-  return (
-    /^mcp_{1,2}/i.test(name) &&
-    !/^mcp_{1,2}agent_bridge_{1,2}(?:ask_orchestrator|report_progress|search_files)$/i.test(name)
-  );
-}
-
 const READ_TOOLS =
   /^(?:read_file|view_file|sed_file|list_dir|find_by_name|grep_search|finish|wait|wait_5_seconds|command_status)$/;
 const BRIDGE_TOOLS = ['ask_orchestrator', 'report_progress', 'search_files'];
+/** The worker-bridge tools a job may call: `read_job` only with a grant. */
+const bridgeTools = (readJob: boolean) => [...BRIDGE_TOOLS, ...(readJob ? ['read_job'] : [])];
 
-function isBridgeCall(name: string, args: Record<string, unknown>): boolean {
+function isBridgeCall(name: string, args: Record<string, unknown>, readJob = false): boolean {
+  const tools = bridgeTools(readJob);
   if (name === 'call_mcp_tool')
-    return args.ServerName === 'agent_bridge' && BRIDGE_TOOLS.includes(String(args.ToolName));
-  return new RegExp(`^mcp_{1,2}agent_bridge_{1,2}(?:${BRIDGE_TOOLS.join('|')})$`, 'i').test(name);
+    return args.ServerName === 'agent_bridge' && tools.includes(String(args.ToolName));
+  return new RegExp(`^mcp_{1,2}agent_bridge_{1,2}(?:${tools.join('|')})$`, 'i').test(name);
 }
 
-/** A read job may use only the read tools, the three worker-bridge tools and listed read-only commands. Anything else is hard-denied, never approved. */
-export function isReadModeForbidden(name: string, args: Record<string, unknown>): boolean {
-  if (READ_TOOLS.test(name) || isBridgeCall(name, args)) return false;
+/** An MCP call to any server but the worker's own bridge. Read jobs deny these (no mode limits MCP tools). */
+export function isOtherMcpCall(
+  name: string,
+  args: Record<string, unknown>,
+  readJob = false
+): boolean {
+  if (name === 'call_mcp_tool' || name === 'list_resources' || name === 'read_resource')
+    return (args.ServerName ?? args.serverName) !== 'agent_bridge';
+  return /^mcp_{1,2}/i.test(name) && !isBridgeCall(name, args, readJob);
+}
+
+/** A read job may use only the read tools, the worker-bridge tools and listed read-only commands. Anything else is hard-denied, never approved. */
+export function isReadModeForbidden(
+  name: string,
+  args: Record<string, unknown>,
+  readJob = false
+): boolean {
+  if (READ_TOOLS.test(name) || isBridgeCall(name, args, readJob)) return false;
   const command = args.CommandLine ?? args.command;
   return !(
     name === 'run_command' &&
@@ -101,11 +109,7 @@ export function classifyAgyCall(job: JobSpec, payload: PreToolUse) {
   if (job.mode === 'full') return { allowed: true, kind, summary };
   if (READ_TOOLS.test(name)) return { allowed: true, kind, summary };
   // The bridge is part of the job control plane, including in read mode.
-  if (
-    name === 'call_mcp_tool' &&
-    args.ServerName === 'agent_bridge' &&
-    ['ask_orchestrator', 'report_progress', 'search_files'].includes(String(args.ToolName))
-  )
+  if (name === 'call_mcp_tool' && isBridgeCall(name, args, !!job.readableJobs?.length))
     return { allowed: true, kind, summary };
   if (kind === 'commandExecution') {
     const allowed =

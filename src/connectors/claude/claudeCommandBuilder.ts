@@ -1,5 +1,5 @@
 import type { StdinAction, StdinHandler, StdinPlan, SteerResult } from '../../jobs/stdin.js';
-import { APPROVAL_TOOL, BRIDGE_TOOLS } from './constants.js';
+import { APPROVAL_TOOL, BRIDGE_TOOLS, READ_JOB_TOOL } from './constants.js';
 
 export type ClaudeMode = 'read' | 'write' | 'trusted' | 'full';
 
@@ -12,6 +12,8 @@ export interface ClaudeArgsOptions {
   resumeSession?: string;
   /** on-request sends every permission prompt to the orchestrator through the bridge. */
   approvals?: 'never' | 'on-request';
+  /** The job has a `read_job` grant: allow that bridge tool too. */
+  readJob?: boolean;
 }
 
 /** One stream-json user message, newline terminated. */
@@ -37,6 +39,7 @@ const READ_DENIED_TOOLS = [
  */
 export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
   const ask = opts.approvals === 'on-request' && opts.mode !== 'full';
+  const bridgeTools = [...BRIDGE_TOOLS, ...(opts.readJob ? [READ_JOB_TOOL] : [])];
   const args = [
     '-p',
     '--input-format',
@@ -66,7 +69,7 @@ export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
         '--disallowedTools',
         ...READ_DENIED_TOOLS,
         '--allowedTools',
-        ...BRIDGE_TOOLS
+        ...bridgeTools
       );
       break;
     case 'write':
@@ -76,7 +79,7 @@ export function buildClaudeArgs(opts: ClaudeArgsOptions): string[] {
         'acceptEdits',
         '--allowedTools',
         ...SHELL_TOOLS,
-        ...BRIDGE_TOOLS
+        ...bridgeTools
       );
       break;
     case 'full':

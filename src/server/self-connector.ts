@@ -17,21 +17,62 @@ export function selfConnectorOf(clientName: string | undefined): string | undefi
   return CLIENTS.find(([, pattern]) => pattern.test(clientName))?.[0];
 }
 
-/** Tool names hidden from this client: its own connector's launch and usage tools. */
+/** Tools that change a job; hidden from `readOnlyClients` along with every connector's launch tool. */
+export const CONTROL_TOOLS = [
+  'agent_message',
+  'agent_answer',
+  'agent_retry',
+  'agent_stop',
+  'agent_collect',
+] as const;
+
+/** A client named in `readOnlyClients` (case-insensitive) may view jobs but not launch, steer or stop them. */
+export function isReadOnlyClient(
+  clientName: string | undefined,
+  readOnly: readonly string[] = startupConfig().readOnlyClients ?? []
+): boolean {
+  const name = clientName?.trim().toLowerCase();
+  return !!name && readOnly.some(entry => entry.trim().toLowerCase() === name);
+}
+
+/** Tool names hidden from this client: its own connector's launch and usage tools, and for a read-only client every launch and control tool. */
 export function hiddenToolsFor(
   clientName: string | undefined,
   prefixOf: (connector: string) => string | undefined,
-  show = startupConfig().showSelfConnector
+  show = startupConfig().showSelfConnector,
+  readOnly?: readonly string[],
+  prefixes: readonly string[] = launchPrefixes
 ): Set<string> {
   const self = selfConnectorOf(clientName);
   const prefix = self && prefixOf(self);
-  return show || !prefix ? new Set() : new Set([`${prefix}_agent`, `${prefix}_usage`]);
+  const hidden = new Set<string>(show || !prefix ? [] : [`${prefix}_agent`, `${prefix}_usage`]);
+  if (isReadOnlyClient(clientName, readOnly))
+    for (const name of [...prefixes.map(p => `${p}_agent`), ...CONTROL_TOOLS]) hidden.add(name);
+  return hidden;
 }
 
 let clientName: string | undefined;
+let launchPrefixes: readonly string[] = [];
+/** The initialize name as the transport knows it, before `notifications/initialized` arrives. */
+let initializeSource: () => string | undefined = () => undefined;
 /** Recorded at initialize; health reports it so the detection can be checked per client. */
 export function setClientName(name: string | undefined) {
   clientName = name;
+}
+/** Set once at startup: every connector's launch prefix, and where to read the initialize name. */
+export function configureClients(options: {
+  prefixes: readonly string[];
+  initializeName?: () => string | undefined;
+}) {
+  launchPrefixes = options.prefixes;
+  if (options.initializeName) initializeSource = options.initializeName;
+}
+const initializeName = () => clientName ?? initializeSource();
+/** Why a hidden tool is refused for this client. */
+export function hiddenReason(toolName: string, name: string | undefined): string {
+  return isReadOnlyClient(name) && !toolName.endsWith('_usage')
+    ? `${toolName} is not available to this client: it is listed in readOnlyClients and may only view jobs`
+    : `${toolName} is hidden from this client, which has its own native subagents; set showSelfConnector (or AGENTS_JOBS_SHOW_SELF_CONNECTOR=1) to use it`;
 }
 type RequestParams = { _meta?: Record<string, unknown> };
 /**
@@ -42,9 +83,9 @@ type RequestParams = { _meta?: Record<string, unknown> };
  */
 export function clientNameForRequest(
   meta?: Record<string, unknown>,
-  initializeName: string | undefined = clientName
+  initialized: string | undefined = initializeName()
 ): string | undefined {
-  if (meta?.['io.modelcontextprotocol/protocolVersion'] !== MODERN_PROTOCOL) return initializeName;
+  if (meta?.['io.modelcontextprotocol/protocolVersion'] !== MODERN_PROTOCOL) return initialized;
   const info = meta['io.modelcontextprotocol/clientInfo'] as { name?: unknown } | undefined;
   return typeof info?.name === 'string' ? info.name : undefined;
 }
@@ -61,7 +102,7 @@ export function clientInfo(
   };
 }
 export function hiddenForCurrentClient(prefixOf: (connector: string) => string | undefined) {
-  return hiddenToolsFor(clientName, prefixOf);
+  return hiddenToolsFor(initializeName(), prefixOf);
 }
 /**
  * Tool names hidden for one request. The spec says servers SHOULD NOT change behavior on
@@ -72,4 +113,13 @@ export function hiddenForRequest(
   params?: RequestParams
 ) {
   return hiddenToolsFor(clientNameForRequest(params?._meta), prefixOf);
+}
+/** The refusal for a hidden tool on this request, or undefined when the request may call it. */
+export function refusalForRequest(
+  toolName: string,
+  prefixOf: (connector: string) => string | undefined,
+  params?: RequestParams
+): string | undefined {
+  const name = clientNameForRequest(params?._meta);
+  return hiddenToolsFor(name, prefixOf).has(toolName) ? hiddenReason(toolName, name) : undefined;
 }
