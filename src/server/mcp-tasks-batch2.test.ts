@@ -19,7 +19,12 @@ import { atomicWrite } from '../jobs/store.js';
 import { trafficLog } from './traffic-log.js';
 import { MODERN_PROTOCOL, registerMcpTasks, taskCapabilities } from './mcp-tasks.js';
 
-const MODERN_META = { 'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL };
+const MODERN_META = {
+  'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL,
+  'io.modelcontextprotocol/clientCapabilities': {
+    extensions: { 'io.modelcontextprotocol/tasks': {} },
+  },
+};
 
 async function harness() {
   const f = fixture();

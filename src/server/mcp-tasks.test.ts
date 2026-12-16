@@ -11,8 +11,11 @@ import {
   clientTaskGet,
   clientCreateTask,
   clientAgentTaskMeta,
-  clientTaskList,
   clientTaskNotification,
+  specComplete,
+  specCreateTaskResult,
+  specDiscoverResult,
+  specGetTaskResult,
 } from './client-schemas.js';
 import { z } from 'zod';
 import { selfConnectorOf } from './self-connector.js';
@@ -130,19 +133,39 @@ for (const prefix of ['codex', 'agy']) {
           }) + '\n'
         );
       });
-    const rpc = async (method: string, params: any = {}) => {
-      const response = await raw(
-        method,
-        era === 'modern'
-          ? { ...params, _meta: modernMeta(options.tasks !== false, options.client) }
-          : params
-      );
+    const rpc = async (method: string, params: any = {}): Promise<any> => {
+      const modernParams = {
+        ...params,
+        _meta: modernMeta(options.tasks !== false, options.client),
+      };
+      if (era === 'modern' && method === 'tasks/result') {
+        // SEP-2663 removed the blocking read; a modern client polls tasks/get instead.
+        assert.equal((await raw(method, modernParams)).error?.code, -32601);
+        for (;;) {
+          const task = await rpc('tasks/get', params);
+          if (task.status !== 'working') return task.result;
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+      }
+      const response = await raw(method, era === 'modern' ? modernParams : params);
       assert.equal(response.error, undefined, JSON.stringify(response.error));
       if (era === 'modern') {
-        if (method === 'tasks/get' || method === 'tasks/cancel')
+        assert.deepEqual(response.result._meta?.['io.modelcontextprotocol/serverInfo'], {
+          name: 'agents',
+          version: '3.0.0',
+        });
+        if (method === 'server/discover') specDiscoverResult.parse(response.result);
+        if (method === 'tasks/get') {
           clientTaskGet.parse(response.result);
-        if (method === 'tasks/list') clientTaskList.parse(response.result);
+          specGetTaskResult.parse(response.result);
+        }
+        if (method === 'tasks/cancel')
+          assert.deepEqual(Object.keys(specComplete.parse(response.result)).sort(), [
+            '_meta',
+            'resultType',
+          ]);
         if (response.result.resultType === 'task') {
+          specCreateTaskResult.parse(response.result);
           clientCreateTask.parse(response.result);
           if (selfConnectorOf(options.client ?? 'raw-task-test') === 'claude')
             clientAgentTaskMeta.parse(response.result._meta['com.anthropic/agent-task']);
@@ -260,8 +283,9 @@ for (const prefix of ['codex', 'agy']) {
         if (era === 'modern') {
           assert.deepEqual(s.initialized.supportedVersions, [MODERN_PROTOCOL]);
           assert.deepEqual(s.initialized.capabilities.extensions[TASK_EXTENSION], {});
-          for (const field of ['resultType', 'ttlMs', 'cacheScope'])
-            assert.equal(s.initialized[field], undefined);
+          assert.equal(s.initialized.resultType, 'complete');
+          assert.equal(s.initialized.capabilities.logging, undefined);
+          assert.equal(s.initialized.capabilities.tasks, undefined);
         }
         const tools = (await s.rpc('tools/list')).tools;
         if (era === 'legacy')
@@ -303,7 +327,9 @@ for (const prefix of ['codex', 'agy']) {
           inputResponses: { first: { action: 'accept', content: { answer: 'no' } } },
           ...(era === 'modern' ? { _meta: modernMeta() } : {}),
         });
-        assert.equal(update.error.code, -32601);
+        // Modern: an acknowledgement that ignores keys this server never requested. Legacy has no such method.
+        if (era === 'modern') assert.equal(update.result.resultType, 'complete');
+        else assert.equal(update.error.code, -32601);
         assert.equal(existsSync(join(s.store.dir(jobId), 'answer-first.json')), false);
         const answered = await s.call(
           `agent_answer`,
@@ -343,9 +369,16 @@ for (const prefix of ['codex', 'agy']) {
           eventResult(await s.rpc('tasks/result', { taskId: answerTask })).awaitingInput.qid,
           'second'
         );
-        const listed = (await s.rpc('tasks/list')).tasks;
-        assert.equal(listed.length, 3);
-        assert.ok(listed.every((t: any) => t.status === 'completed'));
+        if (era === 'legacy') {
+          const listed = (await s.rpc('tasks/list')).tasks;
+          assert.equal(listed.length, 3);
+          assert.ok(listed.every((t: any) => t.status === 'completed'));
+        } else
+          assert.equal(
+            (await s.raw('tasks/list', { _meta: modernMeta() })).error.code,
+            -32601,
+            'SEP-2663 has no tasks/list'
+          );
         await until(() =>
           s.notifications.some(n => n.params?.taskId === taskId && n.params?.status === 'completed')
         );
@@ -364,15 +397,26 @@ for (const prefix of ['codex', 'agy']) {
           () => s.store.get(taskId).state === 'running' && !!s.store.get(taskId).sessionId
         );
         const cancelled = await s.rpc('tasks/cancel', { taskId });
-        assert.equal(cancelled.status, 'cancelled');
-        assert.equal((await s.rpc('tasks/get', { taskId })).status, 'cancelled');
-        const result = eventResult(await s.rpc('tasks/result', { taskId }));
-        assert.equal(result.state, 'killed');
-        assert.equal(result.event, 'stopped');
-        assert.equal((await s.raw('tasks/cancel', { taskId })).error.code, -32602);
+        if (era === 'legacy') assert.equal(cancelled.status, 'cancelled');
+        const task = await s.rpc('tasks/get', { taskId });
+        assert.equal(task.status, 'cancelled');
+        if (era === 'legacy') {
+          const result = eventResult(await s.rpc('tasks/result', { taskId }));
+          assert.equal(result.state, 'killed');
+          assert.equal(result.event, 'stopped');
+        } else assert.equal(s.store.get(taskId).state, 'killed');
+        assert.equal(
+          (
+            await s.raw('tasks/cancel', {
+              taskId,
+              ...(era === 'modern' ? { _meta: modernMeta() } : {}),
+            })
+          ).error.code,
+          -32602
+        );
         if (era === 'modern') {
-          assert.equal(cancelled.ttlMs, null);
-          assert.equal(cancelled.ttl, undefined);
+          assert.equal(task.ttlMs, null);
+          assert.equal(task.ttl, undefined);
         } else {
           assert.equal(cancelled.ttl, null);
           assert.equal(cancelled.ttlMs, undefined);
@@ -477,7 +521,7 @@ for (const prefix of ['codex', 'agy']) {
         assert.equal(result.event, 'stopped');
         assert.equal(result.final, 'native wake');
         assert.equal(result.timedOut, false);
-        assert.deepEqual((await s.rpc('tasks/list')).tasks, []);
+        if (era === 'legacy') assert.deepEqual((await s.rpc('tasks/list')).tasks, []);
         const progress = s.notifications
           .filter(n => n.method === 'notifications/progress')
           .map(n => n.params);
@@ -723,6 +767,48 @@ for (const prefix of ['codex', 'agy']) {
       });
   }
 
+  test(`${prefix}: a modern request without the Tasks extension gets no task, even with a 2025 task parameter`, async () => {
+    const s = await setup(undefined, 'modern', { tasks: false });
+    try {
+      // SEP-2663: the `task` parameter is ignored; only the per-request extension grants a task.
+      const plain = await s.start({ waitMs: 10 }, {});
+      assert.equal(plain.resultType, 'complete');
+      assert.equal(plain.taskId, undefined);
+      const jobId = s.store.list()[0].id;
+      const declared = await s.raw('tools/call', {
+        name: 'agent_follow',
+        arguments: { jobId },
+        _meta: modernMeta(true),
+      });
+      const taskId = declared.result.taskId;
+      assert.equal(declared.result.resultType, 'task');
+      for (const method of ['tasks/get', 'tasks/update', 'tasks/cancel']) {
+        const response = await s.raw(method, {
+          taskId,
+          ...(method === 'tasks/update' ? { inputResponses: {} } : {}),
+          _meta: modernMeta(false),
+        });
+        assert.equal(response.error.code, -32021, method);
+        assert.deepEqual(response.error.data.requiredCapabilities, {
+          extensions: { [TASK_EXTENSION]: {} },
+        });
+      }
+      assert.equal(
+        (
+          await s.raw('tasks/update', {
+            taskId: 'missing',
+            inputResponses: {},
+            _meta: modernMeta(),
+          })
+        ).error.code,
+        -32602
+      );
+    } finally {
+      await s.cleanup();
+      s.f.cleanup();
+    }
+  });
+
   test(`${prefix}: explicit blocking follow keeps its deadline and returns on questions and paused jobs`, async () => {
     const s = await setup(undefined, 'modern', { tasks: false });
     const gate = join(s.f.home, 'finish');
@@ -843,7 +929,6 @@ for (const prefix of ['codex', 'agy']) {
       await get(answer.task.taskId);
       await get(first.task.taskId);
       assert.equal(reads, count, 'completed snapshots do not rebuild job results');
-      assert.equal(handlers.has('tasks/update'), false);
       assert.ok(
         notices.every(n => n.params.status !== 'input_required' && !n.params.inputRequests)
       );
@@ -877,10 +962,6 @@ for (const prefix of ['codex', 'agy']) {
       assert.deepEqual(eventResult(task.result), snapshot);
       for (const id of ['other', 'missing', '../bad'])
         assert.equal((await s.raw('tasks/get', { taskId: id })).error.code, -32602);
-      assert.deepEqual(
-        (await s.rpc('tasks/list')).tasks.map((t: any) => t.taskId),
-        [taskId]
-      );
       assert.equal(s.notifications.length, 0);
     } finally {
       await s.cleanup();
@@ -957,9 +1038,7 @@ for (const prefix of ['codex', 'agy']) {
         const taskId = taskIdOf(await s.call(`agent_follow`, { jobId }));
         rmSync(s.store.dir(jobId), { recursive: true });
         assert.equal((await s.raw('tasks/get', { taskId })).error?.code, -32602);
-        assert.equal((await s.raw('tasks/result', { taskId })).error?.code, -32602);
       }
-      assert.deepEqual((await s.rpc('tasks/list')).tasks, []);
     } finally {
       await s.cleanup();
       s.f.cleanup();
@@ -982,7 +1061,7 @@ for (const prefix of ['codex', 'agy']) {
       const s = await setup(f, era);
       try {
         const cancelled = await s.rpc('tasks/cancel', { taskId });
-        assert.equal(cancelled.status, 'cancelled');
+        if (era === 'legacy') assert.equal(cancelled.status, 'cancelled');
         assert.equal(s.store.get(jobId).state, 'running');
         assert.equal((await s.rpc('tasks/get', { taskId })).status, 'cancelled');
         assert.equal(existsSync(join(s.store.dir(jobId), 'collected')), false);
@@ -1018,24 +1097,17 @@ for (const prefix of ['codex', 'agy']) {
     try {
       assert.deepEqual(s.initialized.supportedVersions, [MODERN_PROTOCOL]);
       await until(() => existsSync(s.initializeStarted));
-      let started = false,
-        listed = false;
+      let started = false;
       const start = s.start({ waitMs: 10 }).then(value => {
         started = true;
         return value;
       });
-      const list = s.rpc('tasks/list').then(value => {
-        listed = true;
-        return value;
-      });
       assert.ok((await s.rpc('tools/list')).tools.length > 0);
       assert.equal(started, false);
-      assert.equal(listed, false);
       assert.deepEqual(s.store.list(), []);
       s.releaseInitialize();
       const created = await start;
       assert.equal(created.resultType, 'task');
-      await list;
       await s.rpc('tasks/result', { taskId: created.taskId });
     } finally {
       s.releaseInitialize();

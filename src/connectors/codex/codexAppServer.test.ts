@@ -406,7 +406,12 @@ test('approvals persist, complete event tasks, and accept through agent_answer',
       const task = await handlers.get('tasks/get')({
         params: {
           taskId: followed.task.taskId,
-          _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' },
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientCapabilities': {
+              extensions: { 'io.modelcontextprotocol/tasks': {} },
+            },
+          },
         },
       });
       assert.equal(task.status, 'completed');
@@ -415,7 +420,6 @@ test('approvals persist, complete event tasks, and accept through agent_answer',
       assert.equal(event.jobId, jobId);
       assert.deepEqual(event.pendingApproval, job.pendingApproval);
       assert.equal(task.inputRequests, undefined);
-      assert.equal(handlers.has('tasks/update'), false);
       const answered = await tasks.call('agent_answer', {
         jobId,
         decision: 'accept',
@@ -964,7 +968,12 @@ for (const decision of ['decline', 'acceptForSession'] as const)
       const task = await handlers.get('tasks/get')({
         params: {
           taskId: followed.task.taskId,
-          _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' },
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientCapabilities': {
+              extensions: { 'io.modelcontextprotocol/tasks': {} },
+            },
+          },
         },
       });
       assert.equal(task.status, 'completed');

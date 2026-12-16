@@ -151,7 +151,15 @@ test('launch task plus follow never duplicates a question or final event', async
     });
     const get = (taskId: string) =>
       handlers.get('tasks/get')({
-        params: { taskId, _meta: { 'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL } },
+        params: {
+          taskId,
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL,
+            'io.modelcontextprotocol/clientCapabilities': {
+              extensions: { 'io.modelcontextprotocol/tasks': {} },
+            },
+          },
+        },
       });
     const question = await get(launch.task.taskId);
     assert.equal(question.status, 'completed');

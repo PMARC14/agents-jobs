@@ -38,12 +38,20 @@ export const TASK_EXTENSION = 'io.modelcontextprotocol/tasks';
 export const MODERN_PROTOCOL = '2026-07-28';
 const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
 const CLIENT_META = 'io.modelcontextprotocol/clientCapabilities';
+const SERVER_INFO_META = 'io.modelcontextprotocol/serverInfo';
+export const SERVER_INFO = { name: 'agents', version: '3.0.0' };
+/** 2026-07-28 results that extend CacheableResult and so carry `ttlMs` and `cacheScope`. */
+const CACHEABLE = ['server/discover', 'tools/list'];
+const MISSING_CLIENT_CAPABILITY = -32021;
 const POLL_MS = 15000;
 /** How long an unreadable terminal marker is treated as a winner still writing it (or briefly locked) before the json wins. */
 const UNREADABLE_MARKER_GRACE_MS = 5000;
 export const taskCapabilities = { list: {}, cancel: {}, requests: { tools: { call: {} } } };
 /** Whether a request carries the 2026-07-28 protocol version in its `_meta`. */
 export const modern = (params: any) => params?._meta?.[VERSION_META] === MODERN_PROTOCOL;
+/** Capabilities are per request in 2026-07-28; nothing is inferred from earlier requests. */
+const declaresTasks = (params: any) =>
+  params?._meta?.[CLIENT_META]?.extensions?.[TASK_EXTENSION] !== undefined;
 const supportsTask = (prefix: string | readonly string[], name: string): boolean =>
   ['agent_follow', 'agent_retry', 'agent_answer', 'agent_message'].includes(name) ||
   (typeof prefix === 'string' ? [prefix] : prefix).some(item => name === `${item}_agent`);
@@ -77,16 +85,20 @@ export class TaskStdioTransport extends StdioServerTransport {
         // In the new era the per-request client extension grants task permission.
         // Removing it (Claude's allowTask:false path) preserves synchronous behavior.
         const params = message.params;
-        const capabilities = params?._meta?.[CLIENT_META] as any;
-        if (
-          isModern &&
-          message.method === 'tools/call' &&
-          supportsTask(this.prefix, String(params?.name)) &&
-          // wait: false is for clients without Tasks. A task never blocks the caller, and dropping it
-          // would cost a Tasks client its task entry and its wake, so a Tasks client always gets one.
-          capabilities?.extensions?.[TASK_EXTENSION] !== undefined
-        ) {
-          message = { ...message, params: { ...params, task: {} } };
+        if (isModern && message.method === 'tools/call') {
+          // The 2025 `task` parameter is not part of the extension: it is ignored, and the
+          // per-request extension capability alone grants a task.
+          const { task: _ignored, ...rest } = params ?? {};
+          message = {
+            ...message,
+            params:
+              supportsTask(this.prefix, String(params?.name)) &&
+              // wait: false is for clients without Tasks. A task never blocks the caller, and dropping it
+              // would cost a Tasks client its task entry and its wake, so a Tasks client always gets one.
+              declaresTasks(params)
+                ? { ...rest, task: {} }
+                : rest,
+          };
         }
       }
       receive?.(message);
@@ -103,15 +115,17 @@ export class TaskStdioTransport extends StdioServerTransport {
         if (result.task) {
           const { task, ...context } = result;
           result = { ...context, ...modernTask(task) };
-        } else if (
-          result.resultType !== 'task' &&
-          !['server/discover', 'tasks/get', 'tasks/cancel', 'tasks/list'].includes(request.method)
-        ) {
-          result = { resultType: 'complete', ttlMs: 0, cacheScope: 'private', ...result };
+        } else {
+          result = {
+            resultType: 'complete',
+            ...(CACHEABLE.includes(request.method) ? { ttlMs: 0, cacheScope: 'private' } : {}),
+            ...result,
+          };
           if (request.method === 'tools/list') {
             result.tools = result.tools.map(({ execution: _execution, ...tool }: any) => tool);
           }
         }
+        result = { ...result, _meta: { [SERVER_INFO_META]: SERVER_INFO, ...result._meta } };
         message = { ...message, result };
       }
     }
@@ -568,7 +582,9 @@ export function registerMcpTasks(
     }),
     async () => {
       connectionModern = true;
-      const { tasks: _tasks, ...capabilities } = discovery.capabilities;
+      // The extension replaces the 2025 `tasks` capability, and logging is deprecated (SEP-2577);
+      // the stdio transport adds `resultType`, the cache hints and the server identity.
+      const { tasks: _tasks, logging: _logging, ...capabilities } = discovery.capabilities;
       return {
         supportedVersions: [MODERN_PROTOCOL],
         capabilities: { ...capabilities, extensions: { [TASK_EXTENSION]: {} } },
@@ -576,12 +592,29 @@ export function registerMcpTasks(
       };
     }
   );
+  /** Modern task requests need the extension in their own capabilities; legacy ones pass. */
+  const checkTaskRequest = (params: any) => {
+    if (modern(params) && !declaresTasks(params))
+      throw new McpError(MISSING_CLIENT_CAPABILITY, 'Missing required client capability', {
+        requiredCapabilities: { extensions: { [TASK_EXTENSION]: {} } },
+      });
+  };
+  /** SEP-2663 removed these for the extension; the 2025-11-25 dialect keeps them. */
+  const legacyOnly = (params: any, method: string) => {
+    if (modern(params))
+      throw new McpError(
+        ErrorCode.MethodNotFound,
+        `${method} is not part of the 2026-07-28 Tasks extension`
+      );
+  };
   server.setRequestHandler(GetTaskRequestSchema, async request => {
+    checkTaskRequest(request.params);
     observer(request.params); // Before anything can notify
     const record = await get(request.params.taskId);
     return observer(request.params) ? projection(record) : base(record);
   });
   server.setRequestHandler(GetTaskPayloadRequestSchema, async (request, extra) => {
+    legacyOnly(request.params, 'tasks/result');
     observer(request.params);
     const record = await get(request.params.taskId);
     const active = ensureWatch(record);
@@ -610,7 +643,10 @@ export function registerMcpTasks(
     return record.result;
   });
   server.setRequestHandler(CancelTaskRequestSchema, async request => {
+    checkTaskRequest(request.params);
     observer(request.params);
+    // A modern cancel is an empty acknowledgement; the outcome is read with tasks/get.
+    const reply = () => (modern(request.params) ? {} : base(record));
     const record = await get(request.params.taskId);
     if (record.status !== 'working')
       throw new McpError(ErrorCode.InvalidParams, 'Cannot cancel a terminal task');
@@ -634,7 +670,7 @@ export function registerMcpTasks(
           )
         )
           notify(record);
-        return observer(request.params) ? projection(record) : base(record);
+        return reply();
       } finally {
         active.release();
       }
@@ -652,9 +688,31 @@ export function registerMcpTasks(
     } finally {
       active.release();
     }
-    return observer(request.params) ? projection(record) : base(record);
+    return reply();
   });
+  // Input reaches a worker through agent_answer, and this server never reports `input_required`,
+  // so no inputRequests key is outstanding: a known task's update is acknowledged and its
+  // responses ignored, as SEP-2663 requires for unknown keys.
+  server.setRequestHandler(
+    z.object({
+      method: z.literal('tasks/update'),
+      params: z
+        .object({ taskId: z.string(), inputResponses: z.record(z.string(), z.unknown()) })
+        .passthrough(),
+    }),
+    async request => {
+      if (!modern(request.params))
+        throw new McpError(
+          ErrorCode.MethodNotFound,
+          'tasks/update needs the 2026-07-28 Tasks extension'
+        );
+      checkTaskRequest(request.params);
+      read(request.params.taskId); // Unknown ids are -32602; a read caches nothing.
+      return {};
+    }
+  );
   server.setRequestHandler(ListTasksRequestSchema, async request => {
+    legacyOnly(request.params, 'tasks/list');
     observer(request.params);
     await Promise.all(Object.values(table).map(manager => manager.initialize?.()));
     if (request.params?.cursor)
@@ -672,7 +730,7 @@ export function registerMcpTasks(
       } catch {
         continue;
       }
-      tasks.push(observer(request.params) ? projection(record) : base(record));
+      tasks.push(base(record));
     }
     return { tasks };
   });

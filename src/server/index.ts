@@ -26,7 +26,12 @@ import {
 } from './tools.js';
 import { ProgressReporter } from './progress.js';
 import { executeJobWatch, needsJobWatch } from './job-watch-progress.js';
-import { registerMcpTasks, TaskStdioTransport, taskCapabilities } from './mcp-tasks.js';
+import {
+  registerMcpTasks,
+  SERVER_INFO,
+  TaskStdioTransport,
+  taskCapabilities,
+} from './mcp-tasks.js';
 import { registerResources } from './resources.js';
 import { toolErrorResult } from './errors.js';
 import { JobError } from '../jobs/errors.js';
@@ -39,15 +44,7 @@ const capabilities = {
   tasks: taskCapabilities,
 };
 
-const server = new Server(
-  {
-    name: 'agents',
-    version: '3.0.0',
-  },
-  {
-    capabilities,
-  }
-);
+const server = new Server(SERVER_INFO, { capabilities });
 installRequestErrorReporting(server);
 const prefixOf = (id: string) => connectors.find(entry => entry.id === id)?.prefix;
 server.oninitialized = () => {

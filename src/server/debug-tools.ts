@@ -21,8 +21,10 @@ import {
   clientAgentTaskMeta,
   clientCreateTask,
   clientTaskGet,
-  clientTaskList,
   clientTaskNotification,
+  specComplete,
+  specDiscoverResult,
+  specGetTaskResult,
 } from './client-schemas.js';
 import { installRequestErrorReporting, trafficLog, type TrafficLog } from './traffic-log.js';
 import type { UnifiedTool } from './registry.js';
@@ -172,6 +174,9 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
   };
   try {
     await server.connect(transport);
+    await check('discover', async () => {
+      specDiscoverResult.parse(await rpc('server/discover'));
+    });
     await check('start', async () => {
       taskId = await start();
     });
@@ -201,16 +206,25 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
       clientCreateTask.parse(created);
       if (created.status !== 'completed')
         throw new Error('steer acknowledgement task must be complete');
-      const result = await rpc('tasks/result', { taskId: created.taskId });
+      const { result } = await rpc('tasks/get', { taskId: created.taskId });
       CallToolResultSchema.parse(result);
       if (JSON.parse(result.content[0].text).delivered !== 'mid-turn')
         throw new Error('missing steer acknowledgement');
     });
     await check('get working', async () => {
-      clientTaskGet.parse(await rpc('tasks/get', { taskId }));
+      const reply = await rpc('tasks/get', { taskId });
+      clientTaskGet.parse(reply);
+      specGetTaskResult.parse(reply);
     });
-    await check('list', async () => {
-      clientTaskList.parse(await rpc('tasks/list'));
+    await check('no tasks/list or tasks/result', async () => {
+      for (const method of ['tasks/list', 'tasks/result'])
+        if (
+          await rpc(method, { taskId }).then(
+            () => true,
+            () => false
+          )
+        )
+          throw new Error(`${method} must be method-not-found under 2026-07-28`);
     });
     for (const state of ['queued', 'paused', 'running'] as const) {
       await check(`get ${state === 'running' ? 'question' : state}`, async () => {
@@ -270,14 +284,11 @@ export async function runSelftest(log: TrafficLog = trafficLog, prefix = 'codex'
           throw new Error('wrong status');
       });
     }
-    await check('result', async () => {
-      CallToolResultSchema.parse(await rpc('tasks/result', { taskId }));
-    });
     await check('cancel', async () => {
       const id = await start();
-      const reply = await rpc('tasks/cancel', { taskId: id });
-      clientTaskGet.parse(reply);
-      if (reply.status !== 'cancelled') throw new Error('cancel did not cancel');
+      specComplete.parse(await rpc('tasks/cancel', { taskId: id }));
+      if ((await rpc('tasks/get', { taskId: id })).status !== 'cancelled')
+        throw new Error('cancel did not cancel');
     });
     await check('notifications', async () => {
       await new Promise<void>(resolve => setImmediate(resolve));
