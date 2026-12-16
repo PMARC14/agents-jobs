@@ -110,3 +110,15 @@ export async function until(
     await new Promise(resolveResult => setTimeout(resolveResult, 50));
   }
 }
+
+/**
+ * Skip reason for tests that need the real Job Object launcher: off Windows, or when the run has
+ * it turned off (test-env sets AGENTS_JOBS_JOBOBJECT_SKIP when an application-control policy such
+ * as Smart App Control refuses the launcher).
+ */
+export function jobObjectSkip(): string | false {
+  if (process.platform !== 'win32') return 'Windows only';
+  if (process.env.AGENTS_JOBS_NO_JOBOBJECT === '1')
+    return process.env.AGENTS_JOBS_JOBOBJECT_SKIP ?? 'AGENTS_JOBS_NO_JOBOBJECT=1';
+  return false;
+}

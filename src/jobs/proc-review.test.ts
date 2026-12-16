@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { fixture } from './test-helpers.js';
 import { fakeChild, flush } from './review-fakes.js';
 import { killTree, ownerAlive, startProcess } from './proc.js';
-import { jobWrapper } from './jobobject.js';
+import { jobWrapper, PROBE_EXIT_CODE, resetJobWrapperCache } from './jobobject.js';
 
 function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false) {
   const f = fixture();
@@ -248,14 +248,20 @@ test(
     const f = fixture();
     const previous = process.env.AGENTS_JOBS_NO_JOBOBJECT;
     const previousHome = process.env.AGENTS_JOBS_HOME;
+    const previousDir = process.env.AGENTS_JOBS_JOBWRAP_DIR;
     process.env.AGENTS_JOBS_HOME = f.home;
+    delete process.env.AGENTS_JOBS_JOBWRAP_DIR;
     delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
+    resetJobWrapperCache();
     let compilations = 0;
     t.mock.method(os, 'homedir', () => f.home);
     syncBuiltinESMExports();
     t.mock.method(spawn, 'sync', (_exe: string, args: string[]) => {
+      const out = args.find(arg => arg.startsWith('/out:'));
+      // The launcher probe: report the expected exit code.
+      if (!out) return { status: PROBE_EXIT_CODE };
       compilations++;
-      fs.writeFileSync(args.find(arg => arg.startsWith('/out:'))!.slice(5), 'fake executable');
+      fs.writeFileSync(out.slice(5), 'fake executable');
       return { status: 0 };
     });
     try {
@@ -268,6 +274,9 @@ test(
     } finally {
       if (previousHome === undefined) delete process.env.AGENTS_JOBS_HOME;
       else process.env.AGENTS_JOBS_HOME = previousHome;
+      if (previousDir === undefined) delete process.env.AGENTS_JOBS_JOBWRAP_DIR;
+      else process.env.AGENTS_JOBS_JOBWRAP_DIR = previousDir;
+      resetJobWrapperCache();
       if (previous === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
       else process.env.AGENTS_JOBS_NO_JOBOBJECT = previous;
       t.mock.restoreAll();

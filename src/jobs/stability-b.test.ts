@@ -13,7 +13,7 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fixture, fakeConnector, meta, until } from './test-helpers.js';
+import { fixture, fakeConnector, meta, until, jobObjectSkip } from './test-helpers.js';
 import { JobManager } from './manager.js';
 import { spawnStats } from './spawn-stats.js';
 import { finalSpawnOptions, safeSpawn, spawnOptions } from './proc.js';
@@ -185,7 +185,7 @@ test('every child process in src goes through hidden-window spawn paths', () => 
   const before = spawnStats.viaLauncher;
   const child = safeSpawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
   try {
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' && process.env.AGENTS_JOBS_NO_JOBOBJECT !== '1') {
       assert.equal(
         spawnStats.viaLauncher,
         before + 1,
@@ -457,13 +457,16 @@ test('the manager refreshes usage before dispatch and after a job stops, never w
   }
 });
 
-test('short CLI checks go through the no-console launcher on Windows', async () => {
-  if (process.platform !== 'win32') return;
-  const before = spawnStats.viaLauncher;
-  assert.equal(await runCommand(process.execPath, ['-e', 'console.log("ok")']), 'ok');
-  assert.equal(
-    spawnStats.viaLauncher,
-    before + 1,
-    'runCommand must use the CREATE_NO_WINDOW launcher'
-  );
-});
+test(
+  'short CLI checks go through the no-console launcher on Windows',
+  { skip: jobObjectSkip() },
+  async () => {
+    const before = spawnStats.viaLauncher;
+    assert.equal(await runCommand(process.execPath, ['-e', 'console.log("ok")']), 'ok');
+    assert.equal(
+      spawnStats.viaLauncher,
+      before + 1,
+      'runCommand must use the CREATE_NO_WINDOW launcher'
+    );
+  }
+);

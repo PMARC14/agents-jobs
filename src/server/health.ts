@@ -4,6 +4,7 @@ import { startupConfig } from '../jobs/config.js';
 import { clientInfo } from './self-connector.js';
 import type { Connector, ConnectorDetectState } from '../jobs/connector.js';
 import { registryReviewModel } from '../jobs/scheduling.js';
+import { jobWrapper, jobWrapperIssue } from '../jobs/jobobject.js';
 import type { UnifiedTool } from './registry.js';
 
 export type ConnectorState = 'ready' | 'needs_login' | 'cli_missing' | 'cli_unusable' | 'error';
@@ -98,6 +99,10 @@ export async function buildHealthStatus(
   const reports = Object.fromEntries(checks);
   const enabled = checks.map(([, report]) => report).filter(report => report.jobsEnabled);
   if (!enabled.length) issues.push('no connector enabled');
+  // Cached after the first call; makes the launcher verdict current even before any spawn.
+  jobWrapper();
+  const launcher = jobWrapperIssue();
+  if (launcher) issues.push(launcher);
   const launchable = enabled.filter(report => report.launchable).length;
   // An enabled connector whose CLI is missing counts as not in use. Any other non-ready enabled connector degrades.
   const broken = enabled.some(report => report.state !== 'ready' && report.state !== 'cli_missing');

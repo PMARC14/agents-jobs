@@ -12,7 +12,7 @@ import {
   type StdinAction,
   type StdinPlan,
 } from './stdin.js';
-import { jobWrapper } from './jobobject.js';
+import { jobWrapper, markJobWrapperBlocked } from './jobobject.js';
 
 export class JobInputClosedError extends Error {
   readonly code = 'JOB_INPUT_CLOSED' as const;
@@ -129,8 +129,19 @@ function prepareSpawn(exe: string, args: string[], options: SpawnOptions, wrapJo
   const wrapper = wrapJob ? jobWrapper() : undefined;
   if (wrapper) spawnStats.viaLauncher++;
   return wrapper
-    ? { exe: wrapper, args: [command.exe, ...command.args], options: spawnArgs }
-    : { exe: command.exe, args: command.args, options: spawnArgs };
+    ? { exe: wrapper, args: [command.exe, ...command.args], options: spawnArgs, wrapper }
+    : { exe: command.exe, args: command.args, options: spawnArgs, wrapper: undefined };
+}
+
+/** Children started through the Job Object launcher, so a refused launch can be retried without it. */
+const launched = new WeakMap<ChildProcess, string>();
+
+/**
+ * The target was checked before spawning, so an asynchronous error before the child has a PID
+ * means the launcher itself could not start: safeSpawn records that, so later spawns go direct.
+ */
+export function launcherRefused(child: ChildProcess): boolean {
+  return launched.has(child) && child.pid === undefined;
 }
 
 export function safeSpawn(
@@ -140,7 +151,24 @@ export function safeSpawn(
   wrapJob = true
 ): ChildProcess {
   const prepared = prepareSpawn(exe, args, options, wrapJob);
-  return spawn(prepared.exe, prepared.args, prepared.options);
+  let child: ChildProcess;
+  try {
+    child = spawn(prepared.exe, prepared.args, prepared.options);
+  } catch (error) {
+    // Windows refuses a blocked image synchronously (spawn UNKNOWN). The target was checked in
+    // prepareSpawn, so the launcher is what failed: record it and start the target directly.
+    if (!prepared.wrapper) throw error;
+    markJobWrapperBlocked(prepared.wrapper, error);
+    return safeSpawn(exe, args, options, false);
+  }
+  if (prepared.wrapper) {
+    const wrapper = prepared.wrapper;
+    launched.set(child, wrapper);
+    child.once('error', error => {
+      if (child.pid === undefined) markJobWrapperBlocked(wrapper, error);
+    });
+  }
+  return child;
 }
 
 /**
@@ -159,11 +187,25 @@ export function runCommandSync(
       { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] },
       process.platform === 'win32'
     );
-    const result = spawn.sync(prepared.exe, prepared.args, {
-      ...prepared.options,
-      encoding: 'utf8',
-      timeout: options.timeoutMs ?? 30000,
-    });
+    const run = (next: typeof prepared) =>
+      spawn.sync(next.exe, next.args, {
+        ...next.options,
+        encoding: 'utf8',
+        timeout: options.timeoutMs ?? 30000,
+      });
+    let result = run(prepared);
+    if (result.error && !result.pid && prepared.wrapper) {
+      // The launcher was refused (see launcherRefused): retry direct, never fail the check.
+      markJobWrapperBlocked(prepared.wrapper, result.error);
+      result = run(
+        prepareSpawn(
+          exe,
+          args,
+          { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] },
+          false
+        )
+      );
+    }
     return result.status === 0 ? String(result.stdout) : undefined;
   } catch {
     return undefined;
@@ -236,16 +278,11 @@ export function runCommandBuffer(
     // Short-lived checks (--version, usage, power, git) also go through the launcher on Windows:
     // it creates the child with CREATE_NO_WINDOW, so no console tab appears even when this server
     // has no console of its own (Windows Terminal as the default terminal).
-    const child = safeSpawn(
-      exe,
-      args,
-      { cwd, ...(env ? { env } : {}), stdio: ['ignore', 'pipe', 'pipe'] },
-      process.platform === 'win32'
-    );
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let settled = false;
     let timedOut = false;
+    let child!: ChildProcess;
     const settle = (fn: () => void) => {
       if (settled) return;
       settled = true;
@@ -261,30 +298,48 @@ export function runCommandBuffer(
       }
       void terminateHelper(child).then(() => settle(() => reject(new Error(`${exe} timed out`))));
     }, timeoutMs);
-    child.on('error', error => {
-      settle(() => reject(error));
-    });
-    child.stdout?.on('data', (data: Buffer) => {
-      stdout.push(data);
-    });
-    child.stderr?.on('data', (data: Buffer) => {
-      stderr.push(data);
-    });
-    child.on('close', code => {
-      settle(() => {
-        if (timedOut) reject(new Error(`${exe} timed out`));
-        else if (code === 0) resolveResult(Buffer.concat(stdout));
-        else
-          reject(
-            Object.assign(
-              new Error(
-                `${exe} exited ${code}: ${Buffer.concat(stderr).toString('utf8') || Buffer.concat(stdout).toString('utf8')}`
-              ),
-              { exitCode: code }
-            )
-          );
+    const start = (wrapJob: boolean) => {
+      try {
+        child = safeSpawn(
+          exe,
+          args,
+          { cwd, ...(env ? { env } : {}), stdio: ['ignore', 'pipe', 'pipe'] },
+          wrapJob
+        );
+      } catch (error) {
+        settle(() => reject(error));
+        return;
+      }
+      const current = child;
+      current.on('error', error => {
+        // A refused launcher never fails the check: run it again without the launcher.
+        if (wrapJob && launcherRefused(current)) start(false);
+        else settle(() => reject(error));
       });
-    });
+      current.stdout?.on('data', (data: Buffer) => {
+        stdout.push(data);
+      });
+      current.stderr?.on('data', (data: Buffer) => {
+        stderr.push(data);
+      });
+      current.on('close', code => {
+        if (current !== child) return;
+        settle(() => {
+          if (timedOut) reject(new Error(`${exe} timed out`));
+          else if (code === 0) resolveResult(Buffer.concat(stdout));
+          else
+            reject(
+              Object.assign(
+                new Error(
+                  `${exe} exited ${code}: ${Buffer.concat(stderr).toString('utf8') || Buffer.concat(stdout).toString('utf8')}`
+                ),
+                { exitCode: code }
+              )
+            );
+        });
+      });
+    };
+    start(process.platform === 'win32');
   });
 }
 
