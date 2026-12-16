@@ -141,11 +141,12 @@ for (const prefix of ['codex', 'agy']) {
       if (era === 'modern' && method === 'tasks/result') {
         // SEP-2663 removed the blocking read; a modern client polls tasks/get instead.
         assert.equal((await raw(method, modernParams)).error?.code, -32601);
-        for (;;) {
+        for (const deadline = Date.now() + 30000; Date.now() < deadline; ) {
           const task = await rpc('tasks/get', params);
           if (task.status !== 'working') return task.result;
           await new Promise(resolve => setTimeout(resolve, 25));
         }
+        assert.fail(`task ${params.taskId} still working after 30 s of tasks/get polling`);
       }
       const response = await raw(method, era === 'modern' ? modernParams : params);
       assert.equal(response.error, undefined, JSON.stringify(response.error));
@@ -405,15 +406,11 @@ for (const prefix of ['codex', 'agy']) {
           assert.equal(result.state, 'killed');
           assert.equal(result.event, 'stopped');
         } else assert.equal(s.store.get(taskId).state, 'killed');
-        assert.equal(
-          (
-            await s.raw('tasks/cancel', {
-              taskId,
-              ...(era === 'modern' ? { _meta: modernMeta() } : {}),
-            })
-          ).error.code,
-          -32602
-        );
+        // SEP-2663 acknowledges a cancel of a known terminal task; 2025-11-25 rejects it.
+        // rpc checks the reply is an empty complete result.
+        if (era === 'modern') await s.rpc('tasks/cancel', { taskId });
+        else assert.equal((await s.raw('tasks/cancel', { taskId })).error.code, -32602);
+        assert.equal((await s.rpc('tasks/get', { taskId })).status, 'cancelled');
         if (era === 'modern') {
           assert.equal(task.ttlMs, null);
           assert.equal(task.ttl, undefined);
@@ -803,6 +800,37 @@ for (const prefix of ['codex', 'agy']) {
         ).error.code,
         -32602
       );
+      // The gates run before validation: a malformed request without the extension is -32021,
+      // a malformed one with it is -32602 (never the SDK's -32603).
+      for (const method of ['tasks/get', 'tasks/update', 'tasks/cancel']) {
+        const missing = await s.raw(method, { _meta: modernMeta(false) });
+        assert.equal(missing.error.code, -32021, method);
+        const malformed = await s.raw(method, { _meta: modernMeta() });
+        assert.equal(malformed.error.code, -32602, method);
+      }
+      assert.equal((await s.raw('tasks/result', { _meta: modernMeta() })).error.code, -32601);
+      assert.equal((await s.raw('tasks/get', {})).error.code, -32602, 'legacy malformed');
+      // The extension value must be an object; false, null or an array declares nothing (the
+      // same check grants a tools/call its task).
+      for (const value of [false, null, []]) {
+        const meta = {
+          ...modernMeta(),
+          'io.modelcontextprotocol/clientCapabilities': { extensions: { [TASK_EXTENSION]: value } },
+        };
+        const get = await s.raw('tasks/get', { taskId, _meta: meta });
+        assert.equal(get.error.code, -32021, JSON.stringify(value));
+      }
+      // An unknown protocol version is -32022; known 2025 versions and none stay legacy.
+      const unknown = await s.raw('tools/list', {
+        _meta: { ...modernMeta(), 'io.modelcontextprotocol/protocolVersion': '2099-01-01' },
+      });
+      assert.equal(unknown.error.code, -32022);
+      assert.deepEqual(unknown.error.data, { supported: ['2026-07-28'], requested: '2099-01-01' });
+      const legacy = await s.raw('tools/list', {
+        _meta: { 'io.modelcontextprotocol/protocolVersion': '2025-11-25' },
+      });
+      assert.equal(legacy.error, undefined);
+      assert.equal((await s.raw('tools/list', {})).error, undefined);
     } finally {
       await s.cleanup();
       s.f.cleanup();

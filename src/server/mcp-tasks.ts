@@ -39,6 +39,7 @@ import {
   SERVER_INFO_META,
   TASK_EXTENSION,
   discoverResult,
+  unsupportedVersion,
 } from './discover.js';
 
 export { MODERN_PROTOCOL, SERVER_INFO, TASK_EXTENSION, taskCapabilities } from './discover.js';
@@ -61,8 +62,10 @@ const UNREADABLE_MARKER_GRACE_MS = 5000;
 /** Whether a request carries the 2026-07-28 protocol version in its `_meta`. */
 export const modern = (params: any) => params?._meta?.[VERSION_META] === MODERN_PROTOCOL;
 /** Capabilities are per request in 2026-07-28; nothing is inferred from earlier requests. */
-const declaresTasks = (params: any) =>
-  params?._meta?.[CLIENT_META]?.extensions?.[TASK_EXTENSION] !== undefined;
+const declaresTasks = (params: any) => {
+  const extension = params?._meta?.[CLIENT_META]?.extensions?.[TASK_EXTENSION];
+  return typeof extension === 'object' && extension !== null && !Array.isArray(extension);
+};
 const supportsTask = (prefix: string | readonly string[], name: string): boolean =>
   ['agent_follow', 'agent_retry', 'agent_answer', 'agent_message'].includes(name) ||
   (typeof prefix === 'string' ? [prefix] : prefix).some(item => name === `${item}_agent`);
@@ -91,6 +94,13 @@ export class TaskStdioTransport extends StdioServerTransport {
     this.onmessage = message => {
       this.log.message('in', message);
       if ('id' in message && 'method' in message) {
+        const error = unsupportedVersion(message.params);
+        if (error) {
+          void this.send({ jsonrpc: '2.0', id: message.id, error }).catch(sendError =>
+            this.onerror?.(sendError)
+          );
+          return;
+        }
         const isModern = message.method === 'server/discover' || modern(message.params);
         this.requests.set(message.id, { method: message.method, modern: isModern });
         // In the new era the per-request client extension grants task permission.
@@ -197,6 +207,19 @@ export function registerMcpTasks(
   // Notifications use the dialect of the connection that is observing, whichever client created the task.
   let connectionModern: boolean | undefined;
   const observer = (params: any) => (connectionModern = modern(params));
+  /** Task methods take loose params so the dialect and capability gates run before validation. */
+  const loose = (method: string) =>
+    z.object({ method: z.literal(method), params: z.unknown().optional() });
+  /** Malformed params are -32602 (the SDK's own schema check would answer -32603). */
+  const valid = <T extends { shape: { params: z.ZodType } }>(
+    schema: T,
+    request: { params?: unknown }
+  ): { params: z.output<T['shape']['params']> } => {
+    const parsed = schema.shape.params.safeParse(request.params);
+    if (!parsed.success)
+      throw new McpError(ErrorCode.InvalidParams, `Invalid params: ${parsed.error.message}`);
+    return { params: parsed.data as z.output<T['shape']['params']> };
+  };
   // Terminal results whose write failed; a later read retries them.
   const unsaved = new Set<string>();
   const watches = new Map<
@@ -612,14 +635,16 @@ export function registerMcpTasks(
         `${method} is not part of the 2026-07-28 Tasks extension`
       );
   };
-  server.setRequestHandler(GetTaskRequestSchema, async request => {
-    checkTaskRequest(request.params);
+  server.setRequestHandler(loose('tasks/get'), async raw => {
+    checkTaskRequest(raw.params);
+    const request = valid(GetTaskRequestSchema, raw);
     observer(request.params); // Before anything can notify
     const record = await get(request.params.taskId);
     return observer(request.params) ? projection(record) : base(record);
   });
-  server.setRequestHandler(GetTaskPayloadRequestSchema, async (request, extra) => {
-    legacyOnly(request.params, 'tasks/result');
+  server.setRequestHandler(loose('tasks/result'), async (raw, extra) => {
+    legacyOnly(raw.params, 'tasks/result');
+    const request = valid(GetTaskPayloadRequestSchema, raw);
     observer(request.params);
     const record = await get(request.params.taskId);
     const active = ensureWatch(record);
@@ -647,14 +672,18 @@ export function registerMcpTasks(
       throw new McpError(ErrorCode.InternalError, record.error ?? 'Task has no event result');
     return record.result;
   });
-  server.setRequestHandler(CancelTaskRequestSchema, async request => {
-    checkTaskRequest(request.params);
+  server.setRequestHandler(loose('tasks/cancel'), async raw => {
+    checkTaskRequest(raw.params);
+    const request = valid(CancelTaskRequestSchema, raw);
     observer(request.params);
     // A modern cancel is an empty acknowledgement; the outcome is read with tasks/get.
     const reply = () => (modern(request.params) ? {} : base(record));
     const record = await get(request.params.taskId);
-    if (record.status !== 'working')
+    if (record.status !== 'working') {
+      // SEP-2663 acknowledges any known task, terminal or not; 2025-11-25 rejects a terminal one.
+      if (modern(request.params)) return {};
       throw new McpError(ErrorCode.InvalidParams, 'Cannot cancel a terminal task');
+    }
     const active = ensureWatch(record)!;
     active.cancelling = true;
     if (!stopsWorker(record)) {
@@ -698,26 +727,26 @@ export function registerMcpTasks(
   // Input reaches a worker through agent_answer, and this server never reports `input_required`,
   // so no inputRequests key is outstanding: a known task's update is acknowledged and its
   // responses ignored, as SEP-2663 requires for unknown keys.
-  server.setRequestHandler(
-    z.object({
-      method: z.literal('tasks/update'),
-      params: z
-        .object({ taskId: z.string(), inputResponses: z.record(z.string(), z.unknown()) })
-        .passthrough(),
-    }),
-    async request => {
-      if (!modern(request.params))
-        throw new McpError(
-          ErrorCode.MethodNotFound,
-          'tasks/update needs the 2026-07-28 Tasks extension'
-        );
-      checkTaskRequest(request.params);
-      read(request.params.taskId); // Unknown ids are -32602; a read caches nothing.
-      return {};
-    }
-  );
-  server.setRequestHandler(ListTasksRequestSchema, async request => {
-    legacyOnly(request.params, 'tasks/list');
+  const UpdateTaskRequestSchema = z.object({
+    method: z.literal('tasks/update'),
+    params: z
+      .object({ taskId: z.string(), inputResponses: z.record(z.string(), z.unknown()) })
+      .passthrough(),
+  });
+  server.setRequestHandler(loose('tasks/update'), async raw => {
+    if (!modern(raw.params))
+      throw new McpError(
+        ErrorCode.MethodNotFound,
+        'tasks/update needs the 2026-07-28 Tasks extension'
+      );
+    checkTaskRequest(raw.params);
+    const request = valid(UpdateTaskRequestSchema, raw);
+    read(request.params.taskId); // Unknown ids are -32602; a read caches nothing.
+    return {};
+  });
+  server.setRequestHandler(loose('tasks/list'), async raw => {
+    legacyOnly(raw.params, 'tasks/list');
+    const request = valid(ListTasksRequestSchema, raw);
     observer(request.params);
     await Promise.all(Object.values(table).map(manager => manager.initialize?.()));
     if (request.params?.cursor)
@@ -741,6 +770,10 @@ export function registerMcpTasks(
   });
 
   return {
+    /** The entry answered server/discover before the server connected (see discover.ts). */
+    markModern() {
+      connectionModern = true;
+    },
     async call(name: string, args: any, requestMeta?: Record<string, unknown>) {
       const requestModern = observer({ _meta: requestMeta });
       const callPrefix = Object.keys(table).find(id => name === `${id}_agent`);

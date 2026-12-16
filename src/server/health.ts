@@ -121,11 +121,13 @@ export const healthTool: UnifiedTool = {
     'Check each enabled connector: ready, needs_login, cli_missing (connector off) or cli_unusable, with the next step, plus model IDs and job configuration. status is healthy (something is launchable and every installed enabled connector is ready; missing CLIs do not count), degraded (something is launchable but an installed enabled connector needs login, is unusable or errored) or unhealthy (none launchable).',
   zodSchema: z.object({ verbose: z.boolean().default(false) }),
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
-  execute: async () => {
+  execute: async (_args, _onProgress, _signal, meta) => {
     try {
       const health = {
         ...(await buildHealthStatus()),
-        client: clientInfo(id => connectors.find(entry => entry.id === id)?.prefix),
+        client: clientInfo(id => connectors.find(entry => entry.id === id)?.prefix, {
+          _meta: meta,
+        }),
       };
       return { text: JSON.stringify(health), structuredContent: health };
     } catch (error) {

@@ -32,28 +32,40 @@ let clientName: string | undefined;
 export function setClientName(name: string | undefined) {
   clientName = name;
 }
-export function clientInfo(prefixOf: (connector: string) => string | undefined) {
+type RequestParams = { _meta?: Record<string, unknown> };
+/**
+ * The client a request comes from. A 2026-07-28 request names it in
+ * `_meta["io.modelcontextprotocol/clientInfo"]` (there is no initialize); a 2025 request falls
+ * back to the name recorded at initialize.
+ */
+function clientNameFor(params?: RequestParams) {
+  const info = params?._meta?.['io.modelcontextprotocol/clientInfo'] as
+    | { name?: unknown }
+    | undefined;
+  return typeof info?.name === 'string' ? info.name : clientName;
+}
+/** What health reports about the requesting client. */
+export function clientInfo(
+  prefixOf: (connector: string) => string | undefined,
+  params?: RequestParams
+) {
+  const name = clientNameFor(params);
   return {
-    name: clientName ?? null,
-    connector: selfConnectorOf(clientName) ?? null,
-    hiddenTools: [...hiddenToolsFor(clientName, prefixOf)],
+    name: name ?? null,
+    connector: selfConnectorOf(name) ?? null,
+    hiddenTools: [...hiddenToolsFor(name, prefixOf)],
   };
 }
 export function hiddenForCurrentClient(prefixOf: (connector: string) => string | undefined) {
   return hiddenToolsFor(clientName, prefixOf);
 }
 /**
- * Tool names hidden for one request. A 2026-07-28 request names its client in
- * `_meta["io.modelcontextprotocol/clientInfo"]` (there is no initialize); a 2025 request falls
- * back to the name recorded at initialize. The spec says servers SHOULD NOT change behavior on
+ * Tool names hidden for one request. The spec says servers SHOULD NOT change behavior on
  * clientInfo; hiding a client's own connector is an owner preference that `showSelfConnector` undoes.
  */
 export function hiddenForRequest(
   prefixOf: (connector: string) => string | undefined,
-  params?: { _meta?: Record<string, unknown> }
+  params?: RequestParams
 ) {
-  const info = params?._meta?.['io.modelcontextprotocol/clientInfo'] as
-    | { name?: unknown }
-    | undefined;
-  return hiddenToolsFor(typeof info?.name === 'string' ? info.name : clientName, prefixOf);
+  return hiddenToolsFor(clientNameFor(params), prefixOf);
 }

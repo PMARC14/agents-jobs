@@ -38,6 +38,32 @@ export function discoverResult(
   };
 }
 
+/** Every protocol version this server accepts in a request's `_meta`: 2026-07-28 and the SDK's 2025 dialect versions. */
+export const KNOWN_PROTOCOLS = [
+  MODERN_PROTOCOL,
+  '2025-11-25',
+  '2025-06-18',
+  '2025-03-26',
+  '2024-11-05',
+  '2024-10-07',
+];
+const VERSION_META = 'io.modelcontextprotocol/protocolVersion';
+const UNSUPPORTED_PROTOCOL_VERSION = -32022;
+
+/**
+ * The -32022 error for a request whose `_meta` names a protocol version this server does not
+ * speak; undefined for a known version or none (2025 clients send none).
+ */
+export function unsupportedVersion(params: any) {
+  const requested = params?._meta?.[VERSION_META];
+  if (requested === undefined || KNOWN_PROTOCOLS.includes(requested)) return undefined;
+  return {
+    code: UNSUPPORTED_PROTOCOL_VERSION,
+    message: 'Unsupported protocol version',
+    data: { supported: [MODERN_PROTOCOL], requested },
+  };
+}
+
 export interface EarlyInput {
   /** Every byte read so far that was not an answered discover, then the rest of the input. */
   input: Readable;
@@ -49,9 +75,9 @@ let early: (() => EarlyInput) | undefined;
 
 /**
  * Answer `server/discover` from the first byte of input until the server takes over the stream.
- * Other messages wait, in order, for the server. Resolves once the first message has been handled
- * (or after `firstMessageMs`): loading the server blocks the event loop, so a discover that
- * arrives during the load would wait for all of it.
+ * Other messages wait, in order, for the server. Resolves once the first message has been handled,
+ * the input ends or fails, or after `firstMessageMs`: module loading runs in long synchronous
+ * stretches, so a discover that arrives during the load could wait for most of it.
  */
 export function startEarlyDiscover(
   input: Readable = process.stdin,
@@ -63,39 +89,104 @@ export function startEarlyDiscover(
     firstMessage = resolve;
     setTimeout(resolve, firstMessageMs).unref();
   });
-  let buffered = Buffer.alloc(0);
+  /** Complete lines to pass on, as received (CRLF and all), in order. */
+  const kept: Buffer[] = [];
+  /** Pieces of the line still waiting for its newline. */
+  let partial: Buffer[] = [];
   const answered: EarlyInput['answered'] = [];
-  const onData = (chunk: Buffer) => {
-    buffered = Buffer.concat([buffered, chunk]);
-    let start = 0;
-    const kept: Buffer[] = [];
-    for (let end; (end = buffered.indexOf(0x0a, start)) >= 0; start = end + 1) {
-      const line = buffered.subarray(start, end + 1);
-      let request: any;
-      try {
-        request = JSON.parse(line.toString('utf8'));
-      } catch {
-        /* The server reports malformed input. */
-      }
-      if (request?.method === 'server/discover' && request.id !== undefined) {
-        const reply = { jsonrpc: '2.0', id: request.id, result: discoverResult() };
-        output.write(JSON.stringify(reply) + '\n');
-        answered.push({ request, reply });
-      } else kept.push(line);
-      firstMessage();
+  let ended = false;
+  let closed = false;
+  let failure: Error | undefined;
+  let outputBroken = false;
+  let rest: PassThrough | undefined;
+  let replaying = false;
+  const reply = (message: object) => {
+    if (outputBroken) return;
+    try {
+      output.write(JSON.stringify(message) + '\n');
+    } catch {
+      outputBroken = true;
     }
-    buffered = Buffer.concat([...kept, buffered.subarray(start)]);
+  };
+  const onLine = (line: Buffer) => {
+    let request: any;
+    try {
+      request = JSON.parse(line.toString('utf8'));
+    } catch {
+      /* The server reports malformed input. */
+    }
+    const id = request?.id;
+    if (
+      request?.method === 'server/discover' &&
+      (typeof id === 'string' || typeof id === 'number')
+    ) {
+      const error = unsupportedVersion(request.params);
+      const message = error
+        ? { jsonrpc: '2.0', id, error }
+        : { jsonrpc: '2.0', id, result: discoverResult() };
+      reply(message);
+      answered.push({ request, reply: message });
+    } else kept.push(line);
+    firstMessage();
+  };
+  const onData = (chunk: Buffer) => {
+    // Only the new chunk is scanned; a line is joined and parsed once, when its newline arrives.
+    let start = 0;
+    for (let end; (end = chunk.indexOf(0x0a, start)) >= 0; start = end + 1) {
+      const piece = chunk.subarray(start, end + 1);
+      onLine(partial.length ? Buffer.concat([...partial, piece]) : piece);
+      partial = [];
+    }
+    if (start < chunk.length) partial.push(chunk.subarray(start));
+  };
+  const onEnd = () => {
+    ended = true;
+    firstMessage();
+  };
+  // An input that closes without an end (or fails) still ends the server's stream, so it disconnects.
+  const onClose = () => {
+    closed = true;
+    firstMessage();
+    if (rest && !replaying && !ended && !rest.writableEnded) rest.end();
+  };
+  const onError = (error: Error) => {
+    failure = error;
+    firstMessage();
+    rest?.destroy(error);
+  };
+  const onOutputError = () => {
+    outputBroken = true;
   };
   input.on('data', onData);
+  input.once('end', onEnd);
+  input.once('close', onClose);
+  input.on('error', onError);
+  output.on('error', onOutputError);
   early = () => {
-    input.off('data', onData);
-    const rest = new PassThrough();
-    rest.write(buffered);
-    // An input that ended while the server loaded ends the handed-over stream too.
-    if (input.readableEnded) rest.end();
-    else input.pipe(rest);
     early = undefined;
-    return { input: rest, answered };
+    input.off('data', onData);
+    input.pause(); // Nothing is read while the buffered bytes are replayed.
+    output.off('error', onOutputError);
+    const stream = (rest = new PassThrough());
+    replaying = true;
+    void (async () => {
+      // Replay in order, respecting the reader's backpressure.
+      for (const piece of [...kept, ...partial]) {
+        if (stream.destroyed) return;
+        if (!stream.write(piece))
+          await new Promise(resolve => {
+            stream.once('drain', resolve);
+            stream.once('close', resolve);
+          });
+      }
+      kept.length = 0;
+      partial = [];
+      replaying = false;
+      if (failure) stream.destroy(failure);
+      else if (ended || closed || outputBroken) stream.end();
+      else input.pipe(stream);
+    })();
+    return { input: stream, answered };
   };
   return ready;
 }

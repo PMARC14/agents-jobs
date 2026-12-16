@@ -181,7 +181,8 @@ server.setRequestHandler(
                   progressData.state.latestOutput = newOutput;
                 }
               },
-              extra.signal
+              extra.signal,
+              request.params._meta
             );
 
         // Stop progress updates
@@ -233,6 +234,8 @@ async function main() {
     trafficLog.message('in', request as any);
     trafficLog.message('out', reply as any);
   }
+  // A discover answered early makes this a 2026-07-28 connection, as the server's own handler would.
+  if (early?.answered.some(({ reply }) => 'result' in (reply as object))) mcpTasks.markModern();
   const input = early?.input ?? process.stdin;
   const transport = new TaskStdioTransport(
     connectors.map(entry => entry.prefix),
