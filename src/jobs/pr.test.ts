@@ -677,8 +677,12 @@ test('GH_* vars are reserved from workerEnv allowlists and extra worker secrets 
     GH_TOKEN: 'ghp_1',
     GITHUB_TOKEN: 'ghs_2',
     GH_HOST: 'github.enterprise.local',
+    GH_ENTERPRISE_TOKEN: 'ghe_3',
+    GITHUB_ENTERPRISE_TOKEN: 'ghe_4',
+    GH_CONFIG_DIR: '/tmp/gh-cfg',
     CUSTOM_WORKER_VAR: 'worker-only-secret',
-    AGENTS_JOBS_WORKER_ENV_ALLOW: 'GH_TOKEN,GITHUB_TOKEN,GH_HOST,CUSTOM_WORKER_VAR',
+    AGENTS_JOBS_WORKER_ENV_ALLOW:
+      'GH_TOKEN,GITHUB_TOKEN,GH_HOST,GH_ENTERPRISE_TOKEN,GITHUB_ENTERPRISE_TOKEN,GH_CONFIG_DIR,CUSTOM_WORKER_VAR',
     OPENAI_API_KEY: 'sk-openai',
     ANTHROPIC_API_KEY: 'sk-ant',
     GEMINI_API_KEY: 'gem',
@@ -688,16 +692,30 @@ test('GH_* vars are reserved from workerEnv allowlists and extra worker secrets 
   assert.equal(helper.GH_TOKEN, 'ghp_1');
   assert.equal(helper.GITHUB_TOKEN, 'ghs_2');
   assert.equal(helper.GH_HOST, 'github.enterprise.local');
+  assert.equal(helper.GH_ENTERPRISE_TOKEN, 'ghe_3');
+  assert.equal(helper.GITHUB_ENTERPRISE_TOKEN, 'ghe_4');
+  assert.equal(helper.GH_CONFIG_DIR, '/tmp/gh-cfg');
   assert.equal(helper.CUSTOM_WORKER_VAR, undefined);
   assert.equal(helper.OPENAI_API_KEY, undefined);
   assert.equal(helper.ANTHROPIC_API_KEY, undefined);
   assert.equal(helper.GEMINI_API_KEY, undefined);
   assert.equal(helper.UNLISTED_SECRET, undefined);
 
-  const worker = workerEnv(base, {}, ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST', 'CUSTOM_WORKER_VAR']);
+  const worker = workerEnv(base, {}, [
+    'GH_TOKEN',
+    'GITHUB_TOKEN',
+    'GH_HOST',
+    'GH_ENTERPRISE_TOKEN',
+    'GITHUB_ENTERPRISE_TOKEN',
+    'GH_CONFIG_DIR',
+    'CUSTOM_WORKER_VAR',
+  ]);
   assert.equal(worker.GH_TOKEN, undefined);
   assert.equal(worker.GITHUB_TOKEN, undefined);
   assert.equal(worker.GH_HOST, undefined);
+  assert.equal(worker.GH_ENTERPRISE_TOKEN, undefined);
+  assert.equal(worker.GITHUB_ENTERPRISE_TOKEN, undefined);
+  assert.equal(worker.GH_CONFIG_DIR, undefined);
   assert.equal(worker.CUSTOM_WORKER_VAR, 'worker-only-secret');
 });
 
@@ -1007,7 +1025,8 @@ test('clean scan cannot erase another operation inFlight batch and commits it on
         newPrRecord(URL, parent.jobId),
         { 'inline:100': 'v1' },
         otherChildId,
-        'other-op'
+        'other-op',
+        new Set()
       );
     };
 
@@ -1345,7 +1364,8 @@ test('at-least-once lifecycle: busy while in flight; completed commits; failed/s
         newPrRecord(url, parent.jobId),
         { 'inline:100': 'v1' },
         cid,
-        `op-${label}`
+        `op-${label}`,
+        new Set()
       );
       const res = await manager.prFeedback({ jobId: parent.jobId, pr: url, gh: gh1 });
       assert.equal(res.state, 'busy', `${label} returns busy`);
@@ -1414,6 +1434,17 @@ test('at-least-once lifecycle: busy while in flight; completed commits; failed/s
         },
         expectAnchorOnChild: false,
       },
+      {
+        name: 'paused-cleared',
+        prNum: 209,
+        childMeta: {
+          state: 'paused',
+          reason: 'usage_limit',
+          pauseCleared: true,
+          sessionId: undefined,
+        },
+        expectAnchorOnChild: false,
+      },
     ];
 
     for (const tc of cases) {
@@ -1434,7 +1465,8 @@ test('at-least-once lifecycle: busy while in flight; completed commits; failed/s
         newPrRecord(url, parent.jobId),
         { 'inline:100': 'stale-in-flight' },
         cid,
-        `op-${tc.name}`
+        `op-${tc.name}`,
+        new Set()
       );
       const res = await manager.prFeedback({ jobId: parent.jobId, pr: url, gh: gh1, maxRounds: 1 });
       assert.equal(res.state, 'resumed', `${tc.name} discards inFlight and re-sends feedback`);
@@ -2128,11 +2160,9 @@ test('crash recovery + dryRun in-memory resolution + unrelated/missing child ref
     assert.equal(dryAfter.rounds, 1);
     assert.ok(readPrRecord(f.home, URL)?.inFlight, 'dryRun still leaves inFlight on disk');
 
-    // Real call via tool with expired parentId routes through inFlight.childId, commits childId
+    // Real call via tool with childId routes by jobId, commits childId
     // (rounds -> 1) and returns cap_reached at maxRounds: 1 without calling gh!
-    const recovered = JSON.parse(
-      await prTool.execute({ jobId: parent.jobId, pr: URL, maxRounds: 1 })
-    );
+    const recovered = JSON.parse(await prTool.execute({ jobId: childId, pr: URL, maxRounds: 1 }));
     assert.equal(recovered.state, 'cap_reached');
     assert.equal(recovered.jobId, childId);
     assert.equal(recovered.rounds, 1);
@@ -2162,25 +2192,34 @@ test('crash recovery + dryRun in-memory resolution + unrelated/missing child ref
     );
     assert.equal(readPrRecord(f.home, urlBadChild)?.rounds, 0, 'unrelated child did not commit');
 
-    // Crash without childId (or missing childId) refuses and names newest follow-up!
+    // Corrupt record with inFlight missing childId is rejected as corrupt_record.
     const urlNoChild = 'https://github.com/acme/widgets/pull/92';
-    writePrRecord(f.home, {
-      ...newPrRecord(urlNoChild, childId),
-      inFlight: { opId: 'op-no-child', delivered: { 'inline:100': 'v1' } },
-    });
+    writeFileSync(
+      prRecordPath(f.home, urlNoChild),
+      JSON.stringify({
+        ...newPrRecord(urlNoChild, childId),
+        inFlight: { opId: 'op-no-child', delivered: { 'inline:100': 'v1' } },
+      })
+    );
     await assert.rejects(
       manager.prFeedback({ jobId: childId, pr: urlNoChild, gh }),
-      /without childId/
+      (err: unknown) => err instanceof PrError && err.code === 'corrupt_record'
     );
+
+    // Missing in-flight child (e.g. pruned or absent) discards cleanly instead of bricking the PR.
     const urlMissingChild = 'https://github.com/acme/widgets/pull/93';
     writePrRecord(f.home, {
       ...newPrRecord(urlMissingChild, childId),
       inFlight: { opId: 'op-missing', childId: 'gone-child', delivered: { 'inline:100': 'v1' } },
     });
-    await assert.rejects(
-      manager.prFeedback({ jobId: childId, pr: urlMissingChild, gh }),
-      /gone-child.*missing/
-    );
+    const afterMissing = await manager.prFeedback({
+      jobId: childId,
+      pr: urlMissingChild,
+      gh: fakeGh({ reviews: [], inline: [], issue: [], checks: [] }),
+    });
+    assert.equal(afterMissing.state, 'clean');
+    assert.equal(afterMissing.rounds, 0);
+    assert.equal(readPrRecord(f.home, urlMissingChild)?.inFlight, undefined);
 
     // Expire childId -> retention prunes URL's PR record with its last job!
     manager.store.write({ ...manager.store.get(childId), finishedAt: oldTime });
@@ -2596,4 +2635,268 @@ test('agent_pr_feedback is synchronous and not task-capable', async () => {
     await manager.dispose();
     f.cleanup();
   }
+});
+
+test('stuck anchor regression: pruned anchor re-anchors via stored connector+session; unresumable superseded replacement throws no_session', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const gh1 = fakeGh({ reviews: [], inline: [fixtures.inline[0]], issue: [], checks: [] });
+  const emptyGh = fakeGh({ reviews: [], inline: [], issue: [], checks: [] });
+  try {
+    const parent = await manager.start({ prompt: 'work', cwd: f.home });
+    await until(() => manager.store.get(parent.jobId).state === 'completed');
+
+    // Round 1 completes and commits anchorConnector + anchorSession onto the PR record.
+    const r1 = await manager.prFeedback({ jobId: parent.jobId, pr: URL, gh: gh1 });
+    assert.equal(r1.state, 'resumed');
+    await until(() => manager.store.get(r1.jobId).state === 'completed');
+    const c1 = await manager.prFeedback({ jobId: r1.jobId, pr: URL, gh: gh1 });
+    assert.equal(c1.state, 'clean');
+    const saved = readPrRecord(f.home, URL)!;
+    assert.equal(saved.anchorJobId, r1.jobId);
+    assert.equal(saved.anchorConnector, 'codex');
+    assert.equal(saved.anchorSession, 'fake-session');
+
+    // Create a newer resumable job on the same connector + session, then prune BOTH parent and r1!
+    const survivor = 'survivor-same-session';
+    manager.store.create(
+      meta(f.home, {
+        id: survivor,
+        connector: 'codex',
+        state: 'completed',
+        sessionId: 'fake-session',
+        createdAt: Date.now() + 1000,
+      }),
+      'manual continuation'
+    );
+    rmSync(manager.store.dir(parent.jobId), { recursive: true, force: true });
+    rmSync(manager.store.dir(r1.jobId), { recursive: true, force: true });
+    assert.throws(() => manager.store.get(r1.jobId));
+
+    // Caller with survivor re-anchors cleanly using stored anchorConnector + anchorSession.
+    const rescued = await manager.prFeedback({ jobId: survivor, pr: URL, gh: gh1 });
+    assert.equal(rescued.state, 'clean');
+    assert.equal(rescued.jobId, survivor);
+    assert.equal(rescued.rounds, 1);
+    assert.equal((rescued as any).warning, undefined);
+    assert.equal(readPrRecord(f.home, URL)?.anchorJobId, survivor);
+
+    // Superseded anchor whose replacement failed with spawn_error (no sessionId) must not loop!
+    const urlSup = 'https://github.com/acme/widgets/pull/302';
+    manager.store.create(
+      meta(f.home, {
+        id: 'sup-anchor',
+        connector: 'codex',
+        state: 'killed',
+        reason: 'superseded',
+        supersededBy: 'dead-replacement',
+        sessionId: 'sess-sup',
+        finishedAt: Date.now(),
+      }),
+      'superseded anchor'
+    );
+    manager.store.create(
+      meta(f.home, {
+        id: 'dead-replacement',
+        connector: 'codex',
+        state: 'failed',
+        reason: 'spawn_error',
+        sessionId: undefined,
+        resumeSession: 'sess-sup',
+        finishedAt: Date.now(),
+      }),
+      'failed replacement'
+    );
+    writePrRecord(f.home, {
+      ...newPrRecord(urlSup, 'sup-anchor'),
+      anchorConnector: 'codex',
+      anchorSession: 'sess-sup',
+      rounds: 1,
+    });
+
+    // Calling with the superseded anchor fails with no_session and suggests agent_retry / handoffFrom.
+    await assert.rejects(
+      manager.prFeedback({ jobId: 'sup-anchor', pr: urlSup, gh: emptyGh }),
+      (err: unknown) =>
+        err instanceof JobError &&
+        err.reason === 'no_session' &&
+        /dead-replacement/.test(err.message) &&
+        /agent_retry/.test(err.message) &&
+        /handoffFrom/.test(err.message)
+    );
+
+    // Calling with a resumable job on the same connector + session rescues the PR from the superseded anchor!
+    manager.store.create(
+      meta(f.home, {
+        id: 'rescue-job',
+        connector: 'codex',
+        state: 'completed',
+        sessionId: 'sess-sup',
+        createdAt: Date.now() - 10_000,
+      }),
+      'resumable ancestor'
+    );
+    const rescuedSup = await manager.prFeedback({ jobId: 'rescue-job', pr: urlSup, gh: emptyGh });
+    assert.equal(rescuedSup.state, 'clean');
+    assert.equal(rescuedSup.jobId, 'rescue-job');
+    assert.equal(rescuedSup.rounds, 1);
+    assert.equal(readPrRecord(f.home, urlSup)?.anchorJobId, 'rescue-job');
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('crash window regression: store.create runs before markPrInFlight and an unmarked child never bricks the PR', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const gh1 = fakeGh({ reviews: [], inline: [fixtures.inline[0]], issue: [], checks: [] });
+  try {
+    const parent = await manager.start({ prompt: 'work', cwd: f.home });
+    await until(() => manager.store.get(parent.jobId).state === 'completed');
+
+    let sawCreateBeforeInFlight = false;
+    const origCreate = manager.store.create.bind(manager.store);
+    manager.store.create = (jobMeta, prompt) => {
+      if (jobMeta.followUpOf === parent.jobId) {
+        assert.equal(
+          readPrRecord(f.home, URL)?.inFlight,
+          undefined,
+          'store.create must run before markPrInFlight'
+        );
+        sawCreateBeforeInFlight = true;
+      }
+      origCreate(jobMeta, prompt);
+    };
+    let r1;
+    try {
+      r1 = await manager.prFeedback({ jobId: parent.jobId, pr: URL, gh: gh1 });
+    } finally {
+      manager.store.create = origCreate;
+    }
+    assert.equal(r1.state, 'resumed');
+    assert.equal(sawCreateBeforeInFlight, true);
+    assert.equal(readPrRecord(f.home, URL)?.inFlight?.childId, r1.jobId);
+    await until(() => manager.store.get(r1.jobId).state === 'completed');
+
+    // Simulate a crash between store.create and markPrInFlight on a second PR:
+    // child exists on disk and is running, PR record has no inFlight marker.
+    const urlCrash = 'https://github.com/acme/widgets/pull/303';
+    writePrRecord(f.home, {
+      ...newPrRecord(urlCrash, parent.jobId),
+      anchorConnector: 'codex',
+      anchorSession: 'fake-session',
+    });
+    manager.store.create(
+      meta(f.home, {
+        id: 'untracked-child',
+        followUpOf: parent.jobId,
+        resumeSession: 'fake-session',
+        state: 'running',
+      }),
+      'pr prompt'
+    );
+    const whileRunning = await manager.prFeedback({ jobId: parent.jobId, pr: urlCrash, gh: gh1 });
+    assert.equal(whileRunning.state, 'busy');
+    assert.equal(whileRunning.jobId, 'untracked-child');
+
+    // Once that untracked child finishes, the PR is still usable (at-least-once re-send).
+    manager.store.write({
+      ...manager.store.get('untracked-child'),
+      state: 'completed',
+      sessionId: 'fake-session',
+      finishedAt: Date.now(),
+    });
+    const afterDone = await manager.prFeedback({ jobId: parent.jobId, pr: urlCrash, gh: gh1 });
+    assert.equal(afterDone.state, 'resumed');
+    await until(() => manager.store.get(afterDone.jobId).state === 'completed');
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('cross-connector retry/handoff/follow-up overlap: discard returns busy while a live continuation of the failed child exists', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const gh1 = fakeGh({ reviews: [], inline: [fixtures.inline[0]], issue: [], checks: [] });
+  try {
+    const parent = await manager.start({ prompt: 'work', cwd: f.home });
+    await until(() => manager.store.get(parent.jobId).state === 'completed');
+
+    for (const [idx, field] of (['requeuedFrom', 'handoffFrom', 'followUpOf'] as const).entries()) {
+      const url = `https://github.com/acme/widgets/pull/${310 + idx}`;
+      const failedChild = `failed-child-${field}`;
+      const crossCont = `cross-cont-${field}`;
+      manager.store.create(
+        meta(f.home, {
+          id: failedChild,
+          connector: 'codex',
+          followUpOf: parent.jobId,
+          resumeSession: 'fake-session',
+          state: 'failed',
+          reason: 'cli_error',
+          finishedAt: Date.now(),
+        }),
+        'failed pr prompt'
+      );
+      manager.store.create(
+        meta(f.home, {
+          id: crossCont,
+          connector: 'agy',
+          state: 'running',
+          [field]: failedChild,
+        }),
+        'cross-connector continuation'
+      );
+      markPrInFlight(
+        f.home,
+        {
+          ...newPrRecord(url, parent.jobId),
+          anchorConnector: 'codex',
+          anchorSession: 'fake-session',
+        },
+        { 'inline:100': 'v1' },
+        failedChild,
+        `op-${field}`,
+        new Set()
+      );
+
+      const busy = await manager.prFeedback({ jobId: parent.jobId, pr: url, gh: gh1 });
+      assert.equal(busy.state, 'busy', `live ${field} continuation blocks discard`);
+      assert.equal(busy.jobId, crossCont);
+      assert.equal(readPrRecord(f.home, url)?.inFlight?.childId, failedChild);
+
+      // Once the cross-connector continuation finishes, discard proceeds and re-sends.
+      manager.store.write({
+        ...manager.store.get(crossCont),
+        state: 'completed',
+        finishedAt: Date.now(),
+      });
+      const resumed = await manager.prFeedback({ jobId: parent.jobId, pr: url, gh: gh1 });
+      assert.equal(resumed.state, 'resumed', `completed ${field} continuation allows discard`);
+      assert.equal(resumed.rounds, 0);
+      await until(() => manager.store.get(resumed.jobId).state === 'completed');
+    }
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('selectFeedback counts dropped only for new untrusted items, not already-delivered ones', async () => {
+  const snap = await fetchPrSnapshot(URL, fakeGh());
+  const first = selectFeedback(snap, newPrRecord(URL, 'j1'));
+  // fixtures has 3 untrusted items (stranger review, inline comment, issue comment) -> dropped === 3.
+  assert.equal(first.dropped, 3);
+
+  // Mark all trusted items delivered, then narrow associations to ['OWNER'] so bob (COLLABORATOR) and
+  // alice (PR author, CONTRIBUTOR with includeAuthor: false) are no longer trusted.
+  const record = newPrRecord(URL, 'j1');
+  Object.assign(record.delivered, planFeedbackPrompt(first, URL).deliveredEntries);
+
+  const second = selectFeedback(snap, record, { associations: ['OWNER'], includeAuthor: false });
+  assert.equal(second.empty, true);
+  // Already-delivered items from bob and alice must NOT inflate dropped; only the 3 undelivered untrusted items count.
+  assert.equal(second.dropped, 3);
 });

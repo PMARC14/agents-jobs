@@ -98,11 +98,11 @@ import {
   readPrRecord,
   resolvePrInFlight,
   resolvePrInFlightInMemory,
-  rollbackPrInFlight,
   selectFeedback,
   snapshotVisibleKeys,
   type GhRunner,
   type PrCheck,
+  type PrInFlightOutcome,
   type PrRecord,
   type PrRef,
   type PrSnapshot,
@@ -593,7 +593,7 @@ export class JobManager {
       mergePending?: boolean;
       beforeFollowUpCheck?: (original: JobMeta) => void;
       beforeFollowUpCreate?: (newJobId: string, original: JobMeta, meta: JobMeta) => void;
-      rollbackFollowUpCreate?: (newJobId: string) => void;
+      afterFollowUpCreate?: (newJobId: string, original: JobMeta, meta: JobMeta) => void;
     } = {}
   ) {
     await this.initialize();
@@ -855,12 +855,8 @@ export class JobManager {
           };
           meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
           internal.beforeFollowUpCreate?.(id, original, meta);
-          try {
-            this.store.create(meta, prompt);
-          } catch (error) {
-            internal.rollbackFollowUpCreate?.(id);
-            throw error;
-          }
+          this.store.create(meta, prompt);
+          internal.afterFollowUpCreate?.(id, original, meta);
           // A follow-up supersedes a paused job's automatic retry, like requeue does.
           if (original.state === 'paused') this.supersede(original, id);
           this.supersedeQuotaPaused(original, id);
@@ -3732,28 +3728,65 @@ export class JobManager {
       !hasActiveInput(job);
     const sessionsOf = (job: JobMeta) =>
       [job.sessionId, job.resumeSession].filter((s): s is string => !!s);
+    const withAnchorIdentity = (rec: PrRecord, job: JobMeta): PrRecord => {
+      const anchorSession = job.sessionId ?? job.resumeSession ?? rec.anchorSession;
+      return {
+        ...rec,
+        anchorConnector: job.connector,
+        ...(anchorSession ? { anchorSession } : {}),
+      };
+    };
     const tryReanchor = (stored: PrRecord | undefined, record: PrRecord): PrRecord => {
       if (!stored || record.anchorJobId === options.jobId) return record;
       const jobs = this.store.list();
       const anchor = jobs.find(j => j.id === record.anchorJobId);
       const caller = jobs.find(j => j.id === options.jobId);
-      if (!anchor || !caller || !isResumableJob(caller)) return record;
-      if (caller.connector !== anchor.connector) return record;
-      const anchorSessions = sessionsOf(anchor);
-      if (!sessionsOf(caller).some(s => anchorSessions.includes(s))) return record;
-      // Only move forward (or replace an unusable anchor) so passing an older ancestor still warns.
-      if (isResumableJob(anchor) && caller.createdAt < anchor.createdAt) return record;
-      return { ...record, anchorJobId: caller.id };
+      if (!caller || !isResumableJob(caller)) return record;
+      const expectedConnector = record.anchorConnector ?? anchor?.connector;
+      if (!expectedConnector || caller.connector !== expectedConnector) return record;
+      const expectedSessions = [
+        ...(record.anchorSession ? [record.anchorSession] : []),
+        ...(anchor ? sessionsOf(anchor) : []),
+      ];
+      if (!sessionsOf(caller).some(s => expectedSessions.includes(s))) return record;
+      // Move forward, or replace a missing/superseded/unusable anchor; an older ancestor still warns.
+      if (anchor && isResumableJob(anchor) && caller.createdAt < anchor.createdAt) return record;
+      return withAnchorIdentity({ ...record, anchorJobId: caller.id }, caller);
     };
     const assertNotSuperseded = (job: JobMeta) => {
-      if (job.reason === 'superseded') {
+      if (job.reason !== 'superseded') return;
+      const jobs = this.store.list();
+      let repId = job.supersededBy;
+      let rep = repId ? jobs.find(j => j.id === repId) : undefined;
+      const seen = new Set([job.id]);
+      while (
+        rep &&
+        rep.reason === 'superseded' &&
+        rep.supersededBy &&
+        !seen.has(rep.supersededBy)
+      ) {
+        seen.add(rep.id);
+        repId = rep.supersededBy;
+        rep = jobs.find(j => j.id === repId);
+      }
+      const repUnusable =
+        !rep ||
+        rep.reason === 'superseded' ||
+        (!rep.reserved &&
+          (terminal(rep) || (rep.state === 'paused' && !this.quotaPaused(rep))) &&
+          !rep.sessionId);
+      if (repId && repUnusable) {
         throw new JobError(
-          'not_resumable',
-          job.supersededBy
-            ? `Job ${job.id} was superseded by ${job.supersededBy}; call agent_pr_feedback with ${job.supersededBy} instead`
-            : `Job ${job.id} was superseded; call agent_pr_feedback with its replacement job instead`
+          'no_session',
+          `Job ${job.id} was superseded by ${repId}, which has no resumable session; use agent_retry or launch with handoffFrom instead`
         );
       }
+      throw new JobError(
+        'not_resumable',
+        repId
+          ? `Job ${job.id} was superseded by ${repId}; call agent_pr_feedback with ${repId} instead`
+          : `Job ${job.id} was superseded; call agent_pr_feedback with its replacement job instead`
+      );
     };
     const prBusyJob = (job: JobMeta): JobMeta | undefined => {
       if (job.state === 'queued' || job.state === 'running' || job.reserved) return job;
@@ -3790,27 +3823,10 @@ export class JobManager {
         connector: job.connector,
         model: job.model ?? this.config.connectors[job.connector]?.defaultModel ?? undefined,
       });
-    const unresolvedError = (record: PrRecord) => {
-      const newest = this.store.list().find(job => job.followUpOf === record.anchorJobId);
-      const childId = record.inFlight?.childId;
-      if (childId) {
-        return new Error(
-          newest
-            ? `Previous PR feedback resume for ${record.url} recorded in-flight job ${childId} which is missing; refusing to resume twice. Check follow-up job ${newest.id} (${newest.state}) of ${record.anchorJobId}.`
-            : `Previous PR feedback resume for ${record.url} recorded in-flight job ${childId} which is missing; refusing to resume twice. Inspect ${record.anchorJobId} and clear the PR record if safe.`
-        );
-      }
-      return new Error(
-        newest
-          ? `Previous PR feedback resume for ${record.url} did not finish recording (in-flight batch without childId); refusing to resume twice. Check follow-up job ${newest.id} (${newest.state}) of ${record.anchorJobId}.`
-          : `Previous PR feedback resume for ${record.url} did not finish recording (in-flight batch without childId); refusing to resume twice. No follow-up job of ${record.anchorJobId} was found; inspect ${record.anchorJobId}.`
-      );
-    };
-    const inspectInFlight = (record: PrRecord) => {
-      const childId = record.inFlight?.childId;
-      if (!childId) throw unresolvedError(record);
-      const child = this.store.list().find(job => job.id === childId);
-      if (!child) throw unresolvedError(record);
+    const inspectInFlight = (record: PrRecord): { busy: JobMeta } | PrInFlightOutcome => {
+      const jobs = this.store.list();
+      const child = jobs.find(job => job.id === record.inFlight!.childId);
+      if (!child) return { commit: false };
       if (child.followUpOf !== record.anchorJobId) {
         throw new PrError(
           'corrupt_record',
@@ -3820,19 +3836,38 @@ export class JobManager {
       if (
         child.state === 'queued' ||
         child.state === 'running' ||
-        child.state === 'paused' ||
+        (child.state === 'paused' && !child.pauseCleared) ||
         child.reserved
       ) {
-        return { status: 'busy' as const, child };
+        return { busy: child };
       }
       if (child.state === 'completed') {
-        return { status: 'commit' as const, child };
+        return {
+          commit: true,
+          childId: child.id,
+          anchorConnector: child.connector,
+          anchorSession: child.sessionId ?? child.resumeSession,
+        };
       }
-      const nextAnchorId =
-        child.sessionId && child.reason !== 'superseded' && worktreeOk(child)
-          ? child.id
-          : undefined;
-      return { status: 'discard' as const, child, nextAnchorId };
+      // On discard, avoid overlapping a live retry/handoff/follow-up spawned from the discarded child.
+      const continuation = jobs.find(
+        other =>
+          other.id !== child.id &&
+          (!terminal(other) || other.reserved) &&
+          [other.requeuedFrom, other.handoffFrom, other.followUpOf].includes(child.id)
+      );
+      if (continuation) return { busy: continuation };
+      const usable = !!child.sessionId && child.reason !== 'superseded' && worktreeOk(child);
+      return {
+        commit: false,
+        ...(usable
+          ? {
+              nextAnchorId: child.id,
+              anchorConnector: child.connector,
+              anchorSession: child.sessionId,
+            }
+          : {}),
+      };
     };
 
     const resolveInFlight = async (): Promise<
@@ -3844,25 +3879,16 @@ export class JobManager {
       if (!initial?.inFlight) return undefined;
       if (options.dryRun) {
         const res = inspectInFlight(initial);
-        if (res.status === 'busy')
-          return { kind: 'busy', jobId: res.child.id, rounds: initial.rounds };
-        const outcome =
-          res.status === 'commit'
-            ? ({ commit: true, childId: res.child.id } as const)
-            : ({ commit: false, nextAnchorId: res.nextAnchorId } as const);
-        return { kind: 'dry_record', record: resolvePrInFlightInMemory(initial, outcome) };
+        if ('busy' in res) return { kind: 'busy', jobId: res.busy.id, rounds: initial.rounds };
+        return { kind: 'dry_record', record: resolvePrInFlightInMemory(initial, res) };
       }
       return withLock(home, () => {
         const stored = readPrRecord(home, ref.url, allowedHosts);
         if (!stored?.inFlight) return undefined;
         const res = inspectInFlight(stored);
-        if (res.status === 'busy')
-          return { kind: 'busy' as const, jobId: res.child.id, rounds: stored.rounds };
-        const outcome =
-          res.status === 'commit'
-            ? ({ commit: true, childId: res.child.id } as const)
-            : ({ commit: false, nextAnchorId: res.nextAnchorId } as const);
-        resolvePrInFlight(home, stored, outcome);
+        if ('busy' in res)
+          return { kind: 'busy' as const, jobId: res.busy.id, rounds: stored.rounds };
+        resolvePrInFlight(home, stored, res);
         return undefined;
       });
     };
@@ -4042,7 +4068,12 @@ export class JobManager {
           if (!fresh) assertResumable(scanTarget);
           return {
             kind: 'persisted',
-            record: persistPrScan(home, baseRec, visibleKeys, snapshot.headSha),
+            record: persistPrScan(
+              home,
+              withAnchorIdentity(baseRec, scanTarget),
+              visibleKeys,
+              snapshot.headSha
+            ),
           };
         });
         if (scanOutcome.kind === 'stale') continue;
@@ -4096,8 +4127,6 @@ export class JobManager {
 
       const opId = randomUUID();
       let priorRecord: PrRecord = record;
-      let existedBefore = stored !== undefined;
-      let inFlightMarked = false;
       let lockWarning = warning;
 
       let resumed: Awaited<ReturnType<JobManager['start']>>;
@@ -4117,12 +4146,13 @@ export class JobManager {
             const live = prBusyJob(original);
             if (live) throw new PrBusySignal(live.id);
             assertResumable(original);
-            priorRecord = currentRec;
-            existedBefore = fresh !== undefined;
+            priorRecord = withAnchorIdentity(currentRec, original);
           },
-          beforeFollowUpCreate: (newJobId, _original, meta) => {
+          beforeFollowUpCreate: (_newJobId, _original, meta) => {
             const pause = this.activeQuotaPause(meta);
             if (pause) throw new PrQuotaPausedSignal(pause.resetAt);
+          },
+          afterFollowUpCreate: newJobId => {
             markPrInFlight(
               home,
               priorRecord,
@@ -4132,13 +4162,6 @@ export class JobManager {
               visibleKeys,
               snapshot.headSha
             );
-            inFlightMarked = true;
-          },
-          rollbackFollowUpCreate: () => {
-            if (inFlightMarked) {
-              rollbackPrInFlight(home, priorRecord, existedBefore, opId, allowedHosts);
-              inFlightMarked = false;
-            }
           },
         });
       } catch (error) {

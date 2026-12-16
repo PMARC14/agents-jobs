@@ -5,8 +5,8 @@
  * by author association, and build a bounded, quoted follow-up prompt whose delivered set never
  * consumes omitted items.
  */
-import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mkdirPrivate } from './private-fs.js';
 import { runCommand } from './proc.js';
@@ -452,7 +452,7 @@ export async function fetchPrSnapshot(
 
 export interface PrInFlight {
   opId: string;
-  childId?: string;
+  childId: string;
   /** Keys -> versions sent in this batch; committed only when `childId` completes. */
   delivered: Record<string, string>;
 }
@@ -461,6 +461,8 @@ export interface PrRecord {
   version: typeof PR_RECORD_VERSION;
   url: string;
   anchorJobId: string;
+  anchorConnector?: string;
+  anchorSession?: string;
   revision: number;
   rounds: number;
   /** Committed `<kind>:<id>` -> version (bounded at MAX_DELIVERED on full snapshots) and `check:<sha>:*` -> '1' (last MAX_CHECK_HEADS heads). */
@@ -469,11 +471,9 @@ export interface PrRecord {
 }
 
 const prsDir = (home: string) => join(home, 'prs');
+const hashPrUrl = (canonicalUrl: string) => createHash('sha256').update(canonicalUrl).digest('hex');
 export const prRecordPath = (home: string, url: string, allowedHosts?: readonly string[]): string =>
-  join(
-    prsDir(home),
-    `${createHash('sha256').update(parsePrUrl(url, allowedHosts).url).digest('hex')}.json`
-  );
+  join(prsDir(home), `${hashPrUrl(parsePrUrl(url, allowedHosts).url)}.json`);
 
 export function newPrRecord(
   url: string,
@@ -499,8 +499,7 @@ function isValidInFlight(value: unknown): value is PrInFlight {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const p = value as Record<string, unknown>;
   if (typeof p.opId !== 'string' || !p.opId) return false;
-  if (p.childId !== undefined && (typeof p.childId !== 'string' || !JOB_ID_RE.test(p.childId)))
-    return false;
+  if (typeof p.childId !== 'string' || !JOB_ID_RE.test(p.childId)) return false;
   return isStringMap(p.delivered);
 }
 
@@ -550,6 +549,10 @@ export function readPrRecord(
     !raw.url ||
     typeof raw.anchorJobId !== 'string' ||
     !JOB_ID_RE.test(raw.anchorJobId) ||
+    (raw.anchorConnector !== undefined &&
+      (typeof raw.anchorConnector !== 'string' || !raw.anchorConnector)) ||
+    (raw.anchorSession !== undefined &&
+      (typeof raw.anchorSession !== 'string' || !raw.anchorSession)) ||
     typeof raw.revision !== 'number' ||
     !Number.isInteger(raw.revision) ||
     raw.revision < 0 ||
@@ -583,6 +586,10 @@ export function readPrRecord(
     version: PR_RECORD_VERSION,
     url: canonicalUrl,
     anchorJobId: raw.anchorJobId,
+    ...(raw.anchorConnector !== undefined
+      ? { anchorConnector: raw.anchorConnector as string }
+      : {}),
+    ...(raw.anchorSession !== undefined ? { anchorSession: raw.anchorSession as string } : {}),
     revision: raw.revision,
     rounds: raw.rounds,
     delivered: { ...raw.delivered },
@@ -594,18 +601,7 @@ export function readPrRecord(
 
 export function writePrRecord(home: string, record: PrRecord): void {
   mkdirPrivate(prsDir(home));
-  atomicWrite(
-    prRecordPath(home, record.url, [parseHostUnsafe(record.url)]),
-    JSON.stringify(record, null, 2)
-  );
-}
-
-function parseHostUnsafe(url: string): string {
-  try {
-    return new URL(url).hostname.toLowerCase();
-  } catch {
-    return 'github.com';
-  }
+  atomicWrite(join(prsDir(home), `${hashPrUrl(record.url)}.json`), JSON.stringify(record, null, 2));
 }
 
 // ------------------------------------------------------------------- filtering
@@ -643,24 +639,24 @@ export function selectFeedback(
   const reviews: PrReview[] = [];
   for (const r of snapshot.reviews) {
     if (r.state.toUpperCase() === 'PENDING' || !r.body.trim()) continue;
+    const prev = record.delivered[r.key];
+    if (prev === r.version) continue;
     if (!trusted(r)) {
       dropped++;
       continue;
     }
-    const prev = record.delivered[r.key];
-    if (prev === r.version) continue;
     reviews.push({ ...r, edited: prev !== undefined });
   }
 
   const comments: PrComment[] = [];
   for (const c of snapshot.comments) {
     if (!c.body.trim()) continue;
+    const prev = record.delivered[c.key];
+    if (prev === c.version) continue;
     if (!trusted(c)) {
       dropped++;
       continue;
     }
-    const prev = record.delivered[c.key];
-    if (prev === c.version) continue;
     comments.push({ ...c, edited: prev !== undefined });
   }
 
@@ -940,24 +936,31 @@ export function gcDelivered(
   return next;
 }
 
+export type PrInFlightOutcome =
+  | { commit: true; childId: string; anchorConnector?: string; anchorSession?: string }
+  | { commit: false; nextAnchorId?: string; anchorConnector?: string; anchorSession?: string };
+
 /**
  * Resolve an in-flight batch in memory without running `gcDelivered` (GC runs only on a complete
  * fresh snapshot): commit delivered keys/versions + round on completion, or discard otherwise.
  */
-export function resolvePrInFlightInMemory(
-  record: PrRecord,
-  outcome: { commit: true; childId: string } | { commit: false; nextAnchorId?: string }
-): PrRecord {
+export function resolvePrInFlightInMemory(record: PrRecord, outcome: PrInFlightOutcome): PrRecord {
+  const anchorConnector = outcome.anchorConnector ?? record.anchorConnector;
+  const anchorSession = outcome.anchorSession ?? record.anchorSession;
   const next: PrRecord = outcome.commit
     ? {
         ...record,
         anchorJobId: outcome.childId,
+        ...(anchorConnector ? { anchorConnector } : {}),
+        ...(anchorSession ? { anchorSession } : {}),
         rounds: record.rounds + 1,
         delivered: { ...record.delivered, ...(record.inFlight?.delivered ?? {}) },
       }
     : {
         ...record,
         anchorJobId: outcome.nextAnchorId ?? record.anchorJobId,
+        ...(anchorConnector ? { anchorConnector } : {}),
+        ...(anchorSession ? { anchorSession } : {}),
       };
   delete next.inFlight;
   return next;
@@ -967,7 +970,7 @@ export function resolvePrInFlightInMemory(
 export function resolvePrInFlight(
   home: string,
   record: PrRecord,
-  outcome: { commit: true; childId: string } | { commit: false; nextAnchorId?: string }
+  outcome: PrInFlightOutcome
 ): PrRecord {
   const next: PrRecord = {
     ...resolvePrInFlightInMemory(record, outcome),
@@ -999,48 +1002,27 @@ export function persistPrScan(
   return next;
 }
 
-/** Record an in-flight batch right before creating its child job (under the queue lock). */
+/** Record an in-flight batch after `store.create` under the same queue lock. */
 export function markPrInFlight(
   home: string,
   record: PrRecord,
   delivered: Record<string, string>,
-  childId?: string,
-  opId: string = randomUUID(),
-  visibleKeys?: ReadonlySet<string>,
+  childId: string,
+  opId: string,
+  visibleKeys: ReadonlySet<string>,
   currentHeadSha?: string
 ): PrRecord {
   const next: PrRecord = {
     ...record,
     revision: record.revision + 1,
-    delivered: visibleKeys
-      ? gcDelivered(record.delivered, visibleKeys, {}, currentHeadSha)
-      : { ...record.delivered },
-    inFlight: { opId, ...(childId ? { childId } : {}), delivered: { ...delivered } },
+    delivered: gcDelivered(record.delivered, visibleKeys, {}, currentHeadSha),
+    inFlight: { opId, childId, delivered: { ...delivered } },
   };
   writePrRecord(home, next);
   return next;
 }
 
-/** Roll back `inFlight` only if `opId` still owns it (when job creation failed before persisting). */
-export function rollbackPrInFlight(
-  home: string,
-  prior: PrRecord,
-  existed: boolean,
-  opId: string,
-  allowedHosts?: readonly string[]
-): void {
-  const current = readPrRecord(home, prior.url, allowedHosts);
-  if (!current || current.inFlight?.opId !== opId) return;
-  if (!existed) {
-    rmSync(prRecordPath(home, prior.url, allowedHosts), { force: true });
-    return;
-  }
-  const next: PrRecord = { ...prior, revision: current.revision + 1 };
-  delete next.inFlight;
-  writePrRecord(home, next);
-}
-
-/** Test seams for simulating tight limits and concurrent fetches deterministically. Never set in production. */
+/** @internal Test-only seams for simulating tight limits and concurrent fetches. Never set in production. */
 export const prTestHooks: {
   afterFetch?: (snapshot: PrSnapshot) => Promise<void> | void;
   promptLimit?: number;

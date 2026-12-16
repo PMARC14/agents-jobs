@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { JobError } from './errors.js';
-import { DEFAULT_ROUNDS, MAX_ROUNDS, readPrRecord } from './pr.js';
+import { DEFAULT_ROUNDS, MAX_ROUNDS } from './pr.js';
 
 type ToolSchema = z.ZodType<Record<string, any>>;
 import { JobManager, MAX_READABLE_JOBS, type StartOptions } from './manager.js';
@@ -110,37 +110,11 @@ export function registerJobTools(
         const parsed = schema.parse(args);
         if (name === 'agent') checkTransport(args);
         if (name === 'agent') options.validate?.(parsed);
-        let routeJobId: string | undefined = parsed.jobId;
-        if (name === 'agent_pr_feedback') {
-          try {
-            const stored = readPrRecord(
-              manager.config.home,
-              parsed.pr,
-              manager.config.prFeedback?.hosts
-            );
-            if (stored) {
-              if (stored.inFlight?.childId) {
-                const child = manager.store.list().find(job => job.id === stored.inFlight!.childId);
-                routeJobId =
-                  child && child.followUpOf === stored.anchorJobId ? child.id : undefined;
-              } else if (stored.inFlight) {
-                routeJobId = undefined;
-              } else {
-                routeJobId = manager.store.list().some(job => job.id === stored.anchorJobId)
-                  ? stored.anchorJobId
-                  : parsed.jobId;
-              }
-            }
-          } catch {
-            // Invalid PR URL or corrupt record is surfaced by manager.prFeedback().
-            routeJobId = undefined;
-          }
-        }
         let selected =
           name === 'agent'
             ? manager
-            : routeJobId
-              ? (options.managerForJob?.(routeJobId) ?? manager)
+            : parsed.jobId
+              ? (options.managerForJob?.(parsed.jobId) ?? manager)
               : manager;
         if (name === 'agent_retry') {
           options.validateRetry?.(selected, parsed);

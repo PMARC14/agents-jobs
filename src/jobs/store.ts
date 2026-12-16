@@ -482,13 +482,7 @@ export class JobStore {
         const child = typeof inFlightObj?.childId === 'string' ? inFlightObj.childId : undefined;
         const anchorAlive = anchor !== undefined && remainingIds.has(anchor);
         const childAlive = child !== undefined && remainingIds.has(child);
-        const unresolvedChildAlive =
-          inFlightObj !== undefined &&
-          child === undefined &&
-          anchor !== undefined &&
-          remaining.some(job => job.followUpOf === anchor);
-        if (anchor && !anchorAlive && !childAlive && !unresolvedChildAlive)
-          rmSync(path, { force: true });
+        if (anchor && !anchorAlive && !childAlive) rmSync(path, { force: true });
       }
     }
     return removed;

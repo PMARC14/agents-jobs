@@ -69,7 +69,14 @@ const DENIED_PREFIXES = [
 ] as const;
 
 /** Reserved for server-side `gh` helpers only; worker allowlists cannot widen them to workers. */
-export const GH_ENV_PASSTHROUGH = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST'] as const;
+export const GH_ENV_PASSTHROUGH = [
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_HOST',
+  'GH_ENTERPRISE_TOKEN',
+  'GITHUB_ENTERPRISE_TOKEN',
+  'GH_CONFIG_DIR',
+] as const;
 const DENIED_NAMES = [...GH_ENV_PASSTHROUGH] as const;
 
 function findEnv(
