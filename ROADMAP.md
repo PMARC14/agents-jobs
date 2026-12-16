@@ -14,7 +14,6 @@ Planned and open work for `agents-jobs`. Behavior lives in the [server reference
 
 ## Next work
 
-1. **Foreign steering:** steer a job owned by another live server (stop and approvals already work across servers).
-2. **Features:** role presets and a PR feedback loop. The read-only patch viewer is done for saved patches (`agent_read` `stat` and `file`); a live preview of uncollected worktrees is not planned, because `git diff` rewrites the job's index even with `--no-optional-locks`.
+1. **Features:** role presets and a PR feedback loop. The read-only patch viewer is done for saved patches (`agent_read` `stat` and `file`); a live preview of uncollected worktrees is not planned, because `git diff` rewrites the job's index even with `--no-optional-locks`.
 
 Not planned: one `JobManager` per machine, unless per-connector state causes a bug.
