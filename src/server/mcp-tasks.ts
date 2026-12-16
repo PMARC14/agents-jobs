@@ -179,7 +179,13 @@ export function registerMcpTasks(
   server: Server,
   prefix: string | readonly string[],
   managers: JobManager | Record<string, JobManager>,
-  discovery: { capabilities: Record<string, unknown>; instructions?: string; pollMs?: number },
+  discovery: {
+    capabilities: Record<string, unknown>;
+    instructions?: string;
+    pollMs?: number;
+    /** Why this client may not stop a worker through tasks/cancel (a read-only client), if it may not. */
+    stopRefused?: (params: { _meta?: Record<string, unknown> }) => string | undefined;
+  },
   startTool = executeTool,
   registry = toolRegistry,
   writeFile: (file: string, data: string) => void = atomicWrite
@@ -681,6 +687,8 @@ export function registerMcpTasks(
       if (modern(request.params)) return {};
       throw new McpError(ErrorCode.InvalidParams, 'Cannot cancel a terminal task');
     }
+    const refused = stopsWorker(record) ? discovery.stopRefused?.(request.params) : undefined;
+    if (refused) throw new McpError(ErrorCode.InvalidRequest, refused);
     const active = ensureWatch(record)!;
     active.cancelling = true;
     if (!stopsWorker(record)) {

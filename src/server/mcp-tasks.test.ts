@@ -426,6 +426,30 @@ for (const prefix of ['codex', 'agy']) {
       }
     });
 
+    if (era === 'legacy')
+      test(`${prefix} a read-only client cannot stop a worker through tasks/cancel`, async () => {
+        const owner = await setup(undefined, era);
+        let viewer: Awaited<ReturnType<typeof setup>> | undefined;
+        try {
+          const taskId = taskIdOf(await owner.start({ waitMs: 60000 }, taskArg));
+          await until(() => owner.store.get(taskId).state === 'running');
+          // The owner started before this config existed, so only the viewer is read-only.
+          writeFileSync(
+            join(owner.f.home, 'config.json'),
+            JSON.stringify({ wakeHold: false, readOnlyClients: ['task-viewer'] })
+          );
+          viewer = await setup(owner.f, era, { client: 'task-viewer' });
+          const refused = await viewer.raw('tasks/cancel', { taskId });
+          assert.match(refused.error?.message ?? '', /readOnlyClients/);
+          assert.equal(owner.store.get(taskId).state, 'running');
+          assert.equal((await owner.rpc('tasks/cancel', { taskId })).status, 'cancelled');
+        } finally {
+          await viewer?.cleanup();
+          await owner.cleanup();
+          owner.f.cleanup();
+        }
+      });
+
     test(`${prefix} ${era} retry and resume return tasks that complete at a pause or stop`, async () => {
       const s = await setup(undefined, era);
       try {

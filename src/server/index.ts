@@ -60,6 +60,7 @@ const mcpTasks = registerMcpTasks(
   Object.fromEntries(connectors.map(entry => [entry.prefix, jobManagers[entry.id]])),
   {
     capabilities,
+    stopRefused: params => refusalForRequest('agent_stop', prefixOf, params),
   }
 );
 
