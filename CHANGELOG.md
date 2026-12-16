@@ -31,6 +31,7 @@ Changes since the fork:
 - Resources: read-only `agents://jobs` MCP resources (status, final, stat, patch, patch/{file}) for the 25 most recent jobs; capped at 65,536 characters, binary hunks summarized, private and uncached, no subscriptions.
 - Viewing rights: `readOnlyClients` in `config.json` hides and refuses the launch, steer, stop and collect tools (and worker-stopping `tasks/cancel`) for the named clients; `readableJobs` on launch (at most 10) gives a worker the read-only bridge tool `read_job` (status, stat, binary-free patch, final; untrusted, 20,000-character pages, grant rechecked on every call).
 - Child jobs: a nested `agents` server stamps launches with its worker's job as `parentJobId`; `agent_list` groups children under their parent, `agent_status` shows `children`, question and approval events name the job and its parent, and `agent_stop` takes `cascade: true`.
+- Session exclusivity: follow-ups, explicit `resumeSession` launches, same-connector retries and scheduler promotion prevent two jobs from resuming the same connector and native session simultaneously, while keeping unstarted quota-paused replacements working.
 - Package contents: tests, test helpers, source maps and type declarations are not published.
 
 ## Versioning

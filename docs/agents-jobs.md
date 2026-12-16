@@ -298,6 +298,7 @@ Quota snapshots advise launch decisions. Usage percentages and priorities never 
 
 - At launch, the job records its category label, resolved model and effort, and pools. Settling releases it from the active count.
 - Launch responses include `advisory`, and `<p>_usage` includes `scheduling`. Each pool window reports observed usage, snapshot age, reset information and the count of other active jobs (`queued` or `running`). `<p>_usage` counts all active jobs.
+- **Session exclusivity.** Follow-ups (`agent_message`), explicit `resumeSession` launches and same-connector `agent_retry` calls check under the queue lock that no other `queued`, `running` or `reserved` job holds the same connector and native session (while keeping unstarted quota-paused continuations replaceable). During promotion, the scheduler skips any queued job whose connector and native session is already held by a running, reserved or just-promoted job.
 - Missing snapshots, snapshots older than 30 minutes and passed resets emit warnings. Windows with passed resets read `unknown — reset passed`, never `0%`. Malformed pool or cache files never fail a launch.
 
 ## Hand-offs

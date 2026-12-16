@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { JobError } from './errors.js';
 import { JobManager } from './manager.js';
 import type { JobSpec } from './connector.js';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
@@ -165,7 +166,7 @@ test('send reuses an existing worktree and falls back to the original cwd when i
       const original = meta(f.home, {
         id: kind,
         state: 'completed',
-        sessionId: 'session',
+        sessionId: `session-${kind}`,
         cwd: path,
         originalCwd: kind === 'legacy' ? undefined : originalCwd,
         worktree: {
@@ -214,6 +215,111 @@ test('send preserves a foreign connector and queues for its manager under the sh
     assert.equal(b.isOwn(b.store.get(followUp.jobId)), true);
   } finally {
     await Promise.all([a.dispose(), b.dispose()]);
+    f.cleanup();
+  }
+});
+
+test('session exclusivity blocks concurrent follow-ups, explicit resumeSession launches and same-connector retries, while preserving quota-paused replacement', async () => {
+  const f = fixture();
+  f.config.maxJobs = 4;
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const gate = join(f.home, 'session-gate');
+  try {
+    const parent = await manager.start({ prompt: 'done', cwd: f.home });
+    await until(() => manager.store.get(parent.jobId).state === 'completed');
+
+    // Start one live continuation on fake-session.
+    const live = await manager.message(parent.jobId, JSON.stringify({ gate }));
+    await until(() => manager.store.get(live.jobId).state === 'running');
+
+    // A second follow-up, an explicit resumeSession launch, and a same-connector retry are all refused.
+    const isSessionBusy = (err: unknown) =>
+      err instanceof JobError &&
+      (err.reason === 'not_resumable' || err.reason === 'still_reserved') &&
+      err.message.includes(live.jobId);
+    await assert.rejects(manager.message(parent.jobId, 'second follow-up'), isSessionBusy);
+    await assert.rejects(
+      manager.start({ prompt: 'explicit resume', cwd: f.home, resumeSession: 'fake-session' }),
+      isSessionBusy
+    );
+    manager.store.create(
+      meta(f.home, {
+        id: 'old-failed-cont',
+        state: 'failed',
+        resumeSession: 'fake-session',
+        finishedAt: Date.now(),
+      }),
+      'old failed'
+    );
+    await assert.rejects(manager.requeue('old-failed-cont'), isSessionBusy);
+
+    writeFileSync(gate, '');
+    await until(() => manager.store.get(live.jobId).state === 'completed');
+
+    // An unstarted quota-paused continuation remains replaceable.
+    manager.store.create(
+      meta(f.home, {
+        id: 'pending-qp',
+        state: 'paused',
+        reason: 'usage_limit',
+        resumeSession: 'fake-session',
+        followUpOf: parent.jobId,
+      }),
+      'pending prompt'
+    );
+    const retried = await manager.requeue('pending-qp');
+    assert.equal(manager.store.get('pending-qp').supersededBy, retried.jobId);
+    await until(() => manager.store.get(retried.jobId).state === 'completed');
+  } finally {
+    writeFileSync(gate, '');
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('scheduler promotion never runs two jobs on the same connector and native session simultaneously', async () => {
+  const f = fixture();
+  f.config.maxJobs = 4;
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  const gate1 = join(f.home, 'sched-gate-1');
+  const gate2 = join(f.home, 'sched-gate-2');
+  try {
+    await manager.initialize();
+    const resetAt = Date.now() + 60 * 60_000;
+    manager.store.writePauses([{ connector: 'codex', resetAt, since: Date.now() }]);
+
+    const first = await manager.start({
+      prompt: JSON.stringify({ gate: gate1 }),
+      cwd: f.home,
+      resumeSession: 'shared-native-session',
+    });
+    await until(() => manager.store.get(first.jobId).state === 'paused');
+    const second = await manager.start({
+      prompt: JSON.stringify({ gate: gate2 }),
+      cwd: f.home,
+      resumeSession: 'shared-native-session',
+    });
+    await until(() => manager.store.get(second.jobId).state === 'paused');
+
+    // Lift quota pause: promotion starts only one job on shared-native-session; the second stays queued.
+    manager.store.writePauses([]);
+    await (manager as any).pump();
+    await until(() => manager.store.get(first.jobId).state === 'running');
+    await (manager as any).pump();
+    const secondWhileRunning = manager.store.get(second.jobId);
+    assert.equal(secondWhileRunning.state, 'queued');
+    assert.ok(!secondWhileRunning.reserved, 'second job on same session stays unreserved');
+
+    writeFileSync(gate1, '');
+    await until(() => manager.store.get(first.jobId).state === 'completed');
+    await (manager as any).pump();
+    await until(() => manager.store.get(second.jobId).state === 'running');
+    writeFileSync(gate2, '');
+    await until(() => manager.store.get(second.jobId).state === 'completed');
+  } finally {
+    writeFileSync(gate1, '');
+    writeFileSync(gate2, '');
+    await manager.dispose();
     f.cleanup();
   }
 });
