@@ -22,7 +22,14 @@ import { expireQuestion } from './question-expiry.js';
 
 const SECRET = 'SENTINEL-do-not-leak';
 const prefixOf = (id: string) => id;
-const CONTROL = ['agent_answer', 'agent_collect', 'agent_message', 'agent_retry', 'agent_stop'];
+const CONTROL = [
+  'agent_answer',
+  'agent_collect',
+  'agent_message',
+  'agent_pr_feedback',
+  'agent_retry',
+  'agent_stop',
+];
 
 /** A finished job with a sentinel in every file read_job must never return. */
 function seedJob(store: JobStore, home: string, id: string, extra: Record<string, unknown> = {}) {
@@ -108,9 +115,17 @@ test('the server hides and refuses control tools for a client named in readOnlyC
       assert.ok(!names.includes(name), `${name} is hidden`);
     for (const name of ['agent_status', 'agent_list', 'agent_read', 'agent_follow', 'codex_usage'])
       assert.ok(names.includes(name), `${name} stays visible`);
-    for (const name of ['agent_stop', 'codex_agent']) {
+    for (const name of ['agent_stop', 'agent_pr_feedback', 'codex_agent']) {
       const refused = (await client
-        .callTool({ name, arguments: { jobId: 'x', prompt: 'x', cwd: f.home } })
+        .callTool({
+          name,
+          arguments: {
+            jobId: 'x',
+            pr: 'https://github.com/acme/widgets/pull/1',
+            prompt: 'x',
+            cwd: f.home,
+          },
+        })
         .catch((error: Error) => ({ isError: true, content: [{ text: error.message }] }))) as {
         isError?: boolean;
         content: { text: string }[];

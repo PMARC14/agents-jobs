@@ -31,6 +31,7 @@ const suffixes = [
   'agent_read',
   'agent_retry',
   'agent_collect',
+  'agent_pr_feedback',
   'usage',
 ];
 

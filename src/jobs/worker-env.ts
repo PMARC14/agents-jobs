@@ -68,6 +68,10 @@ const DENIED_PREFIXES = [
   'npm_package_',
 ] as const;
 
+/** Reserved for server-side `gh` helpers only; worker allowlists cannot widen them to workers. */
+export const GH_ENV_PASSTHROUGH = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST'] as const;
+const DENIED_NAMES = [...GH_ENV_PASSTHROUGH] as const;
+
 function findEnv(
   env: NodeJS.ProcessEnv,
   name: string,
@@ -93,7 +97,8 @@ export function workerEnv(
   base: NodeJS.ProcessEnv,
   extra: Record<string, string>,
   allow?: string[],
-  passthrough: readonly string[] = []
+  passthrough: readonly string[] = [],
+  includeEnvAllow = true
 ): NodeJS.ProcessEnv {
   const caseInsensitive = process.platform === 'win32';
   const normalize = (name: string) => (caseInsensitive ? name.toLowerCase() : name);
@@ -101,6 +106,7 @@ export function workerEnv(
   const allowedNames = new Set<string>(DEFAULT_ALLOW.map(normalize));
   const allowedPrefixes = DEFAULT_ALLOW_PREFIXES.map(normalize);
   const deniedPrefixes = DENIED_PREFIXES.map(normalize);
+  const deniedNames = new Set<string>(DENIED_NAMES.map(normalize));
   // A connector's own auth and config variables beat the denied prefixes. An entry ending in `*` is a prefix.
   const passNames = new Set<string>();
   const passPrefixes: string[] = [];
@@ -126,8 +132,10 @@ export function workerEnv(
     if (home) addNames(configAllow(home));
   }
 
-  const envAllow = findEnv(base, 'AGENTS_JOBS_WORKER_ENV_ALLOW', caseInsensitive);
-  if (envAllow) addNames(envAllow.split(','));
+  if (includeEnvAllow) {
+    const envAllow = findEnv(base, 'AGENTS_JOBS_WORKER_ENV_ALLOW', caseInsensitive);
+    if (envAllow) addNames(envAllow.split(','));
+  }
 
   const result: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
@@ -137,7 +145,8 @@ export function workerEnv(
       result[key] = value;
       continue;
     }
-    if (deniedPrefixes.some(prefix => normalized.startsWith(prefix))) continue;
+    if (deniedNames.has(normalized) || deniedPrefixes.some(prefix => normalized.startsWith(prefix)))
+      continue;
     if (
       allowedNames.has(normalized) ||
       allowedPrefixes.some(prefix => normalized.startsWith(prefix))
@@ -167,4 +176,8 @@ export function probeEnv(
   extra: Record<string, string> = {}
 ): NodeJS.ProcessEnv {
   return workerEnv(base, { ...extra, AGENTS_JOBS_PROBE: '1' }, undefined, passthrough);
+}
+
+export function ghHelperEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return workerEnv(base, {}, [], GH_ENV_PASSTHROUGH, false);
 }

@@ -6,7 +6,8 @@ export type JobErrorReason =
   | 'unknown_connector'
   | 'no_session'
   | 'still_reserved'
-  | 'not_resumable';
+  | 'not_resumable'
+  | 'gh_unavailable';
 
 /** Reasons caused by the caller's input map to JSON-RPC Invalid params; the rest to Internal error. */
 const INVALID_PARAMS: ReadonlySet<JobErrorReason> = new Set([

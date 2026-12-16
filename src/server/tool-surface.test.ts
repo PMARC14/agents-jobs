@@ -358,6 +358,22 @@ test('management results stay bounded with a long event log; details and patch t
       JSON.parse(await call('agent_collect', { includePatch: true })).patch.length,
       20000
     );
+    t.mock.method(manager, 'prFeedback', async () => ({
+      state: 'resumed' as const,
+      url: 'https://github.com/acme/widgets/pull/7',
+      jobId: 'resumed-1',
+      followUpOf: job.id,
+      rounds: 1,
+      maxRounds: 3,
+      reviews: 1,
+      comments: 2,
+      checks: [{ name: 'build', url: 'https://ci/1', conclusion: 'failure' }],
+      dropped: 0,
+    }));
+    assert.ok(
+      (await call('agent_pr_feedback', { pr: 'https://github.com/acme/widgets/pull/7' })).length <
+        2000
+    );
     for (const name of ['agent_message', 'agent_answer'] as const) {
       const result = await call(name, { message: 'Continue', answer: 'yes' });
       assert.ok(result.length < 2000, `${name}: ${result.length} characters`);

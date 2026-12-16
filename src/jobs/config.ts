@@ -21,6 +21,13 @@ export interface JobsConfig {
   retentionDays: number;
   /** Extra environment variable names allowed through to worker and verify processes. */
   workerEnv?: { allow: string[] };
+  /** PR feedback defaults (`agent_pr_feedback`). */
+  prFeedback?: {
+    associations?: string[];
+    includeAuthor?: boolean;
+    maxRounds?: number;
+    hosts?: string[];
+  };
   connectors: Record<
     string,
     {
@@ -140,6 +147,42 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
     .map(name => name.trim())
     .filter(Boolean);
   const workerEnv = allow.length ? { allow } : undefined;
+  const rawPr: unknown = config.prFeedback;
+  let prFeedback: JobsConfig['prFeedback'];
+  if (rawPr !== undefined) {
+    if (!rawPr || typeof rawPr !== 'object' || Array.isArray(rawPr))
+      throw new Error('prFeedback must be an object');
+    const obj = rawPr as Record<string, unknown>;
+    if (
+      obj.associations !== undefined &&
+      (!Array.isArray(obj.associations) ||
+        obj.associations.some(a => typeof a !== 'string' || !a.trim()))
+    )
+      throw new Error('prFeedback.associations must be an array of non-empty strings');
+    if (obj.includeAuthor !== undefined && typeof obj.includeAuthor !== 'boolean')
+      throw new Error('prFeedback.includeAuthor must be a boolean');
+    if (
+      obj.maxRounds !== undefined &&
+      (typeof obj.maxRounds !== 'number' ||
+        !Number.isInteger(obj.maxRounds) ||
+        obj.maxRounds < 1 ||
+        obj.maxRounds > 10)
+    )
+      throw new Error('prFeedback.maxRounds must be an integer between 1 and 10');
+    if (
+      obj.hosts !== undefined &&
+      (!Array.isArray(obj.hosts) || obj.hosts.some(h => typeof h !== 'string' || !h.trim()))
+    )
+      throw new Error('prFeedback.hosts must be an array of non-empty hostnames');
+    prFeedback = {
+      ...(obj.associations
+        ? { associations: (obj.associations as string[]).map(a => a.trim()) }
+        : {}),
+      ...(obj.includeAuthor !== undefined ? { includeAuthor: obj.includeAuthor } : {}),
+      ...(obj.maxRounds !== undefined ? { maxRounds: obj.maxRounds } : {}),
+      ...(obj.hosts ? { hosts: (obj.hosts as string[]).map(h => h.trim().toLowerCase()) } : {}),
+    };
+  }
   return {
     home,
     maxJobs,
@@ -152,6 +195,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
     connectors,
     usage: config.usage,
     workerEnv,
+    prFeedback,
   };
 }
 

@@ -423,38 +423,72 @@ export class JobStore {
       }
     }
     const tasks = join(this.home, 'tasks');
-    if (!existsSync(tasks)) return removed;
-    // Terminal-marker staging files (`<taskId>.<uuid>.tmp`) left by a server that died mid-claim.
-    for (const file of readdirSync(tasks)) {
-      if (!/^[a-zA-Z0-9-]+\.[0-9a-f-]{36}\.tmp$/.test(file)) continue;
-      try {
-        if (now - statSync(join(tasks, file)).mtimeMs > STALE_TASK_TMP_MS)
-          rmSync(join(tasks, file), { force: true });
-      } catch {
-        /* Gone already. */
+    if (existsSync(tasks)) {
+      // Terminal-marker staging files (`<taskId>.<uuid>.tmp`) left by a server that died mid-claim.
+      for (const file of readdirSync(tasks)) {
+        if (!/^[a-zA-Z0-9-]+\.[0-9a-f-]{36}\.tmp$/.test(file)) continue;
+        try {
+          if (now - statSync(join(tasks, file)).mtimeMs > STALE_TASK_TMP_MS)
+            rmSync(join(tasks, file), { force: true });
+        } catch {
+          /* Gone already. */
+        }
+      }
+      if (pruned.size) {
+        for (const file of readdirSync(tasks)) {
+          if (file.endsWith('.json')) {
+            let jobId: string;
+            try {
+              jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId;
+            } catch {
+              continue;
+            }
+            if (pruned.has(jobId)) {
+              rmSync(join(tasks, file), { force: true });
+              rmSync(join(tasks, `${file.slice(0, -5)}.terminal`), { force: true });
+            }
+          } else if (file.endsWith('.terminal')) {
+            const id = file.slice(0, -'.terminal'.length);
+            let jobId: string | undefined;
+            try {
+              jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId;
+            } catch {}
+            if ((jobId && pruned.has(jobId)) || !existsSync(join(tasks, `${id}.json`)))
+              rmSync(join(tasks, file), { force: true });
+          }
+        }
       }
     }
-    if (!pruned.size) return removed;
-    for (const file of readdirSync(tasks)) {
-      if (file.endsWith('.json')) {
-        let jobId: string;
+    const prs = join(this.home, 'prs');
+    if (pruned.size && existsSync(prs)) {
+      const remaining = this.list();
+      const remainingIds = new Set(remaining.map(job => job.id));
+      for (const file of readdirSync(prs)) {
+        if (!file.endsWith('.json')) continue;
+        const path = join(prs, file);
+        let parsed: unknown;
         try {
-          jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId;
+          parsed = JSON.parse(readFileSync(path, 'utf8'));
         } catch {
           continue;
         }
-        if (pruned.has(jobId)) {
-          rmSync(join(tasks, file), { force: true });
-          rmSync(join(tasks, `${file.slice(0, -5)}.terminal`), { force: true });
-        }
-      } else if (file.endsWith('.terminal')) {
-        const id = file.slice(0, -'.terminal'.length);
-        let jobId: string | undefined;
-        try {
-          jobId = JSON.parse(readFileSync(join(tasks, file), 'utf8')).jobId;
-        } catch {}
-        if ((jobId && pruned.has(jobId)) || !existsSync(join(tasks, `${id}.json`)))
-          rmSync(join(tasks, file), { force: true });
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        const record = parsed as Record<string, unknown>;
+        const inFlightObj =
+          record.inFlight && typeof record.inFlight === 'object' && !Array.isArray(record.inFlight)
+            ? (record.inFlight as { childId?: unknown })
+            : undefined;
+        const anchor = typeof record.anchorJobId === 'string' ? record.anchorJobId : undefined;
+        const child = typeof inFlightObj?.childId === 'string' ? inFlightObj.childId : undefined;
+        const anchorAlive = anchor !== undefined && remainingIds.has(anchor);
+        const childAlive = child !== undefined && remainingIds.has(child);
+        const unresolvedChildAlive =
+          inFlightObj !== undefined &&
+          child === undefined &&
+          anchor !== undefined &&
+          remaining.some(job => job.followUpOf === anchor);
+        if (anchor && !anchorAlive && !childAlive && !unresolvedChildAlive)
+          rmSync(path, { force: true });
       }
     }
     return removed;

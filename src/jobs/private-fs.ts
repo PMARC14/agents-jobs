@@ -18,6 +18,7 @@ const STORE_ENTRIES = new Set([
   'cache',
   'logs',
   'tasks',
+  'prs',
   'collecting',
   'hooks',
   'lock',

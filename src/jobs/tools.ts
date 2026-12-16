@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { JobError } from './errors.js';
+import { DEFAULT_ROUNDS, MAX_ROUNDS, readPrRecord } from './pr.js';
 
 type ToolSchema = z.ZodType<Record<string, any>>;
 import { JobManager, MAX_READABLE_JOBS, type StartOptions } from './manager.js';
@@ -109,8 +110,38 @@ export function registerJobTools(
         const parsed = schema.parse(args);
         if (name === 'agent') checkTransport(args);
         if (name === 'agent') options.validate?.(parsed);
+        let routeJobId: string | undefined = parsed.jobId;
+        if (name === 'agent_pr_feedback') {
+          try {
+            const stored = readPrRecord(
+              manager.config.home,
+              parsed.pr,
+              manager.config.prFeedback?.hosts
+            );
+            if (stored) {
+              if (stored.inFlight?.childId) {
+                const child = manager.store.list().find(job => job.id === stored.inFlight!.childId);
+                routeJobId =
+                  child && child.followUpOf === stored.anchorJobId ? child.id : undefined;
+              } else if (stored.inFlight) {
+                routeJobId = undefined;
+              } else {
+                routeJobId = manager.store.list().some(job => job.id === stored.anchorJobId)
+                  ? stored.anchorJobId
+                  : parsed.jobId;
+              }
+            }
+          } catch {
+            // Invalid PR URL or corrupt record is surfaced by manager.prFeedback().
+            routeJobId = undefined;
+          }
+        }
         let selected =
-          name === 'agent' ? manager : (options.managerForJob?.(parsed.jobId) ?? manager);
+          name === 'agent'
+            ? manager
+            : routeJobId
+              ? (options.managerForJob?.(routeJobId) ?? manager)
+              : manager;
         if (name === 'agent_retry') {
           options.validateRetry?.(selected, parsed);
           if (parsed.connector)
@@ -513,5 +544,32 @@ export function registerJobTools(
       const { patch, ...result } = await manager.collect(args.jobId, args.remove);
       return { ...result, ...(args.includePatch ? { patch } : {}) };
     }
+  );
+  add(
+    'agent_pr_feedback',
+    'Read new GitHub PR review comments and failed checks through gh and resume the stopped worker that wrote the PR, once per call. Deduplicates by persisted PR cursor and never pushes or creates PRs. Pass dryRun: true to preview the prompt without resuming.',
+    z.object({
+      jobId,
+      pr: z
+        .string()
+        .min(1)
+        .describe('GitHub pull request URL (https://<host>/<owner>/<repo>/pull/<number>).'),
+      dryRun: z
+        .boolean()
+        .default(false)
+        .describe(
+          'Read the PR and return the feedback summary and follow-up prompt without creating or resuming a job.'
+        ),
+      maxRounds: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_ROUNDS)
+        .optional()
+        .describe(
+          `Maximum feedback rounds for this PR (default ${DEFAULT_ROUNDS}, at most ${MAX_ROUNDS}).`
+        ),
+    }),
+    (manager, args) => manager.prFeedback(args)
   );
 }
