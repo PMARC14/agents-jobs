@@ -1057,6 +1057,8 @@ export class JobManager {
     const job = this.store.get(jobId);
     if (!message.trim()) throw new Error('Steer message must not be blank');
     if (job.state !== 'running') throw new JobInputClosedError('Only a running job can be steered');
+    // A non-owner routes to the owner before anything else: it never answers a question it did not check.
+    if (!this.owns(job)) return this.steerForeign(jobId, message);
     if (fromForeign && (job.awaitingInput || job.pendingApproval))
       throw new Error(
         `Job needs input; the message was not delivered; use agent_answer (qid ${job.awaitingInput?.qid ?? job.pendingApproval!.id})`
@@ -1066,7 +1068,6 @@ export class JobManager {
         throw new Error('The question expired before the message answered it; check agent_status');
       return { delivered: 'answer' as const };
     }
-    if (!this.owns(job)) return this.steerForeign(jobId, message);
     const active = this.active.get(jobId);
     const capabilities = this.capabilities(job);
     if (!capabilities)

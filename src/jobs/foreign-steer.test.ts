@@ -148,19 +148,27 @@ test('foreign steer: the owner delivers it once and its ack outlives settlement 
 
 test('foreign steer: a timeout reports delivery unknown and never resends; the late ack stays', async () => {
   let held: ReturnType<typeof holdSteer> | undefined;
-  // The caller's deadline passes only once the owner took the request, however slow its tick is.
+  // The request keeps its real 15-second expiry, so a slow owner tick still takes it. Only the caller's
+  // clock jumps past its deadline, and only once the owner took the request.
+  const realNow = Date.now;
+  let shift = 0;
   const s = await setup({
     sleep: async ms => {
-      if (held) await held.entered();
+      if (held) {
+        await held.entered();
+        shift = 60_000;
+      }
       await new Promise(resolve => setTimeout(resolve, ms));
     },
   });
   try {
     held = holdSteer(s.owner);
-    const real = (s.other as any).requestControl.bind(s.other);
-    (s.other as any).requestControl = (id: string, body: unknown, _ms: number, text: string) =>
-      real(id, body, 600, text);
-    await assert.rejects(s.other.message(s.jobId, 'use tabs'), /Delivery unknown/);
+    Date.now = () => realNow() + shift;
+    try {
+      await assert.rejects(s.other.message(s.jobId, 'use tabs'), /Delivery unknown/);
+    } finally {
+      Date.now = realNow;
+    }
     assert.ok(held.taken());
     assert.equal(s.owner.store.list().length, 1, 'no follow-up job');
     held.release();
@@ -339,6 +347,33 @@ test('foreign steer: a claimed steer the owner delivered as the job ended is rep
     release.open();
     assert.deepEqual(await sent, { jobId: s.jobId, delivered: 'mid-turn' });
     assert.equal(s.owner.store.list().length, 1, 'no follow-up job');
+  } finally {
+    await s.dispose();
+  }
+});
+
+test('foreign steer: a question that appears after the caller checked input goes to the owner, which refuses', async () => {
+  const s = await setup();
+  try {
+    // Keep the owner's sampler from rewriting the record while the question stands in it.
+    const active = (s.owner as any).active.get(s.jobId);
+    active.sample = undefined;
+    // agent_message checked input before this write; steer() rereads the record and finds the question.
+    s.owner.store.write({
+      ...s.owner.store.get(s.jobId),
+      awaitingInput: { qid: 'q1', question: 'which?', askedAt: Date.now() },
+    });
+    await assert.rejects(
+      s.other.steer(s.jobId, 'use tabs'),
+      /owning server could not apply the request: Job needs input; the message was not delivered; use agent_answer \(qid q1\)/
+    );
+    assert.deepEqual(
+      readdirSync(s.owner.store.dir(s.jobId)).filter(name => name.startsWith('answer')),
+      [],
+      'the caller did not answer the question locally'
+    );
+    assert.deepEqual(s.files(), [], 'the request was routed, taken and its ack collected');
+    assert.deepEqual(s.steerLog(), []);
   } finally {
     await s.dispose();
   }
