@@ -7,6 +7,7 @@ import { fixture, meta, until } from '../jobs/test-helpers.js';
 import { JobStore } from '../jobs/store.js';
 import { MODERN_PROTOCOL, TASK_EXTENSION, registerMcpTasks } from './mcp-tasks.js';
 import { toolRegistry } from './registry.js';
+import { KNOWN_PROTOCOLS } from './discover.js';
 import {
   clientTaskGet,
   clientCreateTask,
@@ -825,7 +826,7 @@ for (const prefix of ['codex', 'agy']) {
         _meta: { ...modernMeta(), 'io.modelcontextprotocol/protocolVersion': '2099-01-01' },
       });
       assert.equal(unknown.error.code, -32022);
-      assert.deepEqual(unknown.error.data, { supported: ['2026-07-28'], requested: '2099-01-01' });
+      assert.deepEqual(unknown.error.data, { supported: KNOWN_PROTOCOLS, requested: '2099-01-01' });
       const legacy = await s.raw('tools/list', {
         _meta: { 'io.modelcontextprotocol/protocolVersion': '2025-11-25' },
       });

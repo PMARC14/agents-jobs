@@ -60,7 +60,7 @@ export function unsupportedVersion(params: any) {
   return {
     code: UNSUPPORTED_PROTOCOL_VERSION,
     message: 'Unsupported protocol version',
-    data: { supported: [MODERN_PROTOCOL], requested },
+    data: { supported: KNOWN_PROTOCOLS, requested },
   };
 }
 
@@ -69,6 +69,11 @@ export interface EarlyInput {
   input: Readable;
   /** Discover requests answered before the server connected, with their replies, for the traffic log. */
   answered: { request: unknown; reply: unknown }[];
+  /**
+   * Stop reading the original input once the server has closed its transport: the SDK pauses only
+   * the stream it was given, so without this the original input keeps the process alive.
+   */
+  release(): void;
 }
 
 let early: (() => EarlyInput) | undefined;
@@ -100,6 +105,7 @@ export function startEarlyDiscover(
   let outputBroken = false;
   let rest: PassThrough | undefined;
   let replaying = false;
+  let released = false;
   const reply = (message: object) => {
     if (outputBroken) return;
     try {
@@ -147,12 +153,12 @@ export function startEarlyDiscover(
   const onClose = () => {
     closed = true;
     firstMessage();
-    if (rest && !replaying && !ended && !rest.writableEnded) rest.end();
+    if (rest && !replaying && !released && !ended && !rest.writableEnded) rest.end();
   };
   const onError = (error: Error) => {
     failure = error;
     firstMessage();
-    rest?.destroy(error);
+    if (!released) rest?.destroy(error);
   };
   const onOutputError = () => {
     outputBroken = true;
@@ -168,25 +174,40 @@ export function startEarlyDiscover(
     input.pause(); // Nothing is read while the buffered bytes are replayed.
     output.off('error', onOutputError);
     const stream = (rest = new PassThrough());
+    // The transport listens for errors only while connected; a forwarded error never goes unhandled.
+    stream.on('error', () => undefined);
     replaying = true;
     void (async () => {
       // Replay in order, respecting the reader's backpressure.
       for (const piece of [...kept, ...partial]) {
         if (stream.destroyed) return;
         if (!stream.write(piece))
-          await new Promise(resolve => {
-            stream.once('drain', resolve);
-            stream.once('close', resolve);
+          await new Promise<void>(resolve => {
+            const done = () => {
+              stream.off('drain', done);
+              stream.off('close', done);
+              resolve();
+            };
+            stream.on('drain', done);
+            stream.on('close', done);
           });
       }
       kept.length = 0;
       partial = [];
       replaying = false;
+      if (released) return;
       if (failure) stream.destroy(failure);
       else if (ended || closed || outputBroken) stream.end();
       else input.pipe(stream);
     })();
-    return { input: stream, answered };
+    const release = () => {
+      if (released) return;
+      released = true;
+      input.unpipe(stream);
+      input.pause();
+      stream.destroy();
+    };
+    return { input: stream, answered, release };
   };
   return ready;
 }

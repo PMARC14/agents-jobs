@@ -240,7 +240,8 @@ test('only string or number discover ids are answered early, and unknown version
     [7, 8]
   );
   assert.equal(replies[0].error.code, -32022);
-  assert.deepEqual(replies[0].error.data, { supported: ['2026-07-28'], requested: '2099-01-01' });
+  assert.deepEqual(replies[0].error.data, { supported: KNOWN_PROTOCOLS, requested: '2099-01-01' });
+  assert.ok(KNOWN_PROTOCOLS.includes('2026-07-28') && KNOWN_PROTOCOLS.includes('2025-11-25'));
   const early = takeEarlyInput()!;
   let forwarded = '';
   early.input.on('data', chunk => (forwarded += chunk));
@@ -285,4 +286,74 @@ test('a broken output during the early phase does not crash the reader', async (
   const early = takeEarlyInput()!;
   early.input.resume();
   await new Promise(resolve => early.input.once('end', resolve));
+});
+
+test('replay waits for each drain without leaving listeners behind', async () => {
+  const input = new PassThrough();
+  const ready = startEarlyDiscover(input, new PassThrough(), 60000);
+  // 40 lines over the PassThrough's 16 KiB high-water mark: every write waits for a drain.
+  const lines = Array.from({ length: 40 }, (_, id) =>
+    line({ id, method: 'ping', params: { pad: 'p'.repeat(20000) } })
+  );
+  input.write(lines.join(''));
+  await ready;
+  const early = takeEarlyInput()!;
+  let received = 0;
+  let mostClose = 0;
+  early.input.on('data', chunk => {
+    // A slow reader, so the replay waits for a drain again and again.
+    received += chunk.length;
+    mostClose = Math.max(mostClose, early.input.listenerCount('close'));
+    early.input.pause();
+    setTimeout(() => early.input.resume(), 1);
+  });
+  await new Promise<void>(resolve => {
+    const check = () => (received >= lines.join('').length ? resolve() : setImmediate(check));
+    check();
+  });
+  assert.ok(mostClose < 5, `${mostClose} close listeners: one leaked per drain wait`);
+  assert.equal(early.input.listenerCount('drain'), 0);
+  input.end();
+});
+
+test('after the server closes its transport, the original input is released', async () => {
+  const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
+  const input = new PassThrough();
+  startEarlyDiscover(input, new PassThrough(), 10);
+  input.write(line({ id: 1, method: 'ping' }));
+  await new Promise(resolve => setImmediate(resolve));
+  const early = takeEarlyInput()!;
+  const transport = new StdioServerTransport(early.input, new PassThrough());
+  const seen: unknown[] = [];
+  transport.onmessage = message => seen.push(message);
+  await transport.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(seen.length, 1);
+  // What a broken stdout leads to: the SDK closes (and pauses only) the stream it was given.
+  await transport.close();
+  early.release();
+  assert.equal(input.readableFlowing, false, 'the original input is no longer read');
+  assert.equal(early.input.destroyed, true);
+  // A later read error on the original input is handled, not an unhandled 'error' event.
+  input.destroy(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test('the entry exits after its output pipe breaks, as it does without the early reader', async () => {
+  const { child, exited, rpc } = spawnEntry();
+  await rpc('d1', 'server/discover', { _meta: modernMeta() });
+  await rpc('l1', 'tools/list', { _meta: modernMeta() }); // The server has taken over.
+  child.stdout.destroy(); // The client stops reading.
+  child.stdin.on('error', () => undefined);
+  const ping = setInterval(() => child.stdin.write(line({ id: 'p', method: 'ping' })), 200);
+  try {
+    const code = await Promise.race([
+      exited,
+      new Promise(resolve => setTimeout(() => resolve('still running'), 15000)),
+    ]);
+    assert.equal(code, 0);
+  } finally {
+    clearInterval(ping);
+    child.kill();
+  }
 });

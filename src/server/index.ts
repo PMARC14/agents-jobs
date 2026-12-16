@@ -245,6 +245,7 @@ async function main() {
   );
   server.onclose = () => {
     mcpTasks.close();
+    early?.release(); // Stop reading stdin, as the SDK does when it owns stdin.
     // The SDK aborts in-flight requests. Job processes and their queue keep running;
     // their open pipes keep this server alive until their results have been saved.
   };
@@ -257,7 +258,8 @@ async function main() {
   // The stdio transport does not close itself on EOF or a broken output pipe.
   input.once('end', disconnect);
   input.once('close', disconnect);
-  process.stdout.once('error', disconnect);
+  // `on`, not `once`: a second write error (EPIPE) after the disconnect must not go unhandled.
+  process.stdout.on('error', disconnect);
   await server.connect(transport);
   Logger.debug('agents-jobs listening on stdio');
   trafficLog.prune();
