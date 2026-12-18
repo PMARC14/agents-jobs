@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { jobStatusView, readWhole } from './job-view.js';
+import { jobStatusView, JobViewError, PATCH_PARSE_LIMIT, readFilePage } from './job-view.js';
 import { sectionText, splitPatch } from './patch-view.js';
 import { atomicWrite, type JobStore } from './store.js';
 
@@ -26,7 +27,7 @@ const STYLE = String.raw`
 body { margin: 0; padding: 12px; background: var(--bg); color: var(--text); font: 14px/1.5 var(--font-sans, system-ui, sans-serif); overflow-wrap: anywhere; }
 [hidden] { display: none !important; }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-h1 { font-size: 18px; margin: 0; flex: 1 1 auto; }
+h1 { font-size: 18px; margin: 0; flex: 1 1 auto; min-width: 0; }
 h2 { font-size: 15px; margin: 16px 0 4px; }
 button, summary { font: inherit; color: inherit; cursor: pointer; }
 button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; }
@@ -41,7 +42,7 @@ li > button:hover { border-color: var(--text); }
 .note { margin: 4px 0; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 8px 0; }
 dt { color: var(--muted); }
-dd { margin: 0; }
+dd { margin: 0; min-width: 0; }
 details { border: 1px solid var(--line); border-radius: 6px; margin: 4px 0; }
 summary { padding: 4px 10px; }
 pre { margin: 0; padding: 8px 10px; background: var(--panel); font: 12px/1.5 var(--font-mono, ui-monospace, Consolas, monospace); }
@@ -65,6 +66,7 @@ const SCRIPT = String.raw`
   var current = null;
   var canCall = false;
   var turn = 0;
+  var refreshTurn = 0;
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -126,7 +128,12 @@ const SCRIPT = String.raw`
     }
     var params = message.params || {};
     if (message.method === 'ui/notifications/host-context-changed') applyContext(params);
-    else if (message.method === 'ui/notifications/tool-input') listArgs = params.arguments || {};
+    else if (message.method === 'ui/notifications/tool-input') {
+      var args = params.arguments;
+      if (args && args.jobId === undefined && typeof args.limit === 'number' && Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 100) {
+        listArgs = { limit: args.limit };
+      }
+    }
     else if (message.method === 'ui/notifications/tool-cancelled') say('The job list call was cancelled.');
     else if (message.method === 'ui/notifications/tool-result') {
       try {
@@ -151,10 +158,17 @@ const SCRIPT = String.raw`
   function readStat(jobId, offset, text) {
     return call('agent_read', { jobId: jobId, name: 'stat', offset: offset }).then(function (page) {
       text += page.text;
-      if (page.nextOffset < page.total && text.length < PAGE) return readStat(jobId, page.nextOffset, text);
+      if (page.nextOffset < page.total && page.nextOffset > offset && page.text && text.length < PAGE) {
+        return readStat(jobId, page.nextOffset, text);
+      }
+      var truncated = page.nextOffset < page.total;
+      if (truncated) {
+        var cut = text.lastIndexOf('\n');
+        text = cut === -1 ? '' : text.slice(0, cut);
+      }
       return {
         files: parseStat(text),
-        note: page.nextOffset < page.total ? 'The change list is cut at ' + text.length + ' of ' + page.total + ' characters.' : ''
+        note: truncated ? 'The change list is cut at ' + text.length + ' of ' + page.total + ' characters.' : ''
       };
     });
   }
@@ -214,7 +228,7 @@ const SCRIPT = String.raw`
   function showJobs(list) {
     jobs = list;
     renderJobs();
-    say(jobs.length + (jobs.length === 1 ? ' job' : ' jobs') + ', updated ' + new Date().toLocaleTimeString());
+    if (!current) say(jobs.length + (jobs.length === 1 ? ' job' : ' jobs') + ', updated ' + new Date().toLocaleTimeString());
   }
   function drawDiff(pre, text) {
     var inHunk = false;
@@ -237,7 +251,7 @@ const SCRIPT = String.raw`
       return read(offset).then(function (page) {
         wait.remove();
         text += page.text;
-        if (!text) { box.append(el('p', 'note', empty)); return; }
+        if (!text) { box.append(el('p', 'note', cutNote || empty)); return; }
         if (!pre.isConnected) box.append(pre);
         draw(pre, text);
         if (page.nextOffset < page.total && page.text) {
@@ -246,7 +260,7 @@ const SCRIPT = String.raw`
           more.addEventListener('click', function () { more.remove(); pre.focus(); next(page.nextOffset); });
           box.append(more);
         } else if (cutNote) box.append(el('p', 'note more', cutNote));
-      }, function (error) { wait.textContent = 'Error: ' + error.message; });
+      }, function (error) { wait.textContent = 'Error: ' + (error && error.message ? error.message : 'the request failed'); });
     }
     return next(0);
   }
@@ -271,12 +285,13 @@ const SCRIPT = String.raw`
     return box;
   }
   function renderStatus(job) {
-    $('title').textContent = job.label || job.jobId;
+    var title = job.label || job.jobId;
+    $('title').textContent = title;
+    document.title = title;
     var rows = [
       ['State', job.state],
       ['Reason', job.reason],
       ['Waiting for', [job.awaitingInput ? 'an answer' : '', job.pendingApproval ? 'an approval' : ''].filter(Boolean).join(' and ')],
-      ['Verify', job.verify ? (job.verify.passed ? 'passed' : 'failed') : ''],
       ['Connector', job.connector],
       ['Model', job.model || 'default'],
       ['Time', when(job)],
@@ -306,7 +321,7 @@ const SCRIPT = String.raw`
     $('files').replaceChildren();
     $('final').replaceChildren();
     var pre = el('pre', 'final');
-    pre.tabIndex = 0;
+    pre.tabIndex = -1;
     var answer = el('div');
     $('final').append(answer);
     return Promise.all([
@@ -333,6 +348,7 @@ const SCRIPT = String.raw`
     turn++;
     current = null;
     $('title').textContent = 'Agent jobs';
+    document.title = 'Agent jobs';
     $('detail').hidden = true;
     $('back').hidden = true;
     $('jobs').hidden = false;
@@ -341,14 +357,20 @@ const SCRIPT = String.raw`
     (row || $('title')).focus();
   }
   function refresh() {
+    var mine = ++refreshTurn;
+    var wasJob = current;
     $('refresh').disabled = true;
-    (current ? loadJob(current) : call('agent_list', listArgs).then(showJobs))
-      .catch(fail)
-      .then(function () { $('refresh').disabled = false; });
+    (wasJob ? loadJob(wasJob) : call('agent_list', listArgs).then(showJobs))
+      .catch(function (error) { if (wasJob || !current) fail(error); })
+      .then(function () { if (mine === refreshTurn) $('refresh').disabled = false; });
   }
 
   if (embedded) {
     openJob(embedded.status.jobId);
+    return;
+  }
+  if (window.parent === window) {
+    say('Open this viewer inside an MCP Apps host.');
     return;
   }
   $('refresh').addEventListener('click', refresh);
@@ -361,6 +383,7 @@ const SCRIPT = String.raw`
   }).then(function (result) {
     applyContext(result.hostContext);
     canCall = !!(result.hostCapabilities && result.hostCapabilities.serverTools);
+    if (canCall && jobs.length) renderJobs();
     $('refresh').hidden = !canCall;
     $('nocalls').hidden = canCall;
     post({ method: 'ui/notifications/initialized', params: {} });
@@ -422,17 +445,20 @@ export const EXPORT_PATCH_CAP = 1_000_000;
 export const EXPORT_FINAL_CAP = 100_000;
 export const EXPORT_FILES_CAP = 2000;
 
-// A standalone file has no host to set a policy: only the page's own script may run, and nothing loads.
-const EXPORT_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${createHash(
-  'sha256'
-)
-  .update(SCRIPT)
-  .digest('base64')}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">\n`;
+// A standalone file has no host to set a policy: only the page's own script and style may run, and nothing loads.
+const hash = (text: string) => `'sha256-${createHash('sha256').update(text).digest('base64')}'`;
+const EXPORT_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${hash(
+  SCRIPT
+)}; style-src ${hash(STYLE)}; base-uri 'none'; form-action 'none'">\n`;
 
 /** Writes `patch.html` beside a job's saved patch: the viewer with its status, patch and final text. */
 export function exportPatchHtml(store: JobStore, jobId: string) {
-  const sections = splitPatch(readWhole(store.home, jobId, 'patch'));
-  const final = readWhole(store.home, jobId, 'final');
+  const job = store.get(jobId);
+  const patchPath = store.path(jobId, 'patch');
+  if (statSync(patchPath).size > PATCH_PARSE_LIMIT)
+    throw new JobViewError('The saved patch is too large to view');
+  const sections = splitPatch(readFileSync(patchPath, 'utf8'));
+  const finalPage = readFilePage(store.path(jobId, 'final'), 0, EXPORT_FINAL_CAP);
   let room = EXPORT_PATCH_CAP;
   let cutFiles = 0;
   const files = sections.slice(0, EXPORT_FILES_CAP).map(section => {
@@ -450,18 +476,28 @@ export function exportPatchHtml(store: JobStore, jobId: string) {
       `Cut at ${EXPORT_PATCH_CAP} characters of patch text: ${cutFiles} file(s) are incomplete.`,
     omitted && `${omitted} more file(s) are not listed.`,
   ].filter(Boolean);
-  const finalCut = final.length > EXPORT_FINAL_CAP;
-  const path = join(dirname(store.path(jobId, 'patch')), 'patch.html');
+  const finalCut = finalPage.total === undefined || finalPage.total > EXPORT_FINAL_CAP;
+  const exportedAt = Date.now();
+  const status = jobStatusView(job);
+  const elapsedSec =
+    status.finishedAt === undefined
+      ? Math.max(0, (exportedAt - (status.startedAt ?? status.createdAt)) / 1000)
+      : undefined;
+  const path = join(dirname(patchPath), 'patch.html');
   atomicWrite(
     path,
     page(
       {
-        status: jobStatusView(store.get(jobId)),
+        status: {
+          ...status,
+          ...(job.parentJobId ? { parentJobId: job.parentJobId } : {}),
+          ...(elapsedSec !== undefined ? { elapsedSec } : {}),
+        },
         files,
         note: notes.length ? `${notes.join(' ')} The full patch is patch.diff.` : '',
-        final: final.slice(0, EXPORT_FINAL_CAP),
+        final: finalPage.text,
         finalCut,
-        exportedAt: Date.now(),
+        exportedAt,
       },
       EXPORT_CSP
     )

@@ -101,6 +101,7 @@ export function readJobMeta(home: string, id: string): JobMeta {
 
 /** A whole saved file for parsing; over PATCH_PARSE_LIMIT it is refused, never clipped. */
 export function readWhole(home: string, id: string, name: JobFile): string {
+  if (!JOB_ID.test(id)) throw new JobViewError(`Invalid jobId: ${id.slice(0, 100)}`);
   const path = join(resolve(home), 'jobs', id, files[name]);
   try {
     if (statSync(path).size > PATCH_PARSE_LIMIT)
@@ -116,10 +117,10 @@ export function readWhole(home: string, id: string, name: JobFile): string {
  * One page of a saved text file through one descriptor, read up to one character past the page.
  * `total` is exact only when the read reached the end of the file; otherwise `more` is true.
  */
-function readPage(home: string, id: string, name: JobFile, offset: number, limit: number) {
+export function readFilePage(path: string, offset: number, limit: number) {
   let fd: number;
   try {
-    fd = openSync(join(resolve(home), 'jobs', id, files[name]), 'r');
+    fd = openSync(path, 'r');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return pageOf('', offset, limit);
     throw error;
@@ -152,6 +153,10 @@ function readPage(home: string, id: string, name: JobFile, offset: number, limit
   } finally {
     closeSync(fd);
   }
+}
+
+function readPage(home: string, id: string, name: JobFile, offset: number, limit: number) {
+  return readFilePage(join(resolve(home), 'jobs', id, files[name]), offset, limit);
 }
 
 function pageOf(text: string, offset: number, limit: number) {
