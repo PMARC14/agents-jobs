@@ -1,8 +1,10 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import cp from 'node:child_process';
+import { fakeChild } from './review-fakes.js';
 import spawn from 'cross-spawn';
 import { fixture } from './test-helpers.js';
 import {
@@ -12,6 +14,7 @@ import {
   PROBE_EXIT_CODE,
   jobWrapper,
   jobWrapperIssue,
+  warmJobWrapper,
   markJobWrapperBlocked,
   resetJobWrapperCache,
   type ProbeResult,
@@ -192,7 +195,8 @@ test(
     const f = fixture();
     try {
       const { dir, marker } = launcherDir(f.home);
-      writeFileSync(marker, JSON.stringify({ blockedAt: new Date().toISOString() }));
+      withLauncher({}, () => jobWrapper({ cacheDir: dir, probe: () => blocked, warn() {} }));
+      assert.ok(existsSync(marker));
       await withLauncher({ AGENTS_JOBS_JOBWRAP_DIR: dir }, async () => {
         const original = console.warn;
         console.warn = () => {};
@@ -361,3 +365,150 @@ test('the retry after a refused launcher keeps env and exitCode', windows, async
     f.cleanup();
   }
 });
+
+test(
+  'a competing compile wins without replacement, even with a relative launcher folder',
+  windows,
+  t => {
+    const f = fixture();
+    try {
+      const exe = join(f.home, `jobwrap-${hash}.exe`);
+      t.mock.method(spawn, 'sync', (_file: string, args: string[]) => {
+        writeFileSync(args.find(a => a.startsWith('/out:'))!.slice(5), 'late');
+        writeFileSync(exe, 'winner');
+        return { status: 0 };
+      });
+      withLauncher({ AGENTS_JOBS_JOBWRAP_DIR: relative(process.cwd(), f.home) }, () => {
+        assert.equal(
+          jobWrapper({
+            probe: path => {
+              assert.equal(path, exe);
+              assert.equal(readFileSync(path, 'utf8'), 'winner');
+              return { ok: true };
+            },
+          }),
+          exe
+        );
+        assert.deepEqual(
+          readdirSync(f.home).filter(name => name.startsWith('jobwrap')),
+          [`jobwrap-${hash}.exe`]
+        );
+      });
+    } finally {
+      f.cleanup();
+    }
+  }
+);
+
+test(
+  'replacement invalidates a refusal and failed marker publication leaves no temp file',
+  windows,
+  () => {
+    const f = fixture();
+    try {
+      const { exe, marker, dir } = launcherDir(f.home);
+      const opts = { cacheDir: dir, warn() {} };
+      withLauncher({}, () => {
+        jobWrapper({ ...opts, probe: () => blocked });
+        writeFileSync(exe, 'different image');
+        assert.equal(jobWrapper({ ...opts, probe: () => ({ ok: true }) }), exe);
+        assert.ok(!existsSync(marker));
+        mkdirSync(marker);
+        assert.equal(jobWrapper({ ...opts, probe: () => blocked }), undefined);
+        assert.ok(!readdirSync(dir).some(name => name.endsWith('.tmp')));
+      });
+    } finally {
+      f.cleanup();
+    }
+  }
+);
+
+test(
+  'startup check leaves health responsive and shares the result with later launches',
+  windows,
+  async () => {
+    const f = fixture();
+    try {
+      const { dir } = launcherDir(f.home);
+      await withLauncher({ AGENTS_JOBS_JOBWRAP_DIR: dir }, async () => {
+        jobWrapper({ cacheDir: dir, probe: () => blocked, warn() {} });
+        const checking = warmJobWrapper();
+        assert.match(jobWrapperIssue()!, /not checked yet/);
+        assert.equal(jobWrapper(), undefined);
+        assert.match((await buildHealthStatus([])).issues.join(' '), /not checked yet/);
+        await checking;
+        assert.equal(jobWrapperIssue(), BLOCKED_MESSAGE);
+        assert.equal(jobWrapper(), undefined);
+      });
+    } finally {
+      f.cleanup();
+    }
+  }
+);
+
+test(
+  'pre-PID errors retry once before worker input, and a PID prevents any retry',
+  windows,
+  async t => {
+    const f = fixture();
+    try {
+      const { dir, exe } = launcherDir(f.home);
+      await withLauncher({ AGENTS_JOBS_JOBWRAP_DIR: dir }, async () => {
+        const failed = fakeChild();
+        Object.assign(failed, { pid: undefined });
+        const realSpawn = cp.spawn;
+        let attempts = 0;
+        let direct = 0;
+        let probed = false;
+        t.mock.method(spawn, 'sync', () => {
+          probed = true;
+          return { status: PROBE_EXIT_CODE };
+        });
+        t.mock.method(cp, 'spawn', (file: string, args: string[], options: any) => {
+          if (file === exe && args[0] === process.execPath) {
+            attempts++;
+            const child = attempts === 1 ? failed : fakeChild();
+            queueMicrotask(() => {
+              child.emit('error', Object.assign(new Error('denied'), { code: 'EACCES' }));
+              child.close(1);
+            });
+            return child;
+          }
+          if (file === process.execPath) direct++;
+          return realSpawn(
+            file === exe ? args[0] : file,
+            file === exe ? args.slice(1) : args,
+            options
+          );
+        });
+        const proc = startProcess({
+          exe: process.execPath,
+          args: ['-e', 'process.stdin.pipe(process.stdout)'],
+          cwd: f.home,
+          stdin: 'once',
+          stdout: join(f.home, 'out'),
+          stderr: join(f.home, 'err'),
+          async onSpawn() {},
+          onSnapshot() {},
+          onLine() {},
+        });
+        assert.equal((await proc.done).code, 0);
+        assert.equal(readFileSync(join(f.home, 'out'), 'utf8'), 'once');
+        assert.equal(failed.stdin.writableEnded, false);
+        assert.equal(failed.listenerCount('error'), 0);
+        resetJobWrapperCache();
+        probed = false;
+        const timeout = setTimeout;
+        t.mock.method(globalThis, 'setTimeout', (cb: () => void, ms: number) => {
+          if (ms === 54321) assert.ok(probed, 'timer armed before launcher selection');
+          return timeout(cb, ms);
+        });
+        await assert.rejects(runCommand(process.execPath, [], f.home, 54321), /denied/);
+        assert.equal(attempts, 2);
+        assert.equal(direct, 1);
+      });
+    } finally {
+      f.cleanup();
+    }
+  }
+);

@@ -9,10 +9,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { fixture } from './test-helpers.js';
 import { fakeChild, flush } from './review-fakes.js';
-import { killTree, ownerAlive, startProcess } from './proc.js';
+import { killTree, ownerAlive, startProcess, runCommand, systemBinary } from './proc.js';
 import { jobWrapper, PROBE_EXIT_CODE, resetJobWrapperCache } from './jobobject.js';
 
-function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false) {
+function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false, orphan = false) {
   const f = fixture();
   const child = fakeChild();
   let alive = true;
@@ -28,7 +28,7 @@ function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false) {
     return true;
   });
   t.mock.method(cp, 'spawn', (exe: string, args: string[]) => {
-    if (exe === process.execPath) {
+    if (exe === process.execPath || (orphan && args[0] === 'probe')) {
       queueMicrotask(() => child.emit('spawn'));
       return child;
     }
@@ -36,7 +36,7 @@ function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false) {
     queueMicrotask(() => {
       if (/taskkill/i.test(exe)) {
         treeKills++;
-        assert.deepEqual(args, ['/PID', String(child.pid), '/T', '/F']);
+        assert.deepEqual(args, ['/PID', String(orphan ? 424244 : child.pid), '/T', '/F']);
         alive = false;
         if (!keepPipesOpen) child.close();
       } else if (args.join(' ').includes('Get-Process -Id')) {
@@ -46,7 +46,11 @@ function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false) {
         return;
       } else {
         snapshots++;
-        command.stdout.emit('data', Buffer.from('[]'));
+        const rows =
+          orphan && !treeKills
+            ? [{ ProcessId: 424244, ParentProcessId: child.pid, Start: '1235' }]
+            : [];
+        command.stdout.emit('data', Buffer.from(JSON.stringify(rows)));
       }
       command.close();
     });
@@ -173,7 +177,7 @@ test(
 );
 
 test(
-  'interrupt completion never launches termination after close',
+  'interrupt completion checks for leftovers without killing a closed root',
   { skip: process.platform !== 'win32' },
   async t => {
     const f = setup(t, ['1234']);
@@ -193,7 +197,7 @@ test(
       const before = f.snapshots;
       await proc.stop();
       await flush();
-      assert.equal(f.snapshots, before);
+      assert.equal(f.snapshots, before + 1);
       assert.equal(f.treeKills, 0);
     } finally {
       f.close();
@@ -477,3 +481,30 @@ test(
     await assert.rejects(killTree({ pid: process.pid, startTime: '' }, []), /kill-failed/);
   }
 );
+
+for (const mode of ['worker exit', 'helper timeout']) {
+  test(
+    `direct Windows ${mode} cleans up a surviving descendant`,
+    { skip: process.platform !== 'win32' },
+    async t => {
+      const f = setup(t, ['1234'], true, true);
+      try {
+        if (mode === 'worker exit') {
+          const proc = startProcess(f.options);
+          await flush();
+          f.close();
+          assert.equal((await proc.done).code, 0);
+        } else {
+          const pending = runCommand(systemBinary('powershell.exe'), ['probe'], f.home, 50);
+          await flush();
+          f.child.exitCode = 0; // Descendant still has the pipes.
+          await assert.rejects(pending, /timed out/);
+          assert.ok(f.child.stdout.destroyed);
+        }
+        assert.equal(f.treeKills, 1);
+      } finally {
+        f.cleanup();
+      }
+    }
+  );
+}

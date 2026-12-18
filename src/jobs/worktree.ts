@@ -12,7 +12,7 @@ import {
 import { createHash } from 'node:crypto';
 import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { safeSpawn } from './proc.js';
+import { safeSpawn, terminateHelper } from './proc.js';
 import { readConfig } from './config.js';
 import { atomicWrite } from './store.js';
 import { mkdirPrivate } from './private-fs.js';
@@ -116,7 +116,7 @@ export async function gitGroup(
       const out: Buffer[] = [],
         err: Buffer[] = [];
       const timer = setTimeout(() => {
-        child.kill();
+        void terminateHelper(child);
         reject(new Error('git timed out'));
       }, timeoutMs);
       child.stdout?.on('data', (data: Buffer) => out.push(data));

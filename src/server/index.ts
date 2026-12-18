@@ -31,6 +31,7 @@ import { SERVER_CAPABILITIES as capabilities, SERVER_INFO, takeEarlyInput } from
 import { registerResources } from './resources.js';
 import { toolErrorResult } from './errors.js';
 import { JobError } from '../jobs/errors.js';
+import { warmJobWrapper } from '../jobs/jobobject.js';
 import {
   configureClients,
   hiddenForCurrentClient,
@@ -270,6 +271,7 @@ async function main() {
   // `on`, not `once`: a second write error (EPIPE) after the disconnect must not go unhandled.
   process.stdout.on('error', disconnect);
   await server.connect(transport);
+  await warmJobWrapper();
   Logger.debug('agents-jobs listening on stdio');
   trafficLog.prune();
   // Discovery must be served before recovery/lock/process inspection can delay startup.

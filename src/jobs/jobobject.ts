@@ -1,9 +1,19 @@
+import { Worker } from 'node:worker_threads';
 import spawn from 'cross-spawn';
 import { spawnStats } from './spawn-stats.js';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  linkSync,
+  statSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { resolve, join } from 'node:path';
 
 /** CreateProcess flags. CREATE_NO_WINDOW (0x08000000) means no grandchild ever gets a visible console
  * (Windows Terminal tab). The launcher creates the child inside its job (PROC_THREAD_ATTRIBUTE_JOB_LIST
@@ -120,6 +130,39 @@ class JobWrap {
 let cached: string | null | undefined;
 let warned = false;
 let issue: string | undefined;
+let checking = false;
+
+/** Keep both compilation and the first probe off the MCP event loop. Early requests go direct. */
+export async function warmJobWrapper(): Promise<void> {
+  if (
+    process.platform !== 'win32' ||
+    process.env.AGENTS_JOBS_NO_JOBOBJECT === '1' ||
+    cached !== undefined ||
+    checking
+  )
+    return;
+  checking = true;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const worker = new Worker(new URL('./jobobject-worker.js', import.meta.url), {
+        execArgv: [],
+      });
+      worker.once('message', result => {
+        cached = result.exe ?? null;
+        issue = result.issue;
+        spawnStats.count += result.count;
+        resolve();
+      });
+      worker.once('error', reject);
+      worker.once('exit', () => reject(new Error('Launcher check exited without a result')));
+    });
+  } catch (error) {
+    cached = null;
+    issue = `Job Object launcher check failed: ${String(error)}`;
+  } finally {
+    checking = false;
+  }
+}
 
 /** The health issue for a refused launcher, and the warning text. */
 export const BLOCKED_MESSAGE =
@@ -164,10 +207,10 @@ export function jobWrapperHash(): string {
 
 /** The folder that holds the launcher: an explicit cacheDir, AGENTS_JOBS_JOBWRAP_DIR, then `<home>/bin`. */
 export function jobWrapperDir(cacheDir?: string): string {
-  return (
+  return resolve(
     cacheDir ??
-    (process.env.AGENTS_JOBS_JOBWRAP_DIR ||
-      join(process.env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'), 'bin'))
+      (process.env.AGENTS_JOBS_JOBWRAP_DIR ||
+        join(process.env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'), 'bin'))
   );
 }
 
@@ -175,11 +218,20 @@ function markerFor(exe: string): string {
   return exe.replace(/\.exe$/i, '.blocked');
 }
 
+function identity(exe: string): string {
+  const { size, mtimeMs } = statSync(exe);
+  return `${size}:${mtimeMs}`;
+}
+
 /** A negative verdict newer than BLOCKED_RETRY_MS, for an executable that still exists. */
 function blockedRecently(exe: string, now: number): boolean {
   if (!existsSync(exe)) return false;
   try {
-    const verdict = JSON.parse(readFileSync(markerFor(exe), 'utf8')) as { blockedAt?: string };
+    const verdict = JSON.parse(readFileSync(markerFor(exe), 'utf8')) as {
+      blockedAt?: string;
+      identity?: string;
+    };
+    if (verdict.identity !== identity(exe)) return false;
     const at = Date.parse(verdict.blockedAt ?? '');
     return Number.isFinite(at) && now - at >= 0 && now - at < BLOCKED_RETRY_MS;
   } catch {
@@ -187,16 +239,25 @@ function blockedRecently(exe: string, now: number): boolean {
   }
 }
 
-function writeVerdict(exe: string, error: string, now: number): void {
+function writeVerdict(exe: string, error: string, now: number, id: string): void {
+  const temp = `${markerFor(exe)}.${randomBytes(8).toString('hex')}.tmp`;
   try {
-    mkdirSync(dirname(exe), { recursive: true });
     const hash = /jobwrap-([0-9a-f]+)\.exe$/i.exec(exe)?.[1];
     writeFileSync(
-      markerFor(exe),
-      JSON.stringify({ hash, exe, blockedAt: new Date(now).toISOString(), error }, null, 2)
+      temp,
+      JSON.stringify(
+        { hash, exe, identity: id, blockedAt: new Date(now).toISOString(), error },
+        null,
+        2
+      )
     );
+    renameSync(temp, markerFor(exe));
   } catch {
-    /* Best effort: without the marker the next start probes again. */
+    try {
+      rmSync(temp, { force: true });
+    } catch {
+      /* Read-only directory. */
+    }
   }
 }
 
@@ -208,17 +269,18 @@ function recordFailure(
   exe: string,
   verdict: Extract<ProbeResult, { ok: false }>,
   now: number,
+  id: string,
   cause = verdict.error
 ): string {
   if (!verdict.refused)
     return `Job Object launcher probe failed (${verdict.error}); using process-tree cleanup until this server restarts`;
-  writeVerdict(exe, cause, now);
+  writeVerdict(exe, cause, now, id);
   return BLOCKED_MESSAGE;
 }
 
 /** The current launcher problem for health.issues, if any. */
 export function jobWrapperIssue(): string | undefined {
-  return issue;
+  return checking ? 'Job Object launcher not checked yet' : issue;
 }
 
 /** Test hook: forget the in-process verdict. */
@@ -239,10 +301,16 @@ export function markJobWrapperBlocked(
   probe: (exe: string) => ProbeResult = probeJobWrapper,
   now = Date.now()
 ): boolean {
+  let id: string;
+  try {
+    id = identity(exe);
+  } catch {
+    return false;
+  }
   const verdict = probe(exe);
   if (verdict.ok) return false;
   const message = error instanceof Error ? error.message : String(error);
-  issue = recordFailure(exe, verdict, now, `${message}; probe: ${verdict.error}`);
+  issue = recordFailure(exe, verdict, now, id, `${message}; probe: ${verdict.error}`);
   if (cached === exe) cached = null;
   if (!warned) console.warn(`agents-jobs: ${issue}: ${message}`);
   warned = true;
@@ -259,7 +327,7 @@ export function jobWrapper(
     now?: number;
   } = {}
 ): string | undefined {
-  if (process.platform !== 'win32' || process.env.AGENTS_JOBS_NO_JOBOBJECT === '1')
+  if (checking || process.platform !== 'win32' || process.env.AGENTS_JOBS_NO_JOBOBJECT === '1')
     return undefined;
   const custom =
     options.compiler !== undefined || options.cacheDir !== undefined || options.probe !== undefined;
@@ -314,11 +382,13 @@ export function jobWrapper(
               'compiler failed'
           );
         try {
-          renameSync(output, target);
+          // Atomic create-if-absent. A competing server may already have an allowed binary.
+          linkSync(output, target);
         } catch (error) {
           if (!existsSync(target)) throw error;
         }
       }
+      const id = identity(target);
       const verdict = (options.probe ?? probeJobWrapper)(target);
       if (verdict.ok) {
         try {
@@ -328,7 +398,7 @@ export function jobWrapper(
         }
         result = target;
       } else {
-        problem = recordFailure(target, verdict, now);
+        problem = recordFailure(target, verdict, now, id);
         warn(`agents-jobs: ${problem}: ${verdict.error}`);
       }
     }

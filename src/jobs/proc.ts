@@ -127,46 +127,42 @@ function prepareSpawn(exe: string, args: string[], options: SpawnOptions, wrapJo
   }
   spawnStats.count++;
   const wrapper = wrapJob ? jobWrapper() : undefined;
-  if (wrapper) spawnStats.viaLauncher++;
-  return wrapper
-    ? { exe: wrapper, args: [command.exe, ...command.args], options: spawnArgs, wrapper }
-    : { exe: command.exe, args: command.args, options: spawnArgs, wrapper: undefined };
+  return { ...command, options: spawnArgs, wrapper };
 }
 
-/** Children started through the Job Object launcher, so a refused launch can be retried without it. */
-const launched = new WeakMap<ChildProcess, string>();
-
-/**
- * The target was checked before spawning, so an asynchronous error before the child has a PID
- * means the launcher itself could not start: safeSpawn records that, so later spawns go direct.
- */
-export function launcherRefused(child: ChildProcess): boolean {
-  return launched.has(child) && child.pid === undefined;
-}
+const launched = new WeakSet<ChildProcess>();
+const directStarts = new WeakMap<ChildProcess, Promise<string | undefined>>();
 
 export function safeSpawn(
   exe: string,
   args: string[],
   options: SpawnOptions,
-  wrapJob = true
+  wrapJob = true,
+  trackTree = true
 ): ChildProcess {
-  const prepared = prepareSpawn(exe, args, options, wrapJob);
-  let child: ChildProcess;
-  try {
-    child = spawn(prepared.exe, prepared.args, prepared.options);
-  } catch (error) {
-    // Windows refuses a blocked image synchronously (spawn UNKNOWN). The target was checked in
-    // prepareSpawn, so the launcher is what failed: record it and start the target directly.
-    if (!prepared.wrapper) throw error;
-    markJobWrapperBlocked(prepared.wrapper, error);
-    return safeSpawn(exe, args, options, false);
+  const command = prepareSpawn(exe, args, options, wrapJob);
+  const { wrapper } = command;
+  if (wrapper) {
+    try {
+      const child = spawn(wrapper, [command.exe, ...command.args], command.options);
+      // Node assigns the PID before spawn returns, even though it emits 'spawn' or 'error' later.
+      if (child.pid) {
+        launched.add(child);
+        spawnStats.viaLauncher++;
+        return child;
+      }
+      child.once('error', () => {}); // Node reports a failed spawn on the next tick.
+      for (const stream of child.stdio ?? []) stream?.destroy();
+      markJobWrapperBlocked(wrapper, 'spawn returned no PID');
+    } catch (error) {
+      markJobWrapperBlocked(wrapper, error);
+    }
+    spawnStats.count++;
   }
-  if (prepared.wrapper) {
-    const wrapper = prepared.wrapper;
-    launched.set(child, wrapper);
-    child.once('error', error => {
-      if (child.pid === undefined) markJobWrapperBlocked(wrapper, error);
-    });
+  const child = spawn(command.exe, command.args, command.options);
+  // Capture the identity before a root can exit and leave descendants holding its pipes.
+  if (trackTree && process.platform === 'win32' && child.pid && child.pid > 0) {
+    directStarts.set(child, processStartTime(child.pid));
   }
   return child;
 }
@@ -187,24 +183,22 @@ export function runCommandSync(
       { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] },
       process.platform === 'win32'
     );
-    const run = (next: typeof prepared) =>
-      spawn.sync(next.exe, next.args, {
-        ...next.options,
-        encoding: 'utf8',
-        timeout: options.timeoutMs ?? 30000,
-      });
-    let result = run(prepared);
-    if (result.error && !result.pid && prepared.wrapper) {
-      // The launcher was refused (see launcherRefused): retry direct, never fail the check.
-      markJobWrapperBlocked(prepared.wrapper, result.error);
-      result = run(
-        prepareSpawn(
-          exe,
-          args,
-          { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] },
-          false
-        )
+    const run = (wrapper?: string) =>
+      spawn.sync(
+        wrapper ?? prepared.exe,
+        wrapper ? [prepared.exe, ...prepared.args] : prepared.args,
+        {
+          ...prepared.options,
+          encoding: 'utf8',
+          timeout: options.timeoutMs ?? 30000,
+        }
       );
+    let result = run(prepared.wrapper);
+    if (prepared.wrapper && result.pid) spawnStats.viaLauncher++;
+    if (result.error && !result.pid && prepared.wrapper) {
+      markJobWrapperBlocked(prepared.wrapper, result.error);
+      spawnStats.count++;
+      result = run();
     }
     return result.status === 0 ? String(result.stdout) : undefined;
   } catch {
@@ -244,17 +238,37 @@ export function helperGroupDeps(
   };
 }
 
-/**
- * Stops a POSIX helper on timeout or abort with the job workers' group kill (SIGTERM, then
- * SIGKILL, escalating even after the root exits), then destroys its pipes after a bounded drain:
- * a descendant that left the group can still hold stdout, and close would never come.
- */
-export async function terminateHelper(
-  child: ChildProcess,
-  deps = helperGroupDeps(child)
-): Promise<void> {
-  if (child.pid) {
-    await killProcessGroup({ pid: child.pid, startTime: HELPER_ROOT }, deps).catch(() => {
+/** Bound cleanup even if the process snapshot stalls or a descendant keeps stdout open. */
+export async function terminateHelper(child: ChildProcess, deps?: GroupKillDeps): Promise<void> {
+  if (process.platform === 'win32' && !deps) {
+    const start = directStarts.get(child);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      if (start) {
+        await Promise.race([
+          start.then(startTime =>
+            killTree({ pid: child.pid!, startTime: startTime ?? '' }, [], child)
+          ),
+          new Promise<void>(resolve => {
+            timer = setTimeout(resolve, KILL_TIMEOUT_MS);
+          }),
+        ]);
+      }
+    } catch {
+      // Still terminate the root by handle.
+    } finally {
+      clearTimeout(timer);
+      try {
+        child.kill();
+      } catch {
+        /* Already gone. */
+      }
+    }
+  } else if (child.pid) {
+    await killProcessGroup(
+      { pid: child.pid, startTime: HELPER_ROOT },
+      deps ?? helperGroupDeps(child)
+    ).catch(() => {
       try {
         child.kill('SIGKILL');
       } catch {
@@ -272,74 +286,44 @@ export function runCommandBuffer(
   args: string[],
   cwd?: string,
   timeoutMs = 30000,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  trackTree = true
 ): Promise<Buffer> {
   return new Promise((resolveResult, reject) => {
-    // Short-lived checks (--version, usage, power, git) also go through the launcher on Windows:
-    // it creates the child with CREATE_NO_WINDOW, so no console tab appears even when this server
-    // has no console of its own (Windows Terminal as the default terminal).
+    const child = safeSpawn(
+      exe,
+      args,
+      { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] },
+      true,
+      trackTree
+    );
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
-    let settled = false;
     let timedOut = false;
-    let child!: ChildProcess;
-    const settle = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn();
-    };
     const timer = setTimeout(() => {
       timedOut = true;
-      if (process.platform === 'win32') {
-        child.kill();
-        settle(() => reject(new Error(`${exe} timed out`)));
-        return;
-      }
-      void terminateHelper(child).then(() => settle(() => reject(new Error(`${exe} timed out`))));
+      void terminateHelper(child).then(() => reject(new Error(`${exe} timed out`)), reject);
     }, timeoutMs);
-    const start = (wrapJob: boolean) => {
-      try {
-        child = safeSpawn(
-          exe,
-          args,
-          { cwd, ...(env ? { env } : {}), stdio: ['ignore', 'pipe', 'pipe'] },
-          wrapJob
+    child.on('error', error => {
+      clearTimeout(timer);
+      if (!timedOut) reject(error);
+    });
+    child.stdout?.on('data', (data: Buffer) => stdout.push(data));
+    child.stderr?.on('data', (data: Buffer) => stderr.push(data));
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (timedOut) return;
+      if (code === 0) resolveResult(Buffer.concat(stdout));
+      else
+        reject(
+          Object.assign(
+            new Error(
+              `${exe} exited ${code}: ${Buffer.concat(stderr).toString('utf8') || Buffer.concat(stdout).toString('utf8')}`
+            ),
+            { exitCode: code }
+          )
         );
-      } catch (error) {
-        settle(() => reject(error));
-        return;
-      }
-      const current = child;
-      current.on('error', error => {
-        // A refused launcher never fails the check: run it again without the launcher.
-        if (wrapJob && launcherRefused(current)) start(false);
-        else settle(() => reject(error));
-      });
-      current.stdout?.on('data', (data: Buffer) => {
-        stdout.push(data);
-      });
-      current.stderr?.on('data', (data: Buffer) => {
-        stderr.push(data);
-      });
-      current.on('close', code => {
-        if (current !== child) return;
-        settle(() => {
-          if (timedOut) reject(new Error(`${exe} timed out`));
-          else if (code === 0) resolveResult(Buffer.concat(stdout));
-          else
-            reject(
-              Object.assign(
-                new Error(
-                  `${exe} exited ${code}: ${Buffer.concat(stderr).toString('utf8') || Buffer.concat(stdout).toString('utf8')}`
-                ),
-                { exitCode: code }
-              )
-            );
-        });
-      });
-    };
-    start(process.platform === 'win32');
+    });
   });
 }
 
@@ -361,13 +345,20 @@ export function systemBinary(name: string): string {
     : join(system, name);
 }
 
-const powershell = (script: string) =>
-  runCommand(
-    systemBinary('powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    undefined,
-    15000
-  );
+// The commands used to inspect and kill a tree cannot recursively inspect themselves.
+const treeCommand = (name: string, args: string[], timeoutMs?: number) =>
+  runCommandBuffer(systemBinary(name), args, undefined, timeoutMs, undefined, false);
+
+const powershell = async (script: string) =>
+  (
+    await treeCommand(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      15000
+    )
+  )
+    .toString('utf8')
+    .trimEnd();
 
 export async function processStartTime(pid: number): Promise<string | undefined> {
   if (!Number.isInteger(pid) || pid < 1) return undefined;
@@ -580,7 +571,7 @@ export async function killTree(
         batch = liveIn(now, batch);
         if (!batch.length) continue;
       }
-      await runCommand(systemBinary('taskkill.exe'), [
+      await treeCommand('taskkill.exe', [
         ...batch.flatMap(t => ['/PID', String(t.pid)]),
         '/T',
         '/F',
@@ -876,9 +867,8 @@ export function startProcess(options: {
         options.onClosed?.();
         return;
       }
-      // A POSIX worker can leave a background child that no longer holds the pipes (redirected
-      // output). Closing alone would then finish the job while the group still runs, so end the
-      // group first, with the same bounded cleanup; a failure reports killFailed and keeps the slot.
+      // Redirected descendants can survive close. Only the launcher already owns their cleanup.
+      if (process.platform === 'win32' && child.pid && !launched.has(child)) beginTermination();
       if (process.platform === 'win32' || termination) {
         void complete();
         return;
@@ -937,7 +927,7 @@ export function startProcess(options: {
         // Cleanup sees the provisional identity even if recording it fails.
         root = { pid: child.pid!, startTime: '' };
         options.onProvisional?.(root);
-        let startTime = await processStartTime(child.pid!);
+        let startTime = await (directStarts.get(child) ?? processStartTime(child.pid!));
         if (!startTime && child.exitCode === null && child.signalCode === null)
           startTime = await processStartTime(child.pid!);
         // A slow lookup can outlast the cleanup deadline; a job already reported done must not be

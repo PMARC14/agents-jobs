@@ -23,6 +23,7 @@ function fakeSpawn(
   mock.method(childProcess, 'spawn', (_command: string, _args: string[], options: SpawnOptions) => {
     const child = new EventEmitter() as ChildProcess;
     Object.assign(child, {
+      pid: process.platform === 'win32' ? -1 : undefined,
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       stdin: new PassThrough(),
