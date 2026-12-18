@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Connector, JobEvent, JobSpec } from '../../jobs/connector.js';
+import { JobError } from '../../jobs/errors.js';
 import { startupUsageIntervals } from '../../jobs/config.js';
 import { atomicWrite } from '../../jobs/store.js';
 import { mkdirPrivate } from '../../jobs/private-fs.js';
@@ -87,14 +88,17 @@ export class ClaudeConnector implements Connector {
   normalizeOptions({ model = this.defaultModel, effort }: Pick<JobSpec, 'model' | 'effort'>) {
     // The CLI owns the alias list (opusplan, sonnet[1m], new aliases, provider IDs); this only keeps the value one plain token that cannot be read as a flag.
     if (!MODEL_PATTERN.test(model))
-      throw new Error(
+      throw new JobError(
+        'invalid_arguments',
         `claude does not support model: ${model}. Use an alias such as ${MODEL_ALIASES.join(', ')} (optionally with a suffix like [1m]) or a full model ID.`
       );
     if (FOREIGN_MODEL_PATTERN.test(model))
-      throw new Error(
+      throw new JobError(
+        'invalid_arguments',
         `claude cannot run ${model}; omit model or use opus/sonnet/haiku or a claude-* id`
       );
-    if (effort === 'ultra') throw new Error('claude does not support effort: ultra');
+    if (effort === 'ultra')
+      throw new JobError('invalid_arguments', 'claude does not support effort: ultra');
     return { model, effort };
   }
 
@@ -108,7 +112,10 @@ export class ClaudeConnector implements Connector {
       job.approvals === 'on-request' &&
       !(Number.isFinite(job.approvalTimeoutMin ?? 30) && (job.approvalTimeoutMin ?? 30) > 0)
     )
-      throw new Error('approvalTimeoutMin must be a positive number of minutes');
+      throw new JobError(
+        'invalid_arguments',
+        'approvalTimeoutMin must be a positive number of minutes'
+      );
   }
 
   isNoise(line: string): boolean {

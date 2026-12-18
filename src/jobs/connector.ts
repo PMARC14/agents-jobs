@@ -123,6 +123,8 @@ export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   handoffFrom?: string;
   /** The worker job whose nested `agents` server launched this one. */
   parentJobId?: string;
+  /** Launch preset the job started from; follow-ups and retries keep the name but never reapply it. */
+  preset?: string;
   /** Set at settle when a worktree job changed the main checkout; a warning, not a failure. */
   worktreeEscape?: { changed: string[]; headMoved: boolean };
 }

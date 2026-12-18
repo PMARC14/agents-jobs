@@ -2982,3 +2982,41 @@ test('selectFeedback counts dropped only for new untrusted items, not already-de
   // Already-delivered items from bob and alice must NOT inflate dropped; only the 3 undelivered untrusted items count.
   assert.equal(second.dropped, 3);
 });
+
+test('a PR feedback follow-up inherits preset, settings and category like an agent_message follow-up', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    // As the launch tool passes a merged preset to start().
+    const parent = await manager.start({
+      prompt: 'done',
+      cwd: f.home,
+      preset: 'review',
+      promptPrefix: 'Review only.',
+      category: 'review',
+      effort: 'high',
+      timeoutMin: 45,
+      stallTimeoutMin: 5,
+    });
+    await until(() => manager.store.get(parent.jobId).state === 'completed');
+    const viaPr = (await manager.prFeedback({ jobId: parent.jobId, pr: URL, gh: fakeGh() })) as any;
+    assert.equal(viaPr.state, 'resumed');
+    await until(() => manager.store.get(viaPr.jobId).state === 'completed');
+    const viaMessage = (await manager.message(parent.jobId, 'More')) as any;
+    const inherited = (result: any) => {
+      const job = manager.store.get(result.jobId);
+      return { preset: job.preset, category: job.usage?.category, settings: result.settings };
+    };
+    assert.deepEqual(inherited(viaPr), inherited(viaMessage));
+    assert.equal(viaPr.preset, 'review');
+    assert.equal(inherited(viaPr).category, 'review');
+    assert.equal(viaPr.settings.effort, 'high');
+    assert.equal(viaPr.settings.timeoutMin, 45);
+    assert.equal(viaPr.settings.stallTimeoutMin, 5);
+    assert.doesNotMatch(manager.store.read(viaPr.jobId, 'prompt'), /Review only\./);
+    await until(() => manager.store.get(viaMessage.jobId).state === 'completed');
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});

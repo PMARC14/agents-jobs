@@ -795,7 +795,7 @@ export function registerMcpTasks(
       }
       const tool = registry.find(tool => tool.name === name)!;
       try {
-        tool.checkArgs?.(args);
+        if (tool.prepareArgs) args = tool.prepareArgs(args);
       } catch (error) {
         throw new McpError(
           ErrorCode.InvalidParams,
@@ -871,6 +871,7 @@ export function registerMcpTasks(
         ...(meta ? { _meta: meta } : {}),
         ...(context.advisory ? { advisory: context.advisory } : {}),
         ...(context.capabilities ? { capabilities: context.capabilities } : {}),
+        ...(context.preset ? { preset: context.preset, settings: context.settings } : {}),
         ...(context.warning ? { warning: context.warning } : {}),
       };
     },

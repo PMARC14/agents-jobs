@@ -25,3 +25,11 @@ test('every registered tool is named in the README and the server reference', ()
     assert.ok(docs.includes(`\`${generic}\``), `docs/agents-jobs.md does not name ${generic}`);
   }
 });
+
+test('the launch settings document the preset option and its three examples', () => {
+  const docs = readFileSync(resolve('docs/agents-jobs.md'), 'utf8');
+  assert.match(docs, /^\| `preset` +\|/m);
+  assert.match(docs, /^### Presets$/m);
+  for (const name of ['explore', 'implement', 'review'])
+    assert.match(docs, new RegExp(`"${name}": \\{ "mode"`));
+});
