@@ -71,7 +71,10 @@ export const jobManagers = Object.fromEntries(
 export function validateOptions(entry: ConnectorEntry, args: Record<string, unknown>) {
   for (const [option, values] of Object.entries(entry.unsupported)) {
     if (values.includes(args[option]))
-      throw new Error(`${entry.id} does not support ${option}: ${String(args[option])}`);
+      throw new JobError(
+        'invalid_arguments',
+        `${entry.id} does not support ${option}: ${String(args[option])}`
+      );
   }
 }
 export function managerForJob(jobId?: string) {

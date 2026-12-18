@@ -148,7 +148,34 @@ export interface StartOptions {
   readableJobs?: string[];
   /** The worker job launching this one (a nested server's AGENT_JOB_ID); dropped when unknown. */
   parentJobId?: string;
+  /** Launch preset already merged into these options; recorded on the job. */
+  preset?: string;
+  /** The preset's prompt prefix: placed after any hand-off and before the prompt. */
+  promptPrefix?: string;
 }
+
+/** A preset job's resolved launch settings, shown in the launch result and agent_status. */
+const presetView = (job: JobMeta) =>
+  job.preset
+    ? {
+        preset: job.preset,
+        settings: {
+          mode: job.mode,
+          model: job.model,
+          effort: job.effort,
+          worktree: !!job.worktree,
+          commits: !!job.commits,
+          approvals: job.approvals,
+          approvalTimeoutMin: job.approvalTimeoutMin,
+          timeoutMin: job.timeoutMin,
+          stallTimeoutMin: job.stallTimeoutMin,
+          onStall: job.onStall,
+          verify: job.verifyCommand,
+          verifyTimeoutMin: job.verifyTimeoutMin,
+          category: job.usage?.category,
+        },
+      }
+    : {};
 
 const sleep = (ms: number) => new Promise(resolveResult => setTimeout(resolveResult, ms));
 let gitBash: Promise<string | undefined> | undefined;
@@ -618,6 +645,7 @@ export class JobManager {
           model: existing.model,
           effort: existing.effort,
           capabilities: this.capabilities(existing),
+          ...presetView(existing),
           warning: this.launchWarning(existing),
         };
     }
@@ -627,6 +655,7 @@ export class JobManager {
     if ((options.prompt === undefined) === (options.promptFile === undefined))
       throw new Error('Provide exactly one of prompt or promptFile');
     let prompt = options.prompt ?? readFileSync(options.promptFile!, 'utf8');
+    if (options.promptPrefix) prompt = `${options.promptPrefix}\n\n${prompt}`;
     let handoffFrom: string | undefined;
     let initialHandoffState: JobState | undefined;
     let resumeSession = options.resumeSession;
@@ -662,36 +691,37 @@ export class JobManager {
     }
     const timeoutMin = options.timeoutMin ?? 120;
     if (!Number.isFinite(timeoutMin) || timeoutMin <= 0)
-      throw new Error('timeoutMin must be positive');
+      throw new JobError('invalid_arguments', 'timeoutMin must be positive');
     if (options.verify !== undefined && !options.verify.trim())
-      throw new Error('verify requires a non-empty command');
+      throw new JobError('invalid_arguments', 'verify requires a non-empty command');
     if (options.verify !== undefined && !VERIFY_MODES.includes(options.mode ?? 'read'))
-      throw new Error(VERIFY_MODE_ERROR);
+      throw new JobError('invalid_arguments', VERIFY_MODE_ERROR);
     if (
       options.verifyTimeoutMin !== undefined &&
       (!Number.isFinite(options.verifyTimeoutMin) || options.verifyTimeoutMin <= 0)
     )
-      throw new Error('verifyTimeoutMin must be positive');
+      throw new JobError('invalid_arguments', 'verifyTimeoutMin must be positive');
     if (
       !Number.isFinite(options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) ||
       (options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) < 0
     )
-      throw new Error('stallTimeoutMin must be non-negative');
+      throw new JobError('invalid_arguments', 'stallTimeoutMin must be non-negative');
     for (const [option, values] of Object.entries(this.connector.unsupportedOptions ?? {})) {
       if (values.includes((options as any)[option]))
-        throw new Error(
+        throw new JobError(
+          'invalid_arguments',
           `${this.connector.id} does not support ${option}: ${String((options as any)[option])}`
         );
     }
     if (options.transport !== undefined && !['exec', 'app-server'].includes(options.transport))
-      throw new Error('Unknown job transport');
+      throw new JobError('invalid_arguments', 'Unknown job transport');
     if (options.approvals !== undefined && !['never', 'on-request'].includes(options.approvals))
-      throw new Error('approvals must be never or on-request');
+      throw new JobError('invalid_arguments', 'approvals must be never or on-request');
     if (
       !Number.isFinite(options.approvalTimeoutMin ?? 30) ||
       (options.approvalTimeoutMin ?? 30) <= 0
     )
-      throw new Error('approvalTimeoutMin must be positive');
+      throw new JobError('invalid_arguments', 'approvalTimeoutMin must be positive');
     return withLock(this.config.home, async () => {
       if (options.idempotencyKey && !followUpOf) {
         const existing = this.store
@@ -710,6 +740,7 @@ export class JobManager {
             model: existing.model,
             effort: existing.effort,
             capabilities: this.capabilities(existing),
+            ...presetView(existing),
             warning: this.launchWarning(existing),
           };
       }
@@ -737,7 +768,7 @@ export class JobManager {
         this.assertSendable(original!);
         // Checked before any worktree exists, so a rejected resume leaves nothing behind.
         if (original!.verifyCommand && !VERIFY_MODES.includes(options.mode ?? original!.mode))
-          throw new Error(VERIFY_MODE_ERROR);
+          throw new JobError('invalid_arguments', VERIFY_MODE_ERROR);
       } else if (handoffSourceId) {
         const from = this.store.get(handoffSourceId);
         this.assertHandoffSource(from);
@@ -788,6 +819,7 @@ export class JobManager {
         commits: options.commits || undefined,
         readableJobs,
         parentJobId,
+        ...(options.preset ? { preset: options.preset } : {}),
         originalCwd: resolve(options.cwd),
         finalPath: this.store.path(id, 'final'),
         state: 'queued',
@@ -852,8 +884,14 @@ export class JobManager {
             followUpOf,
             readableJobs: readableJobs ?? original.readableJobs,
             parentJobId: original.parentJobId,
+            preset: original.preset,
           };
-          meta.usage = stampUsage(this.config.home, this.usagePools, meta, options.category);
+          meta.usage = stampUsage(
+            this.config.home,
+            this.usagePools,
+            meta,
+            options.category ?? original.usage?.category
+          );
           internal.beforeFollowUpCreate?.(id, original, meta);
           this.store.create(meta, prompt);
           internal.afterFollowUpCreate?.(id, original, meta);
@@ -900,6 +938,7 @@ export class JobManager {
         model: meta.model,
         effort: meta.effort,
         capabilities: this.capabilities(meta),
+        ...presetView(meta),
         warning:
           [worktree?.warning, this.launchWarning(meta)].filter(Boolean).join(' ') || undefined,
         ...(schedule ? { advisory: schedule } : {}),
@@ -1102,6 +1141,7 @@ export class JobManager {
       model: result.model,
       effort: result.effort,
       followUpOf: jobId,
+      ...presetView(this.store.get(result.jobId)),
       ...(result.warning ? { warning: result.warning } : {}),
     };
   }
@@ -3145,6 +3185,7 @@ export class JobManager {
       worktree: job.worktree?.path,
       ...(job.parentJobId ? { parentJobId: job.parentJobId } : {}),
       ...(job.readableJobs?.length ? { readableJobs: job.readableJobs } : {}),
+      ...presetView(job),
       ...(children.length
         ? {
             children,
@@ -3564,6 +3605,7 @@ export class JobManager {
         model: meta.model,
         effort: meta.effort,
         capabilities: this.capabilities(meta),
+        ...presetView(meta),
         warning: this.launchWarning(meta),
       };
     });
@@ -4213,6 +4255,7 @@ export class JobManager {
         url: ref.url,
         jobId: resumed.jobId,
         followUpOf: targetId,
+        ...presetView(this.store.get(resumed.jobId)),
         rounds: priorRecord.rounds,
         maxRounds,
         reviews: plan.delivered.reviews.length,

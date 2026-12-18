@@ -16,6 +16,6 @@ Planned and open work for `agents-jobs`. Behavior lives in the [server reference
 
 ## Next work
 
-1. **Features:** role presets. The PR feedback loop (`agent_pr_feedback`), viewing rights (read-only clients, worker review grants), parent/child jobs and the read-only job viewer (MCP App and `exportHtml`) are done. The viewer has run only in a fake host; try it in Claude Desktop, VS Code and Antigravity. The read-only patch viewer is done for saved patches (`agent_read` `stat` and `file`); a live preview of uncollected worktrees is not planned, because `git diff` rewrites the job's index even with `--no-optional-locks`.
+1. **Features:** none planned. Role presets, the PR feedback loop (`agent_pr_feedback`), viewing rights (read-only clients, worker review grants), parent/child jobs and the read-only job viewer (MCP App and `exportHtml`) are done. The viewer has run only in a fake host; try it in Claude Desktop, VS Code and Antigravity. Presets v1 has no hot reload, no presets on `agent_message` or `agent_retry`, and no models from `models.json` categories. The read-only patch viewer is done for saved patches (`agent_read` `stat` and `file`); a live preview of uncollected worktrees is not planned, because `git diff` rewrites the job's index even with `--no-optional-locks`.
 
 Not planned: one `JobManager` per machine, unless per-connector state causes a bug.

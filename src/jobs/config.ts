@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { loadPresets, type Preset } from './presets.js';
 
 export interface JobsConfig {
   home: string;
@@ -28,6 +29,10 @@ export interface JobsConfig {
     maxRounds?: number;
     hosts?: string[];
   };
+  /** Valid named launch presets from config.json `presets`; invalid ones are dropped. */
+  presets?: Record<string, Preset>;
+  /** Why presets were dropped at startup; reported in health.issues. */
+  presetIssues?: string[];
   connectors: Record<
     string,
     {
@@ -183,6 +188,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
       ...(obj.hosts ? { hosts: (obj.hosts as string[]).map(h => h.trim().toLowerCase()) } : {}),
     };
   }
+  const { presets, issues: presetIssues } = loadPresets(config.presets);
   return {
     home,
     maxJobs,
@@ -196,6 +202,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
     usage: config.usage,
     workerEnv,
     prFeedback,
+    presets,
+    presetIssues,
   };
 }
 

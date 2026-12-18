@@ -101,6 +101,7 @@ export async function buildHealthStatus(
   if (!enabled.length) issues.push('no connector enabled');
   const launcher = jobWrapperIssue();
   if (launcher) issues.push(launcher);
+  issues.push(...(config.presetIssues ?? []));
   const launchable = enabled.filter(report => report.launchable).length;
   // An enabled connector whose CLI is missing counts as not in use. Any other non-ready enabled connector degrades.
   const broken = enabled.some(report => report.state !== 'ready' && report.state !== 'cli_missing');

@@ -528,3 +528,29 @@ test('simultaneous task follows return acknowledgements when only one claims the
     f.cleanup();
   }
 });
+
+test('a launch tool exposes configured presets in its schema and prepares arguments before parsing', async () => {
+  const f = fixture();
+  try {
+    const { loadPresets } = await import('../jobs/presets.js');
+    const { toJSONSchema } = await import('zod');
+    const manager = new JobManager(fakeConnector(f.script), {
+      ...f.config,
+      ...loadPresets({ explore: { mode: 'read' }, implement: { mode: 'trusted' } }),
+    });
+    const registry: JobTool[] = [];
+    registerJobTools(registry, 'codex', manager);
+    const agent = registry.find(tool => tool.name === 'codex_agent')!;
+    const schema = toJSONSchema(agent.zodSchema, { io: 'input' }) as any;
+    assert.deepEqual(schema.properties.preset.enum, ['explore', 'implement']);
+    assert.equal((agent as any).checkArgs, undefined);
+    assert.equal(
+      (agent.prepareArgs!({ cwd: f.home, prompt: 'p', preset: 'implement' }) as any).mode,
+      'trusted'
+    );
+    for (const tool of registry.filter(tool => tool !== agent))
+      assert.equal(tool.prepareArgs, undefined, tool.name);
+  } finally {
+    f.cleanup();
+  }
+});

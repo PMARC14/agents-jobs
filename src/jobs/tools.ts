@@ -5,6 +5,7 @@ import { exportPatchHtml } from './viewer-page.js';
 
 type ToolSchema = z.ZodType<Record<string, any>>;
 import { JobManager, MAX_READABLE_JOBS, type StartOptions } from './manager.js';
+import { EFFORTS, applyPreset } from './presets.js';
 
 // Structural registry contract keeps this directory independent of either fork.
 export interface JobTool {
@@ -12,8 +13,8 @@ export interface JobTool {
   title?: string;
   description: string;
   zodSchema: ToolSchema;
-  /** Checks raw arguments before the schema strips unknown keys (servers call it before parsing). */
-  checkArgs?(args: unknown): void;
+  /** Checks and completes raw arguments before the schema strips unknown keys. Servers call it before parsing; a direct `execute` caller passing a preset must call it first. */
+  prepareArgs?(args: unknown): unknown;
   execute(args: any, onProgress?: (message: string) => void, signal?: AbortSignal): Promise<string>;
 }
 
@@ -28,7 +29,6 @@ const waitField = z
     'Clients without MCP Tasks only (Tasks clients always get a task, which never blocks). true blocks until the next stop, pause, question or approval; false or omitted returns at once with jobId and state, then poll with agent_follow or agent_status. Omitted uses the server default (config defaultWait or AGENTS_JOBS_WAIT, otherwise false).'
   );
 
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 const EFFORT_NOTE =
   'Reasoning effort; the accepted values depend on the connector (a connector rejects values it does not support).';
 
@@ -73,6 +73,49 @@ export function registerJobTools(
         `${connector.id} does not support transport: ${String(value)}`
       );
   };
+  const presets = manager.config?.presets ?? {};
+  const presetNames = Object.keys(presets);
+  /** Prefixes an argument error of a preset launch with the preset's name; other failures pass unchanged. */
+  const blame = (preset: unknown, error: unknown) => {
+    if (preset !== undefined && error instanceof JobError && error.reason === 'invalid_arguments')
+      error.message = `preset ${String(preset)}: ${error.message}`;
+    return error;
+  };
+  /**
+   * Runs before parsing on every server path. Without a preset it only checks transport. With one, the
+   * preset fills the options left unset, then the merged launch is checked (schema, transport,
+   * connector options) with errors attributed to the preset. Idempotent.
+   */
+  const prepareLaunch = (args: unknown) => {
+    const raw = args && typeof args === 'object' ? (args as Record<string, unknown>) : undefined;
+    if (raw?.preset === undefined) {
+      checkTransport(args);
+      return args;
+    }
+    const name = raw.preset;
+    if (typeof name !== 'string' || !Object.hasOwn(presets, name))
+      throw new JobError(
+        'invalid_arguments',
+        `Unknown preset: ${String(name)}${presetNames.length ? ` (configured: ${presetNames.join(', ')})` : ' (none configured)'}`
+      );
+    const merged = applyPreset(raw, presets[name], connector.id);
+    try {
+      const parsed = launchSchema.safeParse(merged);
+      if (!parsed.success)
+        throw new JobError(
+          'invalid_arguments',
+          parsed.error.issues
+            .map(issue => (issue.path.length ? `${issue.path.join('.')}: ` : '') + issue.message)
+            .join(', ')
+        );
+      checkTransport(merged);
+      options.validate?.(parsed.data);
+    } catch (error) {
+      throw blame(name, error);
+    }
+    return merged;
+  };
+  let launchSchema: ToolSchema;
   const jobId = z
     .string()
     .min(1)
@@ -91,6 +134,7 @@ export function registerJobTools(
     ) => Promise<unknown>
   ) => {
     if (name !== 'agent' && registry.some(tool => tool.name === name)) return;
+    if (name === 'agent') launchSchema = schema;
     // The launch schema is per connector; every other tool shares one schema across connectors.
     if (name !== 'agent') {
       // agent_retry's connector enum depends on the registered connectors, so key it by them.
@@ -106,11 +150,14 @@ export function registerJobTools(
       title: name === 'agent' ? `${label} agent` : `Agent: ${name.slice('agent_'.length)}`,
       description,
       zodSchema: schema,
-      ...(name === 'agent' ? { checkArgs: checkTransport } : {}),
+      ...(name === 'agent' ? { prepareArgs: prepareLaunch } : {}),
       execute: async (args, onProgress, signal) => {
         const parsed = schema.parse(args);
-        if (name === 'agent') checkTransport(args);
-        if (name === 'agent') options.validate?.(parsed);
+        // A preset launch was checked by prepareArgs, which every server path calls before parsing.
+        if (name === 'agent' && parsed.preset === undefined) {
+          checkTransport(args);
+          options.validate?.(parsed);
+        }
         let selected =
           name === 'agent'
             ? manager
@@ -257,6 +304,16 @@ export function registerJobTools(
           .positive()
           .default(120)
           .describe('Wall-clock limit in minutes; timeout kills the whole process tree.'),
+        ...(presetNames.length
+          ? {
+              preset: z
+                .enum(presetNames as [string, ...string[]])
+                .optional()
+                .describe(
+                  'Named launch preset from config.json presets; it fills the options this call leaves unset. Explicit arguments win.'
+                ),
+            }
+          : {}),
         readableJobs: z
           .array(z.string().regex(/^[a-zA-Z0-9-]{1,128}$/, 'Invalid jobId'))
           .max(MAX_READABLE_JOBS)
@@ -268,11 +325,18 @@ export function registerJobTools(
       .refine(args => (args.prompt === undefined) !== (args.promptFile === undefined), {
         message: 'Provide exactly one of prompt or promptFile',
       }),
-    (manager, args) =>
-      manager.start({
-        ...args,
-        ...(options.parentJobId ? { parentJobId: options.parentJobId } : {}),
-      } as StartOptions)
+    async (manager, args) => {
+      const promptPrefix = args.preset ? presets[args.preset]?.promptPrefix : undefined;
+      try {
+        return await manager.start({
+          ...args,
+          ...(promptPrefix ? { promptPrefix } : {}),
+          ...(options.parentJobId ? { parentJobId: options.parentJobId } : {}),
+        } as StartOptions);
+      } catch (error) {
+        throw blame(args.preset, error);
+      }
+    }
   );
   add(
     'agent_status',

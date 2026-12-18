@@ -16,8 +16,8 @@ export interface UnifiedTool {
   title?: string;
   description: string;
   zodSchema: ZodType<ToolArguments>;
-  /** Checks raw arguments before the schema strips unknown keys. */
-  checkArgs?(args: unknown): void;
+  /** Checks and completes raw arguments (for example a launch preset) before the schema parses them. */
+  prepareArgs?(args: unknown): unknown;
   annotations?: ToolAnnotations;
   execution?: { taskSupport: 'optional' | 'required' | 'forbidden' };
   outputSchema?: {
@@ -78,8 +78,7 @@ export async function executeTool(
     throw new JobError('unknown_tool', `Unknown tool: ${toolName}`);
   }
   try {
-    tool.checkArgs?.(args);
-    const validatedArgs = tool.zodSchema.parse(args);
+    const validatedArgs = tool.zodSchema.parse(tool.prepareArgs ? tool.prepareArgs(args) : args);
     return tool.execute(validatedArgs, onProgress, signal, meta);
   } catch (error) {
     if (error instanceof ZodError) {
