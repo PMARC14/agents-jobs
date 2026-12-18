@@ -110,3 +110,10 @@ export async function until(
     await new Promise(resolveResult => setTimeout(resolveResult, 50));
   }
 }
+
+export function jobObjectSkip(): string | false {
+  if (process.platform !== 'win32') return 'Windows only';
+  if (process.env.AGENTS_JOBS_NO_JOBOBJECT === '1')
+    return process.env.AGENTS_JOBS_JOBOBJECT_SKIP ?? 'AGENTS_JOBS_NO_JOBOBJECT=1';
+  return false;
+}

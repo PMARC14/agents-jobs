@@ -1,9 +1,9 @@
 import spawn from 'cross-spawn';
 import { spawnStats } from './spawn-stats.js';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 /** CreateProcess flags. CREATE_NO_WINDOW (0x08000000) means no grandchild ever gets a visible console
  * (Windows Terminal tab). The launcher creates the child inside its job (PROC_THREAD_ATTRIBUTE_JOB_LIST
@@ -119,6 +119,66 @@ class JobWrap {
 
 let cached: string | null | undefined;
 let warned = false;
+let blocked: { until: number; id: string } | undefined;
+export const jobWrapperHash = () =>
+  createHash('sha256').update(JOB_WRAPPER_SOURCE).digest('hex').slice(0, 8);
+export function jobWrapperDir(dir = process.env.AGENTS_JOBS_JOBWRAP_DIR) {
+  const home = process.env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs');
+  return resolve(dir || join(home, 'bin'));
+}
+const marker = (exe: string) => exe.replace(/\.exe$/i, '.blocked');
+const day = 86400000;
+
+export function resetJobWrapperCache() {
+  cached = blocked = undefined;
+  warned = false;
+}
+
+export const jobWrapperIssue = () =>
+  blocked ? 'Windows refused the Job Object launcher. Cleanup runs on cancel only.' : undefined;
+
+function discard(path: string) {
+  try {
+    fs.rmSync(path, { force: true });
+  } catch {
+    /* Best effort. */
+  }
+}
+
+const identity = (exe: string) => {
+  const stat = fs.statSync(exe, { throwIfNoEntry: false });
+  return stat ? `${stat.size}:${stat.mtimeMs}` : '';
+};
+
+function available(exe: string) {
+  if (blocked) {
+    const remaining = blocked.until - Date.now();
+    if (remaining > 0 && remaining <= day && blocked.id && blocked.id === identity(exe))
+      return undefined;
+    blocked = undefined;
+    discard(marker(exe));
+  }
+  return exe;
+}
+
+/** How Windows reports a policy refusal (UNKNOWN) or a denied executable (EPERM). */
+export const isRefusal = (error: unknown) =>
+  ['UNKNOWN', 'EPERM'].includes(String((error as NodeJS.ErrnoException)?.code));
+
+/** Remembers for a day that Windows refused this launcher file. */
+export function recordRefusal(exe: string, error: unknown) {
+  const { code } = error as NodeJS.ErrnoException;
+  spawnStats.count++;
+  const temp = `${marker(exe)}.${randomBytes(8).toString('hex')}.tmp`;
+  try {
+    blocked = { until: Date.now() + day, id: identity(exe) };
+    fs.writeFileSync(temp, JSON.stringify({ ...blocked, code }));
+    fs.renameSync(temp, marker(exe));
+  } catch {
+    discard(temp);
+  }
+  console.warn(`agents-jobs: ${jobWrapperIssue() ?? 'Launcher unavailable'} (${code})`);
+}
 
 /** The optional arguments make compiler failure testable without changing the machine. */
 export function jobWrapper(
@@ -127,35 +187,27 @@ export function jobWrapper(
   if (process.platform !== 'win32' || process.env.AGENTS_JOBS_NO_JOBOBJECT === '1')
     return undefined;
   const custom = options.compiler !== undefined || options.cacheDir !== undefined;
-  if (!custom && cached !== undefined && (cached === null || existsSync(cached)))
-    return cached ?? undefined;
-  const hash = createHash('sha256').update(JOB_WRAPPER_SOURCE).digest('hex').slice(0, 8);
-  const dir =
-    options.cacheDir ??
-    join(process.env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'), 'bin');
+  if (!custom && cached !== undefined && (cached === null || fs.existsSync(cached)))
+    return cached ? available(cached) : undefined;
+  const hash = jobWrapperHash();
+  const dir = jobWrapperDir(options.cacheDir);
   const target = join(dir, `jobwrap-${hash}.exe`);
   let result: string | undefined;
   let source: string | undefined;
   let output: string | undefined;
   try {
-    if (!existsSync(target)) {
+    if (!fs.existsSync(target)) {
       const compiler =
         options.compiler ??
-        join(
-          process.env.WINDIR || 'C:\\Windows',
-          'Microsoft.NET',
-          'Framework64',
-          'v4.0.30319',
-          'csc.exe'
-        );
-      mkdirSync(dir, { recursive: true });
+        join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
+      fs.mkdirSync(dir, { recursive: true });
       const temporary = join(
         dir,
         `jobwrap-${hash}-${process.pid}-${randomBytes(8).toString('hex')}`
       );
       source = `${temporary}.cs`;
       output = `${temporary}.exe`;
-      writeFileSync(source, JOB_WRAPPER_SOURCE);
+      fs.writeFileSync(source, JOB_WRAPPER_SOURCE);
       spawnStats.count++;
       const compilation = spawn.sync(
         compiler,
@@ -170,9 +222,12 @@ export function jobWrapper(
             'compiler failed'
         );
       try {
-        renameSync(output, target);
-      } catch (error) {
-        if (!existsSync(target)) throw error;
+        fs.linkSync(output, target);
+      } catch {
+        if (!fs.existsSync(target)) {
+          // No hard links on this volume.
+          fs.renameSync(output, target);
+        }
       }
     }
     result = target;
@@ -183,17 +238,17 @@ export function jobWrapper(
       );
     warned = true;
   } finally {
-    try {
-      if (source) rmSync(source, { force: true });
-    } catch {
-      /* Best effort. */
-    }
-    try {
-      if (output) rmSync(output, { force: true });
-    } catch {
-      /* Best effort. */
-    }
+    if (source) discard(source);
+    if (output) discard(output);
   }
-  if (!custom) cached = result ?? null;
-  return result;
+  if (custom) return result;
+  cached = result ?? null;
+  blocked = undefined;
+  if (!result) return;
+  try {
+    blocked = JSON.parse(fs.readFileSync(marker(result), 'utf8'));
+  } catch {
+    /* No verdict. */
+  }
+  return available(result);
 }

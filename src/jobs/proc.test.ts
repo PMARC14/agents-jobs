@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { existsSync, writeFileSync, readFileSync } from 'node:fs';
-import { fixture, until } from './test-helpers.js';
+import { fixture, jobObjectSkip, until } from './test-helpers.js';
 import {
   startProcess,
   resolveCommand,
@@ -254,7 +254,7 @@ test('POSIX group kill reports kill-failed when a descendant keeps the group ali
 
 test(
   'Windows Job Object launcher forwards arguments, streams and exit code',
-  { skip: process.platform !== 'win32' },
+  { skip: jobObjectSkip() },
   async () => {
     const f = fixture();
     try {
@@ -285,7 +285,7 @@ test(
 
 test(
   'Windows Job Object launcher creates the child inside its job, with no suspended gap',
-  { skip: process.platform !== 'win32' },
+  { skip: jobObjectSkip() },
   () => {
     const wrapper = jobWrapper();
     assert.ok(wrapper, 'the Job Object launcher is available');
@@ -305,6 +305,9 @@ test(
   { skip: process.platform !== 'win32' },
   () => {
     const f = fixture();
+    // A fake compiler needs no real launcher, so this runs even when the run turned it off.
+    const noJob = process.env.AGENTS_JOBS_NO_JOBOBJECT;
+    delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
     try {
       const warnings: string[] = [];
       assert.equal(
@@ -318,6 +321,7 @@ test(
       assert.equal(warnings.length, 1);
       assert.match(warnings[0], /using process-tree cleanup/);
     } finally {
+      if (noJob !== undefined) process.env.AGENTS_JOBS_NO_JOBOBJECT = noJob;
       f.cleanup();
     }
   }
@@ -325,7 +329,7 @@ test(
 
 test(
   'Windows cancellation kills detached and orphaned Node descendants',
-  { skip: process.platform !== 'win32', timeout: 60000 },
+  { skip: jobObjectSkip(), timeout: 60000 },
   async () => {
     const f = fixture();
     const pidFile = join(f.home, 'pids');
@@ -552,12 +556,18 @@ for (const trigger of ['done', 'exit'] as const)
         exe: process.execPath,
         args: [
           '-e',
-          `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true, detached: process.platform === 'win32' }); console.log(p.pid); ${trigger === 'exit' ? `setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(exitGate)})) process.exit(0); }, 20);` : 'setInterval(() => {}, 1000);'}`,
+          `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true, detached: process.platform === 'win32' });
+          console.log(p.pid);
+          const timer = setInterval(() => {
+            if (!require('node:fs').existsSync(${JSON.stringify(exitGate)})) return;
+            clearInterval(timer);
+            ${trigger === 'exit' ? 'process.exit(0)' : 'console.log("done")'}
+          }, 20);`,
         ],
         ...(trigger === 'done'
           ? {
               stdin: '',
-              stdinPlan: () => (line: string) => (/^\d+$/.test(line) ? { done: true } : undefined),
+              stdinPlan: () => (line: string) => (line === 'done' ? { done: true } : undefined),
             }
           : {}),
         cwd: f.home,

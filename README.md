@@ -91,6 +91,7 @@ See [Execution modes](docs/agents-jobs.md#execution-modes) for what each mode al
 
 - [Tools, routing and configuration](docs/agents-jobs.md)
 - [Contribution and CI rules](CONTRIBUTING.md)
+- [Development cleanup](docs/development-cleanup.md)
 - [Security policy](SECURITY.md)
 - [Roadmap](ROADMAP.md)
 

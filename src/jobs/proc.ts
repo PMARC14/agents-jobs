@@ -12,7 +12,7 @@ import {
   type StdinAction,
   type StdinPlan,
 } from './stdin.js';
-import { jobWrapper } from './jobobject.js';
+import { isRefusal, jobWrapper, recordRefusal } from './jobobject.js';
 
 export class JobInputClosedError extends Error {
   readonly code = 'JOB_INPUT_CLOSED' as const;
@@ -128,9 +128,7 @@ function prepareSpawn(exe: string, args: string[], options: SpawnOptions, wrapJo
   spawnStats.count++;
   const wrapper = wrapJob ? jobWrapper() : undefined;
   if (wrapper) spawnStats.viaLauncher++;
-  return wrapper
-    ? { exe: wrapper, args: [command.exe, ...command.args], options: spawnArgs }
-    : { exe: command.exe, args: command.args, options: spawnArgs };
+  return { ...command, options: spawnArgs, wrapper };
 }
 
 export function safeSpawn(
@@ -139,8 +137,21 @@ export function safeSpawn(
   options: SpawnOptions,
   wrapJob = true
 ): ChildProcess {
-  const prepared = prepareSpawn(exe, args, options, wrapJob);
-  return spawn(prepared.exe, prepared.args, prepared.options);
+  const cmd = prepareSpawn(exe, args, options, wrapJob);
+  const { wrapper } = cmd;
+  const direct = () => spawn(cmd.exe, cmd.args, cmd.options);
+  if (!wrapper) return direct();
+  const wrapped = [cmd.exe, ...cmd.args];
+  try {
+    return spawn(wrapper, wrapped, cmd.options);
+  } catch (error) {
+    // Windows refuses an executable synchronously, before any process exists, so this cannot run the
+    // command twice. A direct launch that starts proves the launcher itself was refused.
+    if (!isRefusal(error)) throw error;
+    const child = direct();
+    if (child.pid) recordRefusal(wrapper, error);
+    return child;
+  }
 }
 
 /**
@@ -153,17 +164,17 @@ export function runCommandSync(
   options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}
 ): string | undefined {
   try {
-    const prepared = prepareSpawn(
-      exe,
-      args,
-      { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'] },
-      process.platform === 'win32'
-    );
-    const result = spawn.sync(prepared.exe, prepared.args, {
-      ...prepared.options,
-      encoding: 'utf8',
-      timeout: options.timeoutMs ?? 30000,
-    });
+    const { cwd, env, timeoutMs = 30000 } = options;
+    const cmd = prepareSpawn(exe, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }, true);
+    const opts = { ...cmd.options, encoding: 'utf8' as const, timeout: timeoutMs };
+    const direct = () => spawn.sync(cmd.exe, cmd.args, opts);
+    const wrapped = [cmd.exe, ...cmd.args];
+    let result = cmd.wrapper ? spawn.sync(cmd.wrapper, wrapped, opts) : direct();
+    if (cmd.wrapper && !result.pid && isRefusal(result.error)) {
+      const refusal = result.error;
+      result = direct();
+      if (result.pid) recordRefusal(cmd.wrapper, refusal);
+    }
     return result.status === 0 ? String(result.stdout) : undefined;
   } catch {
     return undefined;

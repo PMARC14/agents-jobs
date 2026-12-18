@@ -15,6 +15,7 @@ Changes since the fork:
 - Durable job store under `~/.agents-jobs` with a machine-wide lock, retention pruning and private file permissions.
 - Quota awareness: per-connector usage probes, a shared usage cache, launch caps and quota pauses that scope to the affected model group.
 - Windows hardening: Job Object launcher so cancel kills orphaned descendants, Git Bash for verification, and safe spawning of `.cmd` shims.
+- Windows retries a refused Job Object launcher directly once, reports the refusal in `health.issues` and caches it for a day. Direct launches have [limited process cleanup](docs/agents-jobs.md#windows-smart-app-control). `AGENTS_JOBS_JOBWRAP_DIR` moves the launcher folder. Tests share a launcher per run and remove their run folder on exit. See [development cleanup](docs/development-cleanup.md).
 - agy hooks and bridge installers (`scripts/install-agy-hooks.sh`, `scripts/install-agy-bridge.sh`) with uninstall support.
 - MCP tasks support, structured tool errors with stable reasons, and an optional `claude/channel` wake.
 - The server hides a client's own connector from its tool list.

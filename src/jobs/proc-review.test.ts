@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { fixture } from './test-helpers.js';
 import { fakeChild, flush } from './review-fakes.js';
 import { killTree, ownerAlive, startProcess } from './proc.js';
-import { jobWrapper } from './jobobject.js';
+import { jobWrapper, resetJobWrapperCache } from './jobobject.js';
 
 function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false) {
   const f = fixture();
@@ -248,6 +248,9 @@ test(
     const f = fixture();
     const previous = process.env.AGENTS_JOBS_NO_JOBOBJECT;
     const previousHome = process.env.AGENTS_JOBS_HOME;
+    const previousDir = process.env.AGENTS_JOBS_JOBWRAP_DIR;
+    delete process.env.AGENTS_JOBS_JOBWRAP_DIR;
+    resetJobWrapperCache();
     process.env.AGENTS_JOBS_HOME = f.home;
     delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
     let compilations = 0;
@@ -268,6 +271,8 @@ test(
     } finally {
       if (previousHome === undefined) delete process.env.AGENTS_JOBS_HOME;
       else process.env.AGENTS_JOBS_HOME = previousHome;
+      if (previousDir !== undefined) process.env.AGENTS_JOBS_JOBWRAP_DIR = previousDir;
+      resetJobWrapperCache();
       if (previous === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
       else process.env.AGENTS_JOBS_NO_JOBOBJECT = previous;
       t.mock.restoreAll();

@@ -1,3 +1,4 @@
+import { jobObjectSkip } from '../jobs/test-helpers.js';
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess, { ChildProcess, SpawnOptions } from 'child_process';
@@ -22,6 +23,7 @@ function fakeSpawn(
   mock.method(childProcess, 'spawn', (_command: string, _args: string[], options: SpawnOptions) => {
     const child = new EventEmitter() as ChildProcess;
     Object.assign(child, {
+      pid: process.platform === 'win32' ? -1 : undefined,
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       stdin: new PassThrough(),
@@ -215,16 +217,19 @@ test('a fake agy that writes AGY_ERROR to stderr and waits on stdin finishes pro
   assert.equal(result.timedOut, false);
 });
 
-test('all agy spawns use the no-console launcher on Windows (spawnStats.viaLauncher)', async () => {
-  if (process.platform !== 'win32') return;
-  const before = spawnStats.viaLauncher;
-  const result = await executeCommandDetailed(process.execPath, ['--version']);
-  assert.equal(result.ok, true);
-  assert.ok(
-    spawnStats.viaLauncher > before,
-    'executeCommandDetailed must spawn via launcher on Windows'
-  );
-});
+test(
+  'all agy spawns use the no-console launcher on Windows (spawnStats.viaLauncher)',
+  { skip: jobObjectSkip() },
+  async () => {
+    const before = spawnStats.viaLauncher;
+    const result = await executeCommandDetailed(process.execPath, ['--version']);
+    assert.equal(result.ok, true);
+    assert.ok(
+      spawnStats.viaLauncher > before,
+      'executeCommandDetailed must spawn via launcher on Windows'
+    );
+  }
+);
 
 function captureSentinelTimeout(t: { mock: { method: Function } }, sentinelMs: number) {
   const realTimeout = globalThis.setTimeout;
