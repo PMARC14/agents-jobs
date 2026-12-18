@@ -28,12 +28,10 @@
 
 | Component   | Verified version | Model or worker                             |
 | ----------- | ---------------- | ------------------------------------------- |
-| `agy`       | `1.5.30`         | Gemini Neon                                 |
+| `agy`       | `1.6.0`          | Gemini Helium and Gemini 4 Neon             |
 | Claude Code | `2.1.347`        | Claude subagents and the `claude` connector |
 | Codex CLI   | `0.177.4`        | GPT-6.3 Astra and GPT-6.2 Sol               |
 | Node.js     | `26.15.0`        |                                             |
-
-The agy 1.6.0 catalog adds Gemini Helium. The default is `gemini-helium-medium`. A live launch confirmed `--model gemini-helium --effort low`.
 
 Your MCP client selects the connector by calling its launch tool. The server applies no routing policy. Routing policy lives in the orchestrator's own rules. You can register `agents` with any MCP client.
 
