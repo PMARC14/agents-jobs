@@ -95,7 +95,7 @@ export function progressMessage(
     .split('/')
     .pop()!
     .replace(/^gpt-[0-9.]+-/, '')
-    .replace(/^gemini-[0-9.]+-/, '');
+    .replace(/^gemini-(?:[0-9.]+-)?/, '');
   const identity = `${job.connector} ${job.id} ${model} \u00b7 ${job.label ?? 'job'}`;
   const state =
     job.state === 'paused'

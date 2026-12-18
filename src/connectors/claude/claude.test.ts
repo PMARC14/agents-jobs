@@ -198,7 +198,7 @@ test('claude: normalizeOptions defaults to sonnet and validates the model and ef
   ])
     assert.equal(connector.normalizeOptions({ model }).model, model);
   // Other vendors' models are rejected with a clear message.
-  for (const model of ['gpt-6-astra', 'GPT-6.2-sol', 'gemini-4-neon', 'Gemini-4-hydrogen-medium'])
+  for (const model of ['gpt-6-astra', 'GPT-6.2-sol', 'gemini-4-neon', 'Gemini-helium-medium'])
     assert.throws(
       () => connector.normalizeOptions({ model }),
       new RegExp(

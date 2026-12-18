@@ -210,17 +210,17 @@ test('usage limits pause the connector queue and automatically retry after reset
 });
 
 for (const [model, peer, scope] of [['claude-opus-5-5-high', 'claude-sonnet-5-5-high', '3p']]) {
-  test(`a model-less agy ${scope} limit pauses its group while Hydrogen launches`, async () => {
+  test(`a model-less agy ${scope} limit pauses its group while Helium launches`, async () => {
     const f = fixture();
     const resetAt = Date.now() + 60000;
     const manager = new JobManager(fakeAgyConnector(f.script, resetAt), f.config);
     try {
       const source = await manager.start({ cwd: f.home, model, prompt: '{"limit":true}' });
       const blocked = await manager.start({ cwd: f.home, model: peer, prompt: 'blocked' });
-      const hydrogen = await manager.start({
+      const helium = await manager.start({
         cwd: f.home,
-        model: 'gemini-4-hydrogen-high',
-        prompt: 'hydrogen',
+        model: 'gemini-helium-high',
+        prompt: 'helium',
       });
       const other = await manager.start({
         cwd: f.home,
@@ -230,7 +230,7 @@ for (const [model, peer, scope] of [['claude-opus-5-5-high', 'claude-sonnet-5-5-
       const gpt = await manager.start({ cwd: f.home, model: 'gpt-oss-120b-medium', prompt: 'gpt' });
       await until(() => manager.store.get(source.jobId).state === 'paused');
       await until(() => manager.store.get(blocked.jobId).state === 'paused');
-      assert.equal((await manager.result(hydrogen.jobId, 10)).state, 'completed');
+      assert.equal((await manager.result(helium.jobId, 10)).state, 'completed');
       assert.equal((await manager.result(other.jobId, 10)).state, 'completed');
       await until(
         () => manager.store.get(gpt.jobId).state === (scope === '3p' ? 'paused' : 'completed')
@@ -280,7 +280,7 @@ test('legacy model-less agy pauses block every group until reset', async () => {
   manager.store.writePauses([{ connector: 'agy', resetAt, since: Date.now() }]);
   try {
     const jobs: { jobId: string }[] = [];
-    for (const model of ['gemini-4-carbon-high', 'gemini-4-hydrogen-high', 'claude-opus-5-5-high'])
+    for (const model of ['gemini-4-carbon-high', 'gemini-helium-high', 'claude-opus-5-5-high'])
       jobs.push(await manager.start({ cwd: f.home, model, prompt: model }));
     await until(() => jobs.every(j => manager.store.get(j.jobId).state === 'paused'));
     for (const job of jobs) assert.equal(manager.store.get(job.jobId).startedAt, undefined);

@@ -49,10 +49,17 @@ const parseAll = (stdout: string, stderr = ''): JobEvent => {
 const at = (args: string[], flag: string, count = 2) =>
   args.slice(args.indexOf(flag), args.indexOf(flag) + count);
 
+test('agy passes through configured defaults outside the offline catalog', () => {
+  const defaultModel = 'gemini-4-legacy-medium';
+  const adapter = new AgyConnector({ defaultModel });
+  const { args } = adapter.build({ ...spec, ...adapter.normalizeOptions({}) });
+  assert.deepEqual(at(args, '--model'), ['--model', defaultModel]);
+});
+
 test('read mode uses plan, stdin NDJSON and the default model', () => {
   const { exe, args, stdin } = connector.build(spec);
   assert.equal(exe, 'agy');
-  assert.deepEqual(args.slice(0, 4), ['--model', 'gemini-4-hydrogen-medium', '--mode', 'plan']);
+  assert.deepEqual(args.slice(0, 4), ['--model', 'gemini-helium-medium', '--mode', 'plan']);
   assert.ok(args.includes('--input-format') && args.includes('--output-format'));
   assert.equal(args.filter(a => a === 'stream-json').length, 2);
   assert.equal(args.includes(spec.prompt), false);

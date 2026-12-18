@@ -6,10 +6,10 @@ export const MODELS = {
   GEMINI_4_CARBON_LOW: 'gemini-4-carbon-low',
   GEMINI_4_CARBON_MEDIUM: 'gemini-4-carbon-medium',
   GEMINI_4_CARBON_HIGH: 'gemini-4-carbon-high',
-  GEMINI_4_HYDROGEN_LOW: 'gemini-4-hydrogen-low',
-  GEMINI_4_HYDROGEN_MEDIUM: 'gemini-4-hydrogen-medium',
-  GEMINI_4_HYDROGEN_HIGH: 'gemini-4-hydrogen-high',
-  GEMINI_4_HYDROGEN_XHIGH: 'gemini-4-hydrogen-xhigh',
+  GEMINI_HELIUM_LOW: 'gemini-helium-low',
+  GEMINI_HELIUM_MEDIUM: 'gemini-helium-medium',
+  GEMINI_HELIUM_HIGH: 'gemini-helium-high',
+  GEMINI_HELIUM_XHIGH: 'gemini-helium-xhigh',
   CLAUDE_OPUS_5_5_LOW: 'claude-opus-5-5-low',
   CLAUDE_OPUS_5_5_MEDIUM: 'claude-opus-5-5-medium',
   CLAUDE_OPUS_5_5_HIGH: 'claude-opus-5-5-high',
@@ -17,10 +17,11 @@ export const MODELS = {
   CLAUDE_SONNET_5_5_MEDIUM: 'claude-sonnet-5-5-medium',
   CLAUDE_SONNET_5_5_HIGH: 'claude-sonnet-5-5-high',
   GPT_OSS_120B_MEDIUM: 'gpt-oss-120b-medium',
+  ORCHESTRATOR_CARBON: 'gemini-pro-orchestrator',
   ORCHESTRATOR_NEON: 'gemini-pro-orchestrator-neon',
 } as const;
 
-export const DEFAULT_MODEL: string = MODELS.GEMINI_4_HYDROGEN_MEDIUM;
+export const DEFAULT_MODEL: string = MODELS.GEMINI_HELIUM_MEDIUM;
 export const REVIEW_MODEL: string = MODELS.GEMINI_4_CARBON_HIGH;
 
 export const CLI = {
