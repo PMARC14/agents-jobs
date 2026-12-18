@@ -29,6 +29,7 @@ import { executeJobWatch, needsJobWatch } from './job-watch-progress.js';
 import { registerMcpTasks, TaskStdioTransport } from './mcp-tasks.js';
 import { SERVER_CAPABILITIES as capabilities, SERVER_INFO, takeEarlyInput } from './discover.js';
 import { registerResources } from './resources.js';
+import { linkViewer, supportsApps } from './mcp-apps.js';
 import { toolErrorResult } from './errors.js';
 import { JobError } from '../jobs/errors.js';
 import {
@@ -137,9 +138,9 @@ server.setRequestHandler(
   ListToolsRequestSchema,
   async (_request: ListToolsRequest): Promise<{ tools: Tool[] }> => {
     const hidden = hiddenForRequest(prefixOf, _request.params);
-    return {
-      tools: getToolDefinitions().filter(tool => !hidden.has(tool.name)) as unknown as Tool[],
-    };
+    const tools = getToolDefinitions().filter(tool => !hidden.has(tool.name)) as unknown as Tool[];
+    const apps = supportsApps(_request.params, server.getClientCapabilities());
+    return { tools: apps ? linkViewer(tools) : tools };
   }
 );
 

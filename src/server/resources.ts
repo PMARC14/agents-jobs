@@ -9,6 +9,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { Logger } from './logger.js';
 import { modern } from './mcp-tasks.js';
+import { supportsApps, VIEWER_URI, viewerContents, viewerResource } from './mcp-apps.js';
 import { JobError } from '../jobs/errors.js';
 import type { JobMeta } from '../jobs/connector.js';
 import { jobStatusView as statusOf } from '../jobs/job-view.js';
@@ -21,7 +22,7 @@ import {
   statFromFiles,
 } from '../jobs/patch-view.js';
 
-/** Read-only `agents://` resources over saved job files. Reads never collect, claim events or write. */
+/** Read-only `agents://` resources over saved job files, and the `ui://` viewer page. Reads never collect, claim events or write. */
 
 export const RESOURCE_CAP = 65536;
 /** Jobs offered by `resources/list` and the `agents://jobs` index. */
@@ -179,6 +180,7 @@ function boundedJson(items: unknown[]): string {
 }
 
 async function readResourceUnchecked(store: JobStore, uri: string) {
+  if (uri === VIEWER_URI) return { contents: [viewerContents], ...FRESH };
   const parsed = parseUri(uri);
   const done = (mimeType: string, text: string) => ({
     contents: [{ uri, mimeType, text }],
@@ -231,7 +233,7 @@ function sizeOf(store: JobStore, id: string, name: 'final' | 'patch'): number {
   }
 }
 
-function listUnchecked(store: JobStore, cursor?: string) {
+function listUnchecked(store: JobStore, cursor?: string, apps = false) {
   let start = 0;
   if (cursor !== undefined) {
     if (!/^[0-9]{1,6}$/.test(cursor)) throw invalid('Invalid cursor.');
@@ -244,6 +246,7 @@ function listUnchecked(store: JobStore, cursor?: string) {
       description: `The ${RECENT_JOBS} most recent jobs.`,
       mimeType: 'application/json',
     },
+    ...(apps ? [viewerResource] : []),
   ];
   // peek() shares one scan for a couple of seconds, so paging does not rescan the store.
   for (const job of store.peek().slice(0, RECENT_JOBS)) {
@@ -270,9 +273,9 @@ function listUnchecked(store: JobStore, cursor?: string) {
 }
 
 /** Same sanitizing as reads: a store failure is logged here and never reaches the client or traffic log. */
-export function listResources(store: JobStore, cursor?: string) {
+export function listResources(store: JobStore, cursor?: string, apps = false) {
   try {
-    return listUnchecked(store, cursor);
+    return listUnchecked(store, cursor, apps);
   } catch (error) {
     if (error instanceof McpError) throw error;
     Logger.error('resources/list failed:', error);
@@ -283,7 +286,11 @@ export function listResources(store: JobStore, cursor?: string) {
 /** Advertises nothing but `resources: {}`: no subscribe and no listChanged. */
 export function registerResources(server: Server, store: JobStore) {
   server.setRequestHandler(ListResourcesRequestSchema, async request =>
-    listResources(store, request.params?.cursor)
+    listResources(
+      store,
+      request.params?.cursor,
+      supportsApps(request.params, server.getClientCapabilities())
+    )
   );
   server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
     resourceTemplates,

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
 import {
+  APPS_EXTENSION,
   discoverResult,
   KNOWN_PROTOCOLS,
   startEarlyDiscover,
@@ -27,7 +28,7 @@ test('the early discover reply is spec-conformant and leaves the 2025 capabiliti
   assert.deepEqual(result.capabilities, {
     tools: {},
     resources: {},
-    extensions: { [TASK_EXTENSION]: {} },
+    extensions: { [APPS_EXTENSION]: {}, [TASK_EXTENSION]: {} },
   });
   assert.deepEqual(result._meta?.['io.modelcontextprotocol/serverInfo'], {
     name: 'agents',

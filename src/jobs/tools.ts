@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { JobError } from './errors.js';
 import { DEFAULT_ROUNDS, MAX_ROUNDS } from './pr.js';
+import { exportPatchHtml } from './viewer-page.js';
 
 type ToolSchema = z.ZodType<Record<string, any>>;
 import { JobManager, MAX_READABLE_JOBS, type StartOptions } from './manager.js';
@@ -509,6 +510,12 @@ export function registerJobTools(
     z.object({
       jobId,
       includePatch: z.boolean().default(false),
+      exportHtml: z
+        .boolean()
+        .default(false)
+        .describe(
+          'Also write patch.html, a standalone read-only page of the patch and final text, beside the saved patch and return its path as htmlPath. Nothing opens it.'
+        ),
       remove: z
         .enum(['none', 'worktree', 'worktree+branch'])
         .default('none')
@@ -516,7 +523,14 @@ export function registerJobTools(
     }),
     async (manager, args) => {
       const { patch, ...result } = await manager.collect(args.jobId, args.remove);
-      return { ...result, ...(args.includePatch ? { patch } : {}) };
+      let html: object = {};
+      if (args.exportHtml)
+        try {
+          html = exportPatchHtml(manager.store, args.jobId);
+        } catch (error) {
+          html = { htmlError: (error as Error).message }; // The patch itself is already saved.
+        }
+      return { ...result, ...html, ...(args.includePatch ? { patch } : {}) };
     }
   );
   add(
