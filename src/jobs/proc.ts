@@ -12,9 +12,7 @@ import {
   type StdinAction,
   type StdinPlan,
 } from './stdin.js';
-import { jobWrapper, recordRefusal } from './jobobject.js';
-import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { isRefusal, jobWrapper, recordRefusal } from './jobobject.js';
 
 export class JobInputClosedError extends Error {
   readonly code = 'JOB_INPUT_CLOSED' as const;
@@ -144,48 +142,16 @@ export function safeSpawn(
   const direct = () => spawn(cmd.exe, cmd.args, cmd.options);
   if (!wrapper) return direct();
   const wrapped = [cmd.exe, ...cmd.args];
-  let child: ChildProcess;
   try {
-    child = spawn(wrapper, wrapped, cmd.options);
+    return spawn(wrapper, wrapped, cmd.options);
   } catch (error) {
-    if (!recordRefusal(wrapper, error, wrapped)) throw error;
-    return direct();
+    // Windows refuses an executable synchronously, before any process exists, so this cannot run the
+    // command twice. A direct launch that starts proves the launcher itself was refused.
+    if (!isRefusal(error)) throw error;
+    const child = direct();
+    if (child.pid) recordRefusal(wrapper, error);
+    return child;
   }
-  if (child.pid) return child;
-
-  // A PID-less spawn reports its error next tick. Buffer input only until we know its code.
-  let retry: ChildProcess | undefined;
-  let stopped = false;
-  const pending = Object.assign(new EventEmitter(), {
-    stdin: child.stdin && new PassThrough(),
-    stdout: child.stdout && new PassThrough(),
-    stderr: child.stderr && new PassThrough(),
-    kill: (signal?: NodeJS.Signals) => retry?.kill(signal) ?? (stopped = true),
-  });
-  child.once('error', error => {
-    try {
-      if (stopped || child.pid || !recordRefusal(wrapper, error, wrapped)) throw error;
-      retry = direct();
-    } catch (failure) {
-      pending.emit('error', failure);
-      pending.emit('close', null, null);
-      return;
-    }
-    Object.assign(pending, { pid: retry.pid, exitCode: null, signalCode: null });
-    retry.once('spawn', () => pending.emit('spawn'));
-    retry.on('error', err => pending.emit('error', err));
-    retry.once('exit', (exitCode, signalCode) => {
-      Object.assign(pending, { exitCode, signalCode });
-      pending.emit('exit', exitCode, signalCode);
-    });
-    retry.once('close', (code, signal) => pending.emit('close', code, signal));
-    if (retry.stdin) pending.stdin?.pipe(retry.stdin);
-    if (pending.stdout) retry.stdout?.pipe(pending.stdout);
-    if (pending.stderr) retry.stderr?.pipe(pending.stderr);
-    for (const key of ['stdin', 'stdout', 'stderr'] as const)
-      retry[key]?.on('error', err => pending[key]?.destroy(err));
-  });
-  return pending as unknown as ChildProcess;
 }
 
 /**
@@ -204,8 +170,11 @@ export function runCommandSync(
     const direct = () => spawn.sync(cmd.exe, cmd.args, opts);
     const wrapped = [cmd.exe, ...cmd.args];
     let result = cmd.wrapper ? spawn.sync(cmd.wrapper, wrapped, opts) : direct();
-    if (cmd.wrapper && !result.pid && recordRefusal(cmd.wrapper, result.error, wrapped))
+    if (cmd.wrapper && !result.pid && isRefusal(result.error)) {
+      const refusal = result.error;
       result = direct();
+      if (result.pid) recordRefusal(cmd.wrapper, refusal);
+    }
     return result.status === 0 ? String(result.stdout) : undefined;
   } catch {
     return undefined;

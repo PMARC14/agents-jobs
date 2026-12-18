@@ -153,25 +153,21 @@ const identity = (exe: string) => {
 function available(exe: string) {
   if (blocked) {
     const remaining = blocked.until - Date.now();
-    if (remaining > 0 && remaining <= day && blocked.id === identity(exe)) return undefined;
+    if (remaining > 0 && remaining <= day && blocked.id && blocked.id === identity(exe))
+      return undefined;
     blocked = undefined;
     discard(marker(exe));
   }
   return exe;
 }
 
-export function recordRefusal(exe: string, error: unknown, args: string[]) {
-  const code = (error as NodeJS.ErrnoException)?.code;
-  if (code !== 'UNKNOWN' && code !== 'EPERM' && code !== 'EACCES') return false;
-  // Windows counts quoting, doubled backslashes before quotes and the final NUL.
-  const length = (s: string) => {
-    if (s && !/[ \t"]/.test(s)) return s.length;
-    const escaped = s.replace(/\\+|"/g, (m, i) =>
-      m === '"' || i + m.length === s.length || s[i + m.length] === '"' ? m + m : m
-    );
-    return 2 + escaped.length;
-  };
-  if ([exe, ...args].reduce((n, s) => n + length(s) + 1, 0) > 32767) return false;
+/** How Windows reports a policy refusal (UNKNOWN) or a denied executable (EPERM). */
+export const isRefusal = (error: unknown) =>
+  ['UNKNOWN', 'EPERM'].includes(String((error as NodeJS.ErrnoException)?.code));
+
+/** Remembers for a day that Windows refused this launcher file. */
+export function recordRefusal(exe: string, error: unknown) {
+  const { code } = error as NodeJS.ErrnoException;
   spawnStats.count++;
   const temp = `${marker(exe)}.${randomBytes(8).toString('hex')}.tmp`;
   try {
@@ -182,7 +178,6 @@ export function recordRefusal(exe: string, error: unknown, args: string[]) {
     discard(temp);
   }
   console.warn(`agents-jobs: ${jobWrapperIssue() ?? 'Launcher unavailable'} (${code})`);
-  return true;
 }
 
 /** The optional arguments make compiler failure testable without changing the machine. */
@@ -230,14 +225,8 @@ export function jobWrapper(
         fs.linkSync(output, target);
       } catch {
         if (!fs.existsSync(target)) {
-          // Serialize publishers on volumes without hard links.
-          const lock = target + '.lock';
-          fs.writeFileSync(lock, '', { flag: 'wx' });
-          try {
-            if (!fs.existsSync(target)) fs.renameSync(output, target);
-          } finally {
-            discard(lock);
-          }
+          // No hard links on this volume.
+          fs.renameSync(output, target);
         }
       }
     }

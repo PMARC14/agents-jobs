@@ -61,7 +61,7 @@ if (owner) {
         console.error(`test-env: ${reason}; Job Object tests skip`);
       }
     } catch (error) {
-      console.error(`test-env: launcher probe skipped: ${String(error)}`);
+      console.error(`test-env: launcher check skipped: ${String(error)}`);
     }
   }
   // Remove the run folder (stores, TEMP and the launcher) when the runner exits.
