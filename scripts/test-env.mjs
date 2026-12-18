@@ -32,9 +32,15 @@ mkdirSync(stubs, { recursive: true });
 const log = join(home, 'cli-stub-calls.log');
 for (const name of ['agy', 'codex', 'claude']) {
   if (process.platform === 'win32')
-    writeFileSync(join(stubs, `${name}.cmd`), `@echo ${name} %*>>"${log}"\r\n@echo ${name} is a test stub 1>&2\r\n@exit /b 1\r\n`);
+    writeFileSync(
+      join(stubs, `${name}.cmd`),
+      `@echo ${name} %*>>"${log}"\r\n@echo ${name} is a test stub 1>&2\r\n@exit /b 1\r\n`
+    );
   else {
-    writeFileSync(join(stubs, name), `#!/bin/sh\necho "${name} $*" >> '${log}'\necho '${name} is a test stub' >&2\nexit 1\n`);
+    writeFileSync(
+      join(stubs, name),
+      `#!/bin/sh\necho "${name} $*" >> '${log}'\necho '${name} is a test stub' >&2\nexit 1\n`
+    );
     chmodSync(join(stubs, name), 0o755);
   }
 }
@@ -59,12 +65,15 @@ if (owner) {
   }
   // Remove the run folder (stores, TEMP and the launcher) when the runner exits.
   // AGENTS_JOBS_KEEP_TEST_TMP=1 keeps it for debugging.
-  if (process.env.AGENTS_JOBS_KEEP_TEST_TMP !== '1')
-    process.on('exit', () => {
-      try {
-        rmSync(runDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-      } catch (error) {
-        console.error(`test-env: left ${runDirectory}: ${String(error)}`);
-      }
-    });
+  process.once('exit', cleanup);
+}
+
+export function cleanup() {
+  if (!owner || process.env.AGENTS_JOBS_KEEP_TEST_TMP === '1') return;
+  process.off('exit', cleanup);
+  try {
+    rmSync(runDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    console.error(`test-env: left ${runDirectory}: ${String(error)}`);
+  }
 }

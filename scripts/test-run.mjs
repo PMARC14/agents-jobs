@@ -1,14 +1,27 @@
-// `npm test` entry. Node's test runner applies --import only in each test file's process, so
-// shared per-run state is set up here: test-env (loaded first, as the run's owner) creates the run
-// folder, probes the shared Job Object launcher once and deletes the folder when this process exits.
-// Every test file inherits the folder through AGENTS_JOBS_TEST_RUN and works in its own subfolder.
-import { spawnSync } from 'node:child_process';
-import './test-env.mjs';
+// Own the shared run directory until the test runner and its stdio close.
+import { spawn } from 'node:child_process';
+import { constants } from 'node:os';
+import { cleanup } from './test-env.mjs';
 
-const run = spawnSync(
-  process.execPath,
-  ['--import', './scripts/test-env.mjs', '--test', ...process.argv.slice(2)],
-  { stdio: 'inherit' }
-);
-if (run.error) console.error(run.error);
-process.exit(run.status ?? 1);
+export function supervise(child, host = process, clean = cleanup) {
+  const forward = signal => child.kill(signal);
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  for (const signal of signals) host.on(signal, forward);
+  child.on('error', error => console.error(error));
+  child.once('close', (code, signal) => {
+    for (const name of signals) host.off(name, forward);
+    clean();
+    host.exitCode = code ?? (signal ? 128 + constants.signals[signal] : 1);
+    if (signal && host.platform !== 'win32') host.kill(host.pid, signal);
+  });
+}
+
+if (import.meta.main) {
+  supervise(
+    spawn(
+      process.execPath,
+      ['--import', './scripts/test-env.mjs', '--test', ...process.argv.slice(2)],
+      { stdio: 'inherit', windowsHide: true }
+    )
+  );
+}

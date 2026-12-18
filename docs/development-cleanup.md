@@ -1,120 +1,89 @@
 # Development cleanup
 
-Run this checklist after a development cycle on `agents-jobs`, once its pull requests are merged. Commands are Git Bash unless marked PowerShell. Run them from the main checkout (`~/Git/agents-jobs`) unless a step says otherwise.
-
-## Contents
-
-- [Worktrees](#worktrees)
-- [Branches](#branches)
-- [Test and review folders](#test-and-review-folders)
-- [Stale launchers](#stale-launchers)
-- [Old test and review jobs](#old-test-and-review-jobs)
-- [Locked folders after a reboot](#locked-folders-after-a-reboot)
-- [Wake holds](#wake-holds)
-- [Scratch and research files](#scratch-and-research-files)
-- [agy hooks](#agy-hooks)
-- [Verify](#verify)
+Run each PowerShell block as a unit from the main checkout after the cycle's pull requests merge. Stop active tests first.
 
 ## Worktrees
 
-Worktrees live in `~/Git/agents-jobs.worktrees/<topic>`. Their `node_modules` is usually a junction to the main checkout's; unlink it first, so removing the worktree never reaches the main checkout's packages.
+Review `git worktree list`. Replace `topic` with the finished worktree's name. The block unlinks a `node_modules` junction without traversing its target and verifies removal before calling Git.
 
-```bash
-git worktree list
-cmd //c rmdir "C:\\Users\\$USERNAME\\Git\\agents-jobs.worktrees\\<topic>\\node_modules"
-git worktree remove ../agents-jobs.worktrees/<topic>
-git worktree prune
+```powershell
+& {
+  git worktree list
+  $tree = (Resolve-Path -LiteralPath '../agents-jobs.worktrees/topic' -ErrorAction Stop).Path
+  $modules = Join-Path $tree 'node_modules'
+  $link = Get-ChildItem -Force -LiteralPath $tree -ErrorAction Stop | Where-Object Name -eq 'node_modules'
+  if ($link) {
+    if ($link.LinkType -ne 'Junction') { throw 'Inspect node_modules manually' }
+    [IO.Directory]::Delete($modules)
+  }
+  if (Get-ChildItem -Force -LiteralPath $tree -ErrorAction Stop | Where-Object Name -eq 'node_modules') {
+    throw 'node_modules is still present'
+  }
+  git worktree remove -- "$tree"
+}
 ```
 
-`rmdir` without `/s` removes only the junction, never its target. If `git worktree remove` refuses because of untracked files, check them with `git -C ../agents-jobs.worktrees/<topic> status` before adding `--force`.
+If Git refuses removal, inspect the worktree for unsaved changes and untracked files. Resolve locks and rerun the checks after a reboot if needed. Keep the main checkout's packages.
 
 ## Branches
 
-Delete local branches already merged into `origin/main`. Pull requests squash-merge, so also delete branches whose pull request is merged.
+Use the same repository for GitHub CLI and `origin`. Replace `81` with one merged PR number. Run after removing its worktree. Only delete local and remote branches that still point at the merged PR's head commit. Keep `main` and every branch named in `HANDOFF.md`.
 
-```bash
-git fetch --prune origin
-git branch --merged origin/main | grep -vE '^\*|^\+|\bmain$' | xargs -r git branch -d
-gh pr list --state merged --limit 50 --json headRefName --jq '.[].headRefName'
-git branch -D <branch>                  # each merged branch from the list above
-git push origin --delete <branch>       # if its remote branch still exists
-```
-
-Keep `wip/<topic>` branches named in `HANDOFF.md`.
-
-## Test and review folders
-
-`npm test` deletes its own run folder (`.test-tmp/run-*`, which holds the stores, `TEMP` and the launcher) on exit unless `AGENTS_JOBS_KEEP_TEST_TMP=1`. Interrupted runs, older runs and review runs leave folders behind.
-
-```bash
-for root in . ../agents-jobs.worktrees/*; do ls -d "$root"/.test-tmp "$root"/.review-* 2>/dev/null; done
-rm -rf .test-tmp .review-*              # in each checkout listed, with no test run active
-find "${TEMP:-/tmp}" -maxdepth 1 -name 'agents-jobs-test-*' -mtime +0 -exec rm -rf {} +
+```powershell
+& {
+  $pr = gh pr view 81 --json state,baseRefName,isCrossRepository,headRefName,headRefOid | ConvertFrom-Json
+  if ($LASTEXITCODE -ne 0 -or $pr.state -ne 'MERGED' -or $pr.baseRefName -ne 'main' -or $pr.isCrossRepository) {
+    throw 'Expected a merged PR from this repository into main'
+  }
+  $name = $pr.headRefName
+  $oid = $pr.headRefOid
+  if (!$name -or $name -eq 'main' -or $oid -notmatch '^[0-9a-f]{40}$') { throw 'Protected or unknown branch' }
+  if (Test-Path -LiteralPath HANDOFF.md) {
+    if (Select-String -LiteralPath HANDOFF.md -SimpleMatch $name -ErrorAction Stop) { throw 'Named in HANDOFF.md' }
+  }
+  $ref = "refs/heads/$name"
+  if ((git rev-parse --verify --quiet $ref) -eq $oid) { git branch -D -- "$name" }
+  $remote = git ls-remote --heads origin $ref
+  if ($LASTEXITCODE -eq 0 -and $remote -eq "$oid`t$ref") {
+    git push "--force-with-lease=${ref}:$oid" origin ":$ref"
+  }
+}
 ```
 
 ## Stale launchers
 
-`~/.agents-jobs/bin` holds one `jobwrap-<hash>.exe` per launcher source version, and a `jobwrap-<hash>.blocked` verdict when an application-control policy refused it. Delete only files whose hash differs from the current source. Never delete the current launcher: under Smart App Control a new compile may be refused (see [Windows: Smart App Control](agents-jobs.md#windows-smart-app-control)).
+Run in the installed server's checkout with its current `dist` and launcher environment. The block lists stale files for review. Delete only listed files, by exact name. Leave locked files and any launcher needed by another installation.
 
-```bash
-current=$(node --input-type=module -e "const m = await import('./dist/jobs/jobobject.js'); console.log(m.jobWrapperHash())")
-: "${current:?hash lookup failed; run this in a built checkout}"
-echo "current launcher: jobwrap-$current.exe (keep it)"
-find ~/.agents-jobs/bin -maxdepth 1 \( -name 'jobwrap-*.exe' -o -name 'jobwrap-*.blocked' \) ! -name "jobwrap-$current.*" -print
-rm ~/.agents-jobs/bin/jobwrap-<old hash>.exe ~/.agents-jobs/bin/jobwrap-<old hash>.blocked   # each stale hash printed above
+```powershell
+& {
+  $current = node --input-type=module -e "import { jobWrapperHash } from './dist/jobs/jobobject.js'; console.log(jobWrapperHash())"
+  if ($LASTEXITCODE -ne 0 -or $current -isnot [string] -or $current -notmatch '^[0-9a-f]{8}$') {
+    throw 'Cannot identify the installed launcher'
+  }
+  $bin = node --input-type=module -e "import { jobWrapperDir } from './dist/jobs/jobobject.js'; console.log(jobWrapperDir())"
+  if ($LASTEXITCODE -ne 0 -or !$bin) { throw 'Cannot locate launcher folder' }
+  Get-ChildItem -File -LiteralPath $bin | Where-Object {
+    $_.Name -match '^jobwrap-([0-9a-f]{8})\.(exe|blocked)$' -and $Matches[1] -ne $current
+  } | Select-Object -ExpandProperty FullName
+}
 ```
 
-Run the hash command in the checkout the installed server runs (its `dist` is current). Delete only files from the printed list, by name; the list never includes the current hash. A running server keeps its launcher open; a locked file is in use, so leave it.
+Keep the current launcher and all temporary compiler files. See [Windows application control](agents-jobs.md#windows-smart-app-control).
 
-## Old test and review jobs
+## Test and review folders
 
-Do not delete job folders in `~/.agents-jobs/jobs` by hand: a running server may own them, and their task records and native sessions are pruned with them.
+The test runner removes its own `.test-tmp/run-*` directory on normal exit unless `AGENTS_JOBS_KEEP_TEST_TMP=1`. Inspect leftovers from interrupted tests, review folders and scratch scripts. Remove only directories you created and have verified are inactive and free of junctions. Move useful research to `~/Documents/Research` and design rationale to [agents-jobs.reasoning.md](agents-jobs.reasoning.md).
 
-1. List jobs with `agent_list`, and stop any still running from the cycle with `agent_stop`.
-2. Terminal jobs expire after `retention.terminalDays` (7 by default) at server start and hourly. To prune sooner, set `"retention": { "terminalDays": 1 }` in `~/.agents-jobs/config.json`, or start the server once with `AGENTS_JOBS_RETENTION_DAYS=1`, then restore the setting.
+## Old jobs and wake holds
 
-## Locked folders after a reboot
-
-A folder that would not delete because a process held a file (a launcher, a worker, an editor) usually deletes after a reboot. Unlink any junction inside it first, then remove it:
-
-```bash
-cmd //c dir /al /s /b "C:\\path\\to\\folder"     # lists junctions; unlink each with cmd //c rmdir "<junction>"
-cmd //c rmdir /s /q "C:\\path\\to\\folder"
-```
-
-If it is still locked, find the holder in PowerShell: `Get-Process | Where-Object { $_.Path -like 'C:\path\to\folder*' }`.
-
-## Wake holds
-
-Release the holds you started for the cycle, and check none remain:
-
-```bash
-bash ~/.claude/skills/hold/hold.sh status
-bash ~/.claude/skills/hold/hold.sh release <label>
-```
-
-## Scratch and research files
-
-Delete scratch scripts, experiment folders and decision files the cycle created outside the repo (for example probe scripts in a temp or scratchpad folder). Move research worth keeping to `~/Documents/Research`, and design rationale to [agents-jobs.reasoning.md](agents-jobs.reasoning.md).
-
-```bash
-git -C . status --short --ignored | grep -v node_modules
-```
-
-## agy hooks
-
-If the cycle changed the hook shim or the hook installer, rebuild and reinstall after the merge:
-
-```bash
-git diff --stat <old main>..origin/main -- src/hooks scripts/install-agy-hooks.sh
-npm run build
-bash scripts/install-agy-hooks.sh
-```
+List jobs with `agent_list`. Stop finished experiments with `agent_stop`. Leave job directories to retention pruning, which runs at startup and hourly. Release only the wake holds you started and check their status.
 
 ## Verify
 
-```bash
-git worktree list        # only the main checkout and worktrees still in use
-git branch -a            # no merged branches left, local or remote
-git status               # clean on main
+Follow [Update a live installation](agents-jobs.md#update-a-live-installation) for the build and agy hooks. Check the remaining worktrees, branches and working tree.
+
+```powershell
+git worktree list
+git branch -a
+git status
 ```
