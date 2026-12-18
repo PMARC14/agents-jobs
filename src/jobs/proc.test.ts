@@ -556,12 +556,18 @@ for (const trigger of ['done', 'exit'] as const)
         exe: process.execPath,
         args: [
           '-e',
-          `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true, detached: process.platform === 'win32' }); console.log(p.pid); ${trigger === 'exit' ? `setInterval(() => { if (require('node:fs').existsSync(${JSON.stringify(exitGate)})) process.exit(0); }, 20);` : 'setInterval(() => {}, 1000);'}`,
+          `const p = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true, detached: process.platform === 'win32' });
+          console.log(p.pid);
+          const timer = setInterval(() => {
+            if (!require('node:fs').existsSync(${JSON.stringify(exitGate)})) return;
+            clearInterval(timer);
+            ${trigger === 'exit' ? 'process.exit(0)' : 'console.log("done")'}
+          }, 20);`,
         ],
         ...(trigger === 'done'
           ? {
               stdin: '',
-              stdinPlan: () => (line: string) => (/^\d+$/.test(line) ? { done: true } : undefined),
+              stdinPlan: () => (line: string) => (line === 'done' ? { done: true } : undefined),
             }
           : {}),
         cwd: f.home,
