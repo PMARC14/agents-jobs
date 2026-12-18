@@ -9,10 +9,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { fixture } from './test-helpers.js';
 import { fakeChild, flush } from './review-fakes.js';
-import { killTree, ownerAlive, startProcess, runCommand, systemBinary } from './proc.js';
-import { jobWrapper, PROBE_EXIT_CODE, resetJobWrapperCache } from './jobobject.js';
+import { killTree, ownerAlive, startProcess } from './proc.js';
+import { jobWrapper, resetJobWrapperCache } from './jobobject.js';
 
-function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false, orphan = false) {
+function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false) {
   const f = fixture();
   const child = fakeChild();
   let alive = true;
@@ -28,7 +28,7 @@ function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false, or
     return true;
   });
   t.mock.method(cp, 'spawn', (exe: string, args: string[]) => {
-    if (exe === process.execPath || (orphan && args[0] === 'probe')) {
+    if (exe === process.execPath) {
       queueMicrotask(() => child.emit('spawn'));
       return child;
     }
@@ -36,7 +36,7 @@ function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false, or
     queueMicrotask(() => {
       if (/taskkill/i.test(exe)) {
         treeKills++;
-        assert.deepEqual(args, ['/PID', String(orphan ? 424244 : child.pid), '/T', '/F']);
+        assert.deepEqual(args, ['/PID', String(child.pid), '/T', '/F']);
         alive = false;
         if (!keepPipesOpen) child.close();
       } else if (args.join(' ').includes('Get-Process -Id')) {
@@ -46,11 +46,7 @@ function setup(t: any, starts: (string | undefined)[], keepPipesOpen = false, or
         return;
       } else {
         snapshots++;
-        const rows =
-          orphan && !treeKills
-            ? [{ ProcessId: 424244, ParentProcessId: child.pid, Start: '1235' }]
-            : [];
-        command.stdout.emit('data', Buffer.from(JSON.stringify(rows)));
+        command.stdout.emit('data', Buffer.from('[]'));
       }
       command.close();
     });
@@ -177,7 +173,7 @@ test(
 );
 
 test(
-  'interrupt completion checks for leftovers without killing a closed root',
+  'interrupt completion never launches termination after close',
   { skip: process.platform !== 'win32' },
   async t => {
     const f = setup(t, ['1234']);
@@ -197,7 +193,7 @@ test(
       const before = f.snapshots;
       await proc.stop();
       await flush();
-      assert.equal(f.snapshots, before + 1);
+      assert.equal(f.snapshots, before);
       assert.equal(f.treeKills, 0);
     } finally {
       f.close();
@@ -253,19 +249,16 @@ test(
     const previous = process.env.AGENTS_JOBS_NO_JOBOBJECT;
     const previousHome = process.env.AGENTS_JOBS_HOME;
     const previousDir = process.env.AGENTS_JOBS_JOBWRAP_DIR;
-    process.env.AGENTS_JOBS_HOME = f.home;
     delete process.env.AGENTS_JOBS_JOBWRAP_DIR;
-    delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
     resetJobWrapperCache();
+    process.env.AGENTS_JOBS_HOME = f.home;
+    delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
     let compilations = 0;
     t.mock.method(os, 'homedir', () => f.home);
     syncBuiltinESMExports();
     t.mock.method(spawn, 'sync', (_exe: string, args: string[]) => {
-      const out = args.find(arg => arg.startsWith('/out:'));
-      // The launcher probe: report the expected exit code.
-      if (!out) return { status: PROBE_EXIT_CODE };
       compilations++;
-      fs.writeFileSync(out.slice(5), 'fake executable');
+      fs.writeFileSync(args.find(arg => arg.startsWith('/out:'))!.slice(5), 'fake executable');
       return { status: 0 };
     });
     try {
@@ -278,8 +271,7 @@ test(
     } finally {
       if (previousHome === undefined) delete process.env.AGENTS_JOBS_HOME;
       else process.env.AGENTS_JOBS_HOME = previousHome;
-      if (previousDir === undefined) delete process.env.AGENTS_JOBS_JOBWRAP_DIR;
-      else process.env.AGENTS_JOBS_JOBWRAP_DIR = previousDir;
+      if (previousDir !== undefined) process.env.AGENTS_JOBS_JOBWRAP_DIR = previousDir;
       resetJobWrapperCache();
       if (previous === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
       else process.env.AGENTS_JOBS_NO_JOBOBJECT = previous;
@@ -481,30 +473,3 @@ test(
     await assert.rejects(killTree({ pid: process.pid, startTime: '' }, []), /kill-failed/);
   }
 );
-
-for (const mode of ['worker exit', 'helper timeout']) {
-  test(
-    `direct Windows ${mode} cleans up a surviving descendant`,
-    { skip: process.platform !== 'win32' },
-    async t => {
-      const f = setup(t, ['1234'], true, true);
-      try {
-        if (mode === 'worker exit') {
-          const proc = startProcess(f.options);
-          await flush();
-          f.close();
-          assert.equal((await proc.done).code, 0);
-        } else {
-          const pending = runCommand(systemBinary('powershell.exe'), ['probe'], f.home, 50);
-          await flush();
-          f.child.exitCode = 0; // Descendant still has the pipes.
-          await assert.rejects(pending, /timed out/);
-          assert.ok(f.child.stdout.destroyed);
-        }
-        assert.equal(f.treeKills, 1);
-      } finally {
-        f.cleanup();
-      }
-    }
-  );
-}

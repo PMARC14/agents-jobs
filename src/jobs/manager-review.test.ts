@@ -33,7 +33,6 @@ async function setup(t: any, verify = false, treeAlive?: typeof processTreeAlive
   const children = [fakeChild(424250), fakeChild(424251)];
   let spawned = 0;
   const alive = new Set(children.map(c => c.pid));
-  for (const child of children) child.once('close', () => alive.delete(child.pid));
   const previous = process.env.AGENTS_JOBS_NO_JOBOBJECT;
   process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
   const realKill = process.kill.bind(process);

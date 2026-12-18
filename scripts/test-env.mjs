@@ -7,7 +7,7 @@ mkdirSync(directory, { recursive: true });
 // The process that creates the run folder owns it: scripts/test-run.mjs for `npm test`, or the test
 // file itself in a direct `node --import ... --test <file>` run. Each test file under an owner gets
 // its own subfolder (store, TEMP, CLI stubs), as before; only the launcher folder is shared.
-const inherited = process.env.AGENTS_JOBS_TEST_RUN;
+const inherited = process.env.AGENTS_JOBS_TEST_RUN || undefined;
 const owner = inherited === undefined;
 const runDirectory = inherited ?? mkdtempSync(join(directory, 'run-'));
 process.env.AGENTS_JOBS_TEST_RUN = runDirectory;
@@ -48,12 +48,13 @@ process.env.PATH = `${stubs}${delimiter}${process.env.PATH ?? ''}`;
 process.env.AGENTS_JOBS_CLI_STUB_LOG = log;
 
 if (owner) {
-  // Probe the shared launcher once. If Smart App Control (or another policy) refuses it, the whole
-  // run uses process-tree cleanup and the Job Object tests skip with this reason.
+  // Exercise the real launch path once per run. A refused launcher runs the command directly.
   if (process.platform === 'win32' && process.env.AGENTS_JOBS_NO_JOBOBJECT !== '1') {
     try {
       const { jobWrapper, jobWrapperIssue } = await import('../dist/jobs/jobobject.js');
-      if (!jobWrapper({ warn: () => {} })) {
+      const { runCommandSync } = await import('../dist/jobs/proc.js');
+      runCommandSync(process.execPath, ['--version']);
+      if (!jobWrapper()) {
         const reason = jobWrapperIssue() ?? 'Job Object launcher unavailable';
         process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
         process.env.AGENTS_JOBS_JOBOBJECT_SKIP = reason;

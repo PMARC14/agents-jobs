@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path';
 import { atomicWrite } from '../../jobs/store.js';
 import { withSnapshotWrite } from '../../jobs/usage-cache.js';
 import type { ChildProcess } from 'node:child_process';
-import { safeSpawn, terminateHelper } from '../../jobs/proc.js';
+import { safeSpawn } from '../../jobs/proc.js';
 import { probeEnv } from '../../jobs/worker-env.js';
 import { CODEX_ENV_PASSTHROUGH } from './constants.js';
 import { childEnvWithAugmentedPath } from './binaryResolver.js';
@@ -258,12 +258,15 @@ export function readLiveCodexUsage(
   return new Promise(resolveUsage => {
     let done = false;
     let child: ChildProcess | undefined;
-    let timer: NodeJS.Timeout | undefined;
     const finish = (usage?: CodexUsage) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      if (child) void terminateHelper(child);
+      try {
+        child?.kill();
+      } catch {
+        /* already gone */
+      }
       resolveUsage(usage);
     };
     const errorReason = (error: any): string =>
@@ -274,6 +277,7 @@ export function readLiveCodexUsage(
             ? error
             : JSON.stringify(error)
       ).slice(0, 500);
+    const timer = setTimeout(() => finish(), timeoutMs);
     try {
       child = safeSpawn(
         exe,
@@ -284,7 +288,6 @@ export function readLiveCodexUsage(
     } catch {
       return finish();
     }
-    timer = setTimeout(() => finish(), timeoutMs);
     let stderr = '';
     child.stderr?.setEncoding('utf8');
     child.stderr?.on('data', (chunk: string) => {

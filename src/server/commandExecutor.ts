@@ -187,6 +187,7 @@ async function executeOnce(
       }
     };
 
+    let killTimer: NodeJS.Timeout | undefined;
     let groupStopping = false;
 
     const settle = (code: number | null, exitSignal: NodeJS.Signals | null) => {
@@ -194,6 +195,7 @@ async function executeOnce(
       isResolved = true;
       closeInput();
       clearTimeout(timeoutId);
+      clearTimeout(killTimer);
       signal?.removeEventListener('abort', onAbort);
 
       feedInput(stdoutDecoder.end(), 'stdout', true);
@@ -215,11 +217,29 @@ async function executeOnce(
       });
     };
 
+    // Windows: SIGTERM on every stop and a 5 s SIGKILL after a timeout, as before. POSIX: one
+    // group kill (SIGTERM, then SIGKILL) that keeps escalating after the root exits, then a bounded
+    // pipe drain so a descendant holding stdout cannot keep close from firing.
     const terminate = (isTimeout: boolean) => {
       if (isResolved) return;
       if (isTimeout) didTimeOut = true;
       closeInput();
-      if (isTimeout) Logger.warn(`Process timeout after ${timeoutMs}ms, stopping its process tree`);
+      if (process.platform === 'win32') {
+        childProcess.kill('SIGTERM');
+        if (isTimeout) {
+          Logger.warn(`Process timeout after ${timeoutMs}ms, sending SIGTERM`);
+          killTimer = setTimeout(() => {
+            if (!isResolved) {
+              childProcess.kill('SIGKILL');
+              Logger.error(`Process did not terminate, sending SIGKILL`);
+            }
+          }, 5000);
+          killTimer.unref();
+        }
+        return;
+      }
+      if (isTimeout)
+        Logger.warn(`Process timeout after ${timeoutMs}ms, stopping its process group`);
       if (groupStopping) return;
       groupStopping = true;
       void terminateHelper(childProcess).then(() =>
@@ -255,6 +275,7 @@ async function executeOnce(
         isResolved = true;
         closeInput();
         clearTimeout(timeoutId);
+        clearTimeout(killTimer);
         signal?.removeEventListener('abort', onAbort);
         Logger.error(`Process error:`, error);
 
@@ -278,9 +299,7 @@ async function executeOnce(
       }
     });
 
-    childProcess.on('close', (code, exitSignal) => {
-      if (!groupStopping) settle(code, exitSignal);
-    });
+    childProcess.on('close', (code, exitSignal) => settle(code, exitSignal));
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });
     childProcess.stdin?.on('error', (error: Error) => {

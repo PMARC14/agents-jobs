@@ -4,7 +4,6 @@ import { existsSync, readdirSync, readFileSync, unlinkSync } from 'fs';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
 import { spawnCommand } from '../../server/processSpawner.js';
-import { terminateHelper } from '../../jobs/proc.js';
 import { probeEnv } from '../../jobs/worker-env.js';
 import { AGY_ENV_PASSTHROUGH, AGY_NO_AUTO_UPDATE } from './constants.js';
 
@@ -138,7 +137,7 @@ const runAgyUsage: UsageRunner = timeoutMs =>
     let out = '';
     let err = '';
     const timer = setTimeout(() => {
-      void terminateHelper(child);
+      child.kill();
       reject(new Error('agy /usage timed out'));
     }, timeoutMs);
     child.stdout?.on('data', chunk => (out += chunk));

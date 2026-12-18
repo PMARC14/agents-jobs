@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnCommand } from '../../server/processSpawner.js';
-import { terminateHelper } from '../../jobs/proc.js';
 import { atomicWrite } from '../../jobs/store.js';
 import { getUsage, withSnapshotWrite, type UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { probeEnv } from '../../jobs/worker-env.js';
@@ -48,7 +47,7 @@ const runClaudeUsage: UsageRunner = timeoutMs =>
     let out = '';
     let err = '';
     const timer = setTimeout(() => {
-      void terminateHelper(child);
+      child.kill();
       reject(new Error('claude /usage timed out'));
     }, timeoutMs);
     child.stdout?.on('data', chunk => (out += chunk));
