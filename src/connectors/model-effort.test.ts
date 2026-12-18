@@ -52,7 +52,7 @@ test('cross-connector retries normalize the target pair before returning and per
   }
 });
 
-test('Hydrogen base names and suffixed names resolve to the base name plus the explicit effort, including xhigh', async () => {
+test('Helium base names and suffixed names resolve to the base name plus the explicit effort, including xhigh', async () => {
   const f = fixture();
   const adapter = new AgyConnector();
   const manager = new JobManager(
@@ -64,22 +64,22 @@ test('Hydrogen base names and suffixed names resolve to the base name plus the e
   );
   try {
     for (const effort of ['low', 'medium', 'high', 'xhigh']) {
-      const expected = { model: 'gemini-4-hydrogen', effort };
-      for (const model of ['gemini-4-hydrogen', 'gemini-4-hydrogen-high'])
+      const expected = { model: 'gemini-helium', effort };
+      for (const model of ['gemini-helium', 'gemini-helium-high'])
         assert.deepEqual(adapter.normalizeOptions({ model, effort }), expected);
     }
     const started = await manager.start({
       cwd: f.home,
       prompt: 'ok',
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-helium',
       effort: 'xhigh',
     });
-    assert.equal(started.model, 'gemini-4-hydrogen');
+    assert.equal(started.model, 'gemini-helium');
     assert.equal(started.effort, 'xhigh');
     const job = manager.store.get(started.jobId);
     assert.equal(job.model, started.model);
     const { args } = adapter.build({ ...job, prompt: 'ok' });
-    assert.equal(args[args.indexOf('--model') + 1], 'gemini-4-hydrogen');
+    assert.equal(args[args.indexOf('--model') + 1], 'gemini-helium');
     assert.equal(args[args.indexOf('--effort') + 1], 'xhigh');
     assert.equal((await manager.result(started.jobId, 10)).state, 'completed');
   } finally {
@@ -144,20 +144,22 @@ for (const id of ['agy', 'codex'] as const) {
   });
 }
 
-test('offline model fallbacks list the current catalog (agy 1.5.14, Codex 0.171)', async () => {
+test('offline model fallbacks list the current catalog (agy 1.6.0, Codex 0.171)', async () => {
   const { MODELS: AGY } = await import('./agy/constants.js');
   const { MODELS: CODEX } = await import('./codex/constants.js');
   const agy = Object.values(AGY) as string[];
   const codex = Object.values(CODEX) as string[];
-  for (const id of ['gemini-4-neon-high', 'gemini-4-hydrogen-medium', 'gemini-4-carbon-high'])
+  for (const id of ['gemini-4-neon-high', 'gemini-helium-medium', 'gemini-4-carbon-high'])
     assert.ok(agy.includes(id), id);
-  assert.ok(!agy.some(id => id.startsWith('gemini-3.8-flash')), 'Flash is superseded by Hydrogen');
+  assert.ok(!agy.some(id => id.startsWith('gemini-3.8-flash')), 'Flash is retired');
   for (const id of ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6-luna'])
     assert.ok(codex.includes(id), id);
 });
 
-test('Neon, Carbon and the Neon orchestrator pause the Gemini group, not 3p', () => {
+test('Gemini models and both orchestrators pause the Gemini group, not 3p', () => {
   const agy = new AgyConnector();
+  assert.equal(agy.quotaPauseScope('gemini-helium-high'), 'gem');
+  assert.equal(agy.quotaPauseScope('gemini-pro-orchestrator'), 'gem');
   assert.equal(agy.quotaPauseScope('gemini-4-neon-high'), 'gem');
   assert.equal(agy.quotaPauseScope('gemini-pro-orchestrator-neon'), 'gem');
   assert.equal(agy.quotaPauseScope('gemini-4-carbon-high'), 'gem');

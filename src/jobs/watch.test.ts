@@ -5,6 +5,7 @@ import { getEventListeners } from 'node:events';
 import { JobManager } from './manager.js';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { registerJobTools, type JobTool } from './tools.js';
+import { progressMessage } from './watch.js';
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -24,6 +25,21 @@ function setup(heartbeatMs = 20) {
     },
   };
 }
+
+test('watch shortens both unversioned and versioned Gemini ids', async () => {
+  const s = setup();
+  try {
+    const job = meta(s.f.home, { connector: 'agy', model: 'gemini-helium-high' });
+    s.manager.store.create(job, 'p');
+    assert.match(progressMessage(s.manager, job), / helium-high /);
+    assert.match(
+      progressMessage(s.manager, { ...job, model: 'gemini-4-neon-high' }),
+      / neon-high /
+    );
+  } finally {
+    await s.cleanup();
+  }
+});
 
 test('watch resolves on fake-worker completion with the agent_result shape and watch metadata', async () => {
   const s = setup();

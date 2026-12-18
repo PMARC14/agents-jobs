@@ -7,9 +7,9 @@ import { MODELS, DEFAULT_MODEL, REVIEW_MODEL } from './constants.js';
 // preceded by the progress line the CLI emits on stderr.
 const AGY_MODELS = [
   'Fetching available models...',
-  'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
-  'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
-  'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)',
+  'gemini-helium-high\tGemini Helium (High)',
+  'gemini-4-neon-high\tGemini Neon (High)',
+  'gemini-4-carbon-high\tGemini Carbon (High)',
   'gemini-3.1-pro-high\tGemini 3.1 Pro (High)',
   'claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)',
   'gpt-oss-120b-medium\tGPT-OSS 120B (Medium)',
@@ -20,8 +20,8 @@ test('parses the tab-separated id/label model rows', () => {
   const models = parseModelList(AGY_MODELS);
   assert.equal(models.length, 6);
   assert.deepEqual(models[0], {
-    id: 'gemini-4-hydrogen-high',
-    label: 'Gemini 4 Hydrogen (High)',
+    id: 'gemini-helium-high',
+    label: 'Gemini Helium (High)',
   });
   assert.deepEqual(models.at(-1), {
     id: 'gpt-oss-120b-medium',
@@ -47,9 +47,9 @@ test('returns nothing for empty or progress-only output', () => {
 });
 
 test('collapses rows duplicated across stdout and stderr (TTY runs)', () => {
-  const row = 'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)';
+  const row = 'gemini-helium-low\tGemini Helium (Low)';
   assert.deepEqual(parseModelList(`${row}\n${row}`), [
-    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+    { id: 'gemini-helium-low', label: 'Gemini Helium (Low)' },
   ]);
 });
 
@@ -59,7 +59,7 @@ test('every label in MODELS is unique and non-empty', () => {
   assert.equal(new Set(labels).size, labels.length);
 });
 
-test('known models and defaults include Hydrogen effort variants', () => {
+test('known models and defaults include Helium effort variants', () => {
   const expected = [
     'gemini-4-neon-low',
     'gemini-4-neon-medium',
@@ -68,10 +68,10 @@ test('known models and defaults include Hydrogen effort variants', () => {
     'gemini-4-carbon-low',
     'gemini-4-carbon-medium',
     'gemini-4-carbon-high',
-    'gemini-4-hydrogen-low',
-    'gemini-4-hydrogen-medium',
-    'gemini-4-hydrogen-high',
-    'gemini-4-hydrogen-xhigh',
+    'gemini-helium-low',
+    'gemini-helium-medium',
+    'gemini-helium-high',
+    'gemini-helium-xhigh',
     'claude-opus-5-5-low',
     'claude-opus-5-5-medium',
     'claude-opus-5-5-high',
@@ -79,10 +79,11 @@ test('known models and defaults include Hydrogen effort variants', () => {
     'claude-sonnet-5-5-medium',
     'claude-sonnet-5-5-high',
     'gpt-oss-120b-medium',
+    'gemini-pro-orchestrator',
     'gemini-pro-orchestrator-neon',
   ];
   assert.deepEqual(Object.values(MODELS), expected);
-  assert.equal(DEFAULT_MODEL, 'gemini-4-hydrogen-medium');
+  assert.equal(DEFAULT_MODEL, 'gemini-helium-medium');
   assert.equal(REVIEW_MODEL, 'gemini-4-carbon-high');
 });
 

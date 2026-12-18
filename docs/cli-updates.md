@@ -34,6 +34,8 @@ agents-jobs drives three fast-moving CLIs (Codex, agy and Claude Code) and talks
 | Claude Code | allowed tools, permission modes, `--permission-prompt-tool`                         | `claudeCommandBuilder.ts`, `constants.ts`                          | flag names or tool names change                                                                                           |
 | All clients | MCP handshake and Tasks negotiation                                                 | `src/server/mcp-tasks.ts`, `src/server/index.ts`                   | a client adopts a newer protocol revision (Claude Code 2.1.347 probes `server/discover`, `initialize` after ~3 s)         |
 
+For agy catalog changes, compare both columns of `agy models` with the examples and offline IDs in `src/connectors/agy`. Check defaults, effort suffixes, quota groups, health fallback and short names in `src/jobs/watch.ts`. Test a configured ID outside the offline catalog.
+
 ## Rules for fixes
 
 - Prefer tolerant parsing: skip unknown fields and segments instead of failing, and fail open to "unknown" rather than guessing (for example, a reset time that can't be read is omitted, not invented).

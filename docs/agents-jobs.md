@@ -28,10 +28,12 @@
 
 | Component   | Verified version | Model or worker                             |
 | ----------- | ---------------- | ------------------------------------------- |
-| `agy`       | `1.5.30`         | Gemini 4 Neon and Gemini 4 Hydrogen         |
+| `agy`       | `1.5.30`         | Gemini Neon                                 |
 | Claude Code | `2.1.347`        | Claude subagents and the `claude` connector |
 | Codex CLI   | `0.177.4`        | GPT-6.3 Astra and GPT-6.2 Sol               |
 | Node.js     | `26.15.0`        |                                             |
+
+The agy 1.6.0 catalog adds Gemini Helium. The default is `gemini-helium-medium`. A live launch confirmed `--model gemini-helium --effort low`.
 
 Your MCP client selects the connector by calling its launch tool. The server applies no routing policy. Routing policy lives in the orchestrator's own rules. You can register `agents` with any MCP client.
 
@@ -254,7 +256,7 @@ A settled job writes `exit.json` (`outcome`, `code`, `signal`, `finishedAt`, `st
   "workerEnv": { "allow": [] },
   "connectors": {
     "codex": { "enabled": true, "defaultTransport": "app-server" },
-    "agy": { "enabled": true, "defaultModel": "gemini-4-hydrogen-medium" },
+    "agy": { "enabled": true, "defaultModel": "gemini-helium-medium" },
     "claude": { "enabled": true }
   }
 }
@@ -280,7 +282,7 @@ Disabled or missing CLIs keep their tools listed and return clear launch errors 
 
 Quota pauses persist and retry after known reset times. Reset times are read from ISO timestamps, retry delays, relative times (`in 2h 30m`) and local clock times with or without a date (`try again at 1:41 AM`, `try again at Nov 29th, 2026 1:41 AM`); a stated time already past retries in a minute. A clean final answer clears an earlier usage-limit signal, and bare `429` or `exhausted` text on agy stderr does not pause a quota group. For an unknown reset, retry explicitly.
 
-- Agy pauses share the model's quota group (`Gemini` for Neon, Hydrogen and Carbon, or `Claude/GPT`). Model-less agy errors use the job's model group.
+- Agy pauses share the model's quota group (`Gemini` for Neon, Helium and Carbon, or `Claude/GPT`). Model-less agy errors use the job's model group.
 - Codex model-less errors pause the whole connector. Named errors pause that model. Existing entries without a model or scope pause the whole connector until reset or successful explicit retry.
 - A successful job started after a pause lifts only pauses covering its model and releases affected quota-paused peers. Extending a pause updates its deadline without creating another pause event. A pause also lifts early when usage resets before its `resetAt`: while a connector has a pause, the queue refreshes usage at most once per 5 minutes per pause scope and lifts the pause if every window of its pool shows under 100% in a snapshot newer than the pause. Unreadable, stale or missing usage keeps the pause. Other pause reasons stay in effect. A job paused by a usage limit reports `pauseNote` in `agent_status` and `agent_result` (and in follow progress): the pause time, the 5-minute re-check and that `agent_retry` starts it now.
 - A stated ISO reset at or before now retries after 60 seconds, as does a recently passed clock-only reset. Older clock-only times roll to tomorrow.

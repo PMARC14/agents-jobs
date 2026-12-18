@@ -3,9 +3,9 @@ import { agyUsageEnv } from './agyUsage.js';
 import { CLI } from './constants.js';
 
 export interface AgyModel {
-  /** Model ID, e.g. "gemini-4-hydrogen-high". Accepted by --model. */
+  /** Model ID, e.g. "gemini-helium-high". Accepted by --model. */
   id: string;
-  /** Display label, e.g. "Gemini 4 Hydrogen (High)". Also accepted by --model. */
+  /** Display label, e.g. "Gemini Helium (High)". Also accepted by --model. */
   label: string;
 }
 
