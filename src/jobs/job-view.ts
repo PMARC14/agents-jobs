@@ -100,7 +100,7 @@ export function readJobMeta(home: string, id: string): JobMeta {
 }
 
 /** A whole saved file for parsing; over PATCH_PARSE_LIMIT it is refused, never clipped. */
-function readWhole(home: string, id: string, name: JobFile): string {
+export function readWhole(home: string, id: string, name: JobFile): string {
   const path = join(resolve(home), 'jobs', id, files[name]);
   try {
     if (statSync(path).size > PATCH_PARSE_LIMIT)

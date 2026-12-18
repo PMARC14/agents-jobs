@@ -5,6 +5,7 @@ import { PassThrough, type Readable, type Writable } from 'node:stream';
 
 export const MODERN_PROTOCOL = '2026-07-28';
 export const TASK_EXTENSION = 'io.modelcontextprotocol/tasks';
+export const APPS_EXTENSION = 'io.modelcontextprotocol/ui';
 export const SERVER_INFO_META = 'io.modelcontextprotocol/serverInfo';
 export const SERVER_INFO = { name: 'agents', version: '3.0.0' };
 export const taskCapabilities = { list: {}, cancel: {}, requests: { tools: { call: {} } } };
@@ -14,12 +15,16 @@ export const SERVER_CAPABILITIES = {
   logging: {},
   resources: {},
   tasks: taskCapabilities,
+  extensions: { [APPS_EXTENSION]: {} },
 };
 
 /** The 2026-07-28 form: the extension replaces the 2025 `tasks` capability, and logging is deprecated (SEP-2577). */
 export function modernCapabilities(capabilities: Record<string, unknown>) {
-  const { tasks: _tasks, logging: _logging, ...rest } = capabilities;
-  return { ...rest, extensions: { [TASK_EXTENSION]: {} } };
+  const { tasks: _tasks, logging: _logging, extensions, ...rest } = capabilities;
+  return {
+    ...rest,
+    extensions: { ...(extensions as Record<string, object>), [TASK_EXTENSION]: {} },
+  };
 }
 
 /** The complete `server/discover` result as it goes on the wire. */
