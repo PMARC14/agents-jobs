@@ -22,14 +22,7 @@ import { expireQuestion } from './question-expiry.js';
 
 const SECRET = 'SENTINEL-do-not-leak';
 const prefixOf = (id: string) => id;
-const CONTROL = [
-  'agent_answer',
-  'agent_collect',
-  'agent_message',
-  'agent_pr_feedback',
-  'agent_retry',
-  'agent_stop',
-];
+const CONTROL = ['agent_answer', 'agent_message', 'agent_pr_feedback', 'agent_retry', 'agent_stop'];
 
 /** A finished job with a sentinel in every file read_job must never return. */
 function seedJob(store: JobStore, home: string, id: string, extra: Record<string, unknown> = {}) {
@@ -61,7 +54,7 @@ async function bridgePeer(home: string, id: string) {
   };
 }
 
-test('read-only clients lose launch, steer, stop and collect tools; other clients keep them', () => {
+test('read-only clients lose launch, steer and stop tools; other clients keep them', () => {
   assert.equal(isReadOnlyClient('Viewer', ['viewer']), true);
   assert.equal(isReadOnlyClient('viewer-2', ['viewer']), false);
   assert.equal(isReadOnlyClient(undefined, ['viewer']), false);
@@ -113,7 +106,14 @@ test('the server hides and refuses control tools for a client named in readOnlyC
     const names = (await client.listTools()).tools.map(tool => tool.name);
     for (const name of ['codex_agent', 'agy_agent', 'claude_agent', ...CONTROL])
       assert.ok(!names.includes(name), `${name} is hidden`);
-    for (const name of ['agent_status', 'agent_list', 'agent_read', 'agent_follow', 'codex_usage'])
+    for (const name of [
+      'agent_status',
+      'agent_list',
+      'agent_read',
+      'agent_follow',
+      'agent_collect',
+      'codex_usage',
+    ])
       assert.ok(names.includes(name), `${name} stays visible`);
     for (const name of ['agent_stop', 'agent_pr_feedback', 'codex_agent']) {
       const refused = (await client

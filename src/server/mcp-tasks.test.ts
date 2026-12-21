@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import spawn from 'cross-spawn';
-import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { runCommand } from '../jobs/proc.js';
+import { createWorktree } from '../jobs/worktree.js';
+import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, meta, until } from '../jobs/test-helpers.js';
 import { JobStore } from '../jobs/store.js';
@@ -278,6 +280,67 @@ for (const prefix of ['codex', 'agy']) {
 
   for (const era of ['legacy', 'modern'] as const) {
     const taskArg = era === 'legacy' ? {} : undefined;
+    if (prefix === 'codex')
+      test(era + ' viewers can collect and export, unrestricted clients can remove', async () => {
+        const f = fixture();
+        writeFileSync(
+          join(f.home, 'config.json'),
+          JSON.stringify({ wakeHold: false, readOnlyClients: ['task-viewer'] })
+        );
+        const viewer = await setup(f, era, { client: 'task-viewer' });
+        let owner: typeof viewer | undefined;
+        try {
+          const root = join(f.home, 'repo');
+          mkdirSync(root);
+          const git = (...args: string[]) => runCommand('git', args, root);
+          await git('init');
+          await git('config', 'core.hooksPath', join(f.home, 'no-hooks'));
+          await git(
+            '-c',
+            'user.name=Test',
+            '-c',
+            'user.email=test@example.invalid',
+            'commit',
+            '--allow-empty',
+            '-m',
+            'base'
+          );
+          const jobId = 'collect-test';
+          const worktree = await createWorktree(root, 'viewer', jobId, prefix, f.home);
+          viewer.store.create(
+            meta(f.home, { id: jobId, connector: prefix, state: 'completed', worktree }),
+            'p'
+          );
+          writeFileSync(join(worktree.path, 'new.txt'), 'hello');
+          const collect = async (args: object) =>
+            JSON.parse((await viewer.call('agent_collect', { jobId, ...args })).content[0].text);
+          assert.equal((await collect({})).files[0].path, 'new.txt');
+          const result = await collect({ remove: 'none', exportHtml: true });
+          assert.equal(result.htmlPath, join(viewer.store.dir(jobId), 'patch.html'));
+          assert.match(readFileSync(result.htmlPath, 'utf8'), /new.txt/);
+          assert.equal(result.removed, false);
+          assert.equal(await git('status', '--porcelain'), '');
+          // Change identity on the same modern connection. Legacy identity comes from initialize.
+          const args = { jobId, remove: 'worktree+branch' };
+          if (era === 'legacy') owner = await setup(f, era);
+          const reply = owner
+            ? await owner.call('agent_collect', args)
+            : (
+                await viewer.raw('tools/call', {
+                  name: 'agent_collect',
+                  arguments: args,
+                  _meta: modernMeta(),
+                })
+              ).result;
+          assert.equal(JSON.parse(reply.content[0].text).removed, true);
+          assert.equal(existsSync(worktree.path), false);
+          assert.equal(await git('branch', '--list', worktree.branch), '');
+        } finally {
+          await owner?.cleanup();
+          await viewer.cleanup();
+          f.cleanup();
+        }
+      });
     test(`${prefix} ${era} question completes a task; answers create new event tasks without elicitation`, async () => {
       const s = await setup(undefined, era);
       const gate = join(s.f.home, 'finish');
@@ -442,8 +505,12 @@ for (const prefix of ['codex', 'agy']) {
         const names = (await viewer.rpc('tools/list')).tools.map((t: any) => t.name);
         assert.ok(!names.includes(`${prefix}_agent`) && !names.includes('agent_stop'));
         assert.ok(names.includes('agent_follow'));
+        assert.ok(names.includes('agent_collect'));
         for (const [name, args] of [
           ['agent_stop', { jobId: taskId }],
+          ['agent_collect', { jobId: taskId, remove: 'worktree' }],
+          ['agent_collect', { jobId: taskId, remove: 'worktree+branch' }],
+          ['agent_collect', { jobId: taskId, remove: null }],
           [`${prefix}_agent`, { prompt: 'x', cwd: owner.f.home }],
         ] as const) {
           const reply = await viewer.raw('tools/call', { name, arguments: args, ...meta });
