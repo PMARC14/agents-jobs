@@ -1,11 +1,13 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import cp, { type SpawnOptions } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { withLock } from './lock.js';
 import { JobManager } from './manager.js';
 import { processStartTime, runCommand, runCommandBuffer } from './proc.js';
+import { fakeChild } from './review-fakes.js';
 import { createWorktree, collectWorktree, sanitizeLabel } from './worktree.js';
 
 test('worktree labels are safe, bounded and never empty', () => {
@@ -213,7 +215,7 @@ test('a collect marker reserves its worktree; markers of exited servers are reap
       meta(f.home, { id: 'done', state: 'failed', worktree, owner: (manager as any).owner }),
       'first'
     );
-    const mark = (manager as any).collectMark(worktree.path) as string;
+    const mark = (manager as any).worktrees.collectMark(worktree.path) as string;
     mkdirSync(join(f.home, 'collecting'), { recursive: true });
     // A live collect elsewhere: requeue, a second collect and promotion all treat the worktree as busy.
     const elsewhere = { pid: process.ppid, startTime: (await processStartTime(process.ppid))! };
@@ -244,7 +246,10 @@ test('a collect marker reserves its worktree; markers of exited servers are reap
         ts: Date.now(),
       })
     );
-    assert.equal((await (manager as any).liveCollects(true)).size, 0);
+    assert.equal(
+      (await withLock(f.home, () => (manager as any).worktrees.liveCollectsLocked(true))).size,
+      0
+    );
     assert.equal(existsSync(mark), false);
     // A marker left by a server that exited mid-collect does not block the next collect.
     writeFileSync(
@@ -266,54 +271,86 @@ test('a collect marker reserves its worktree; markers of exited servers are reap
   }
 });
 
-test('collect runs its git calls without holding the shared lock', async () => {
+function pauseCollectionGit(t: TestContext, path: string) {
+  const spawn = cp.spawn;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let started = false;
+  t.mock.method(cp, 'spawn', (exe: string, args: string[], options: SpawnOptions) => {
+    if (!started && options.cwd === path && args.includes('--get-regexp')) {
+      started = true;
+      const child = fakeChild();
+      void gate.then(() => child.close(1)); // No configured filters in the fixture.
+      return child;
+    }
+    return spawn(exe, args, options);
+  });
+  return { started: () => started, release };
+}
+
+test('collect releases the lock for Git and preserves a concurrent metadata update when publishing removal', async t => {
   const f = fixture();
   const manager = new JobManager(fakeConnector(f.script), f.config);
   try {
     await manager.initialize();
-    const { root, git } = await repo(f.home);
+    const { root } = await repo(f.home);
     const worktree = await createWorktree(root, 'slow', 'slow', 'codex', f.home);
     manager.store.create(meta(f.home, { id: 'slow', state: 'completed', worktree }), 'first');
-    // Every git status/diff in the worktree waits on this hook, keeping collect inside its git calls.
-    const hook = join(f.home, 'slow-fsmonitor.sh');
-    writeFileSync(hook, '#!/bin/sh\nsleep 1\nexit 1\n');
-    await git('config', 'core.fsmonitor', hook.replace(/\\/g, '/'));
     writeFileSync(join(worktree.path, 'tracked.txt'), 'slow collect\n');
-    let finished = false;
-    const collecting = manager.collect('slow').finally(() => {
-      finished = true;
-    });
-    const mark = (manager as any).collectMark(worktree.path) as string;
-    await until(() => existsSync(mark), 'collect claimed its worktree');
-    await withLock(f.home, async () => {});
-    assert.equal(finished, false, 'the shared lock was free while collect ran git');
+    const git = pauseCollectionGit(t, worktree.path);
+    const collecting = manager.collect('slow', 'worktree+branch');
+    const mark = (manager as any).worktrees.collectMark(worktree.path) as string;
+    try {
+      await until(git.started, 'collect entered Git');
+      assert.equal(existsSync(mark), true, 'collect claimed the worktree before running Git');
+      await withLock(
+        f.home,
+        () =>
+          manager.store.write({ ...manager.store.get('slow'), label: 'updated during collect' }),
+        5000
+      );
+    } finally {
+      git.release();
+      await collecting.catch(() => undefined);
+    }
     assert.match((await collecting).patch, /slow collect/);
+    const stored = manager.store.get('slow');
+    assert.equal(stored.worktree?.removed, true);
+    assert.equal(stored.label, 'updated during collect');
   } finally {
     await manager.dispose();
     f.cleanup();
   }
 });
 
-test('a sibling manager in the same process does not reap a live collect marker', async () => {
+test('a sibling manager in the same process does not reap a live collect marker', async t => {
   const f = fixture();
   const collector = new JobManager(fakeConnector(f.script), f.config);
   const sibling = new JobManager(fakeConnector(f.script, 'agy'), f.config);
   try {
     await collector.initialize();
     await sibling.initialize();
-    const { root, git } = await repo(f.home);
+    const { root } = await repo(f.home);
     const worktree = await createWorktree(root, 'shared', 'shared', 'codex', f.home);
     collector.store.create(meta(f.home, { id: 'shared', state: 'completed', worktree }), 'first');
-    const hook = join(f.home, 'shared-fsmonitor.sh');
-    writeFileSync(hook, '#!/bin/sh\nsleep 1\nexit 1\n');
-    await git('config', 'core.fsmonitor', hook.replace(/\\/g, '/'));
     writeFileSync(join(worktree.path, 'tracked.txt'), 'shared collect\n');
+    const git = pauseCollectionGit(t, worktree.path);
     const collecting = collector.collect('shared');
-    const mark = (collector as any).collectMark(worktree.path) as string;
-    await until(() => existsSync(mark), 'collect claimed its worktree');
-    // The sibling reaps while the collect is still inside its git calls.
-    assert.deepEqual([...(await (sibling as any).liveCollects(true))], [worktree.path]);
-    assert.equal(existsSync(mark), true, 'the live claim survives a sibling reap');
+    const mark = (collector as any).worktrees.collectMark(worktree.path) as string;
+    try {
+      await until(git.started, 'collect entered Git');
+      // The sibling reaps while the collect is still inside its Git calls.
+      await withLock(f.home, async () => {
+        const live = await (sibling as any).worktrees.liveCollectsLocked(true);
+        assert.deepEqual([...live], [worktree.path]);
+        assert.equal(existsSync(mark), true, 'the live claim survives a sibling reap');
+      });
+    } finally {
+      git.release();
+      await collecting.catch(() => undefined);
+    }
     assert.match((await collecting).patch, /shared collect/);
     assert.equal(existsSync(mark), false, 'the claimant removes its own marker');
   } finally {

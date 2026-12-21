@@ -20,12 +20,10 @@ Planned and open work for `agents-jobs`. Behavior lives in the [server reference
 1. Try the job viewer in Claude Desktop, VS Code and Antigravity as MCP Apps hosts.
 2. Test a PowerShell-hosted Job Object launcher for Windows systems that block the compiled helper.
 3. Run the [Codex orchestrator smoke](docs/cli-updates.md#codex-orchestrator-smoke) against a live client. Verify MCP Tasks once Codex releases support.
-4. Split `manager.ts` in five behavior-preserving PRs. Run lint, format check and tests for each PR, one suite at a time.
-   1. Pin the boundaries with the existing cancel-during-preflight, late-close, session-contention and collect-contention checks.
-   2. Extract worktree claims, collection, baseline, escape and creation, preserving admission locking and rollback.
-   3. Extract the supervisor for active attempts, process callbacks, stop, recovery and control, preserving pump order.
-   4. Extract the scheduler for admission, retry, quotas, retention and promotion, preserving both lock sections, FIFO and shared slot counts.
-   5. Extract PR feedback scanning and cursors beside `pr.ts`, preserving hooks, lock scopes and at-least-once delivery.
+4. Finish splitting `manager.ts` in three behavior-preserving PRs. Run lint, format check and tests for each PR, one suite at a time.
+   1. Extract the supervisor for active attempts, process callbacks, stop, recovery and control, preserving pump order.
+   2. Extract the scheduler for admission, retry, quotas, retention and promotion, preserving both lock sections, FIFO and shared slot counts.
+   3. Extract PR feedback scanning and cursors beside `pr.ts`, preserving hooks, lock scopes and at-least-once delivery.
 
 ## Later
 
