@@ -37,8 +37,10 @@ async function setup(t: any, verify = false, treeAlive?: typeof processTreeAlive
   process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
   const realKill = process.kill.bind(process);
   t.mock.method(process, 'kill', (pid: number, signal: any) => {
-    if (!children.some(c => c.pid === pid)) return realKill(pid, signal);
-    if (!alive.has(pid)) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    // POSIX probes the group with a negative PID; Windows probes the process.
+    const workerPid = Math.abs(pid);
+    if (!children.some(c => c.pid === workerPid)) return realKill(pid, signal);
+    if (!alive.has(workerPid)) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
     return true;
   });
   // Every process here is an EventEmitter. Inspection is answered in memory as well.
@@ -291,19 +293,24 @@ test('onClosed retains a kill-failed reservation while its POSIX group lives', a
   );
   try {
     const timers: { fire(): void; ms: number }[] = [];
+    const origSetTimeout = globalThis.setTimeout;
     t.mock.method(globalThis, 'setTimeout', (fire: () => void, ms: number) => {
-      timers.push({ fire, ms });
-      return { unref() {} } as any;
+      if (ms === KILL_TIMEOUT_MS) {
+        timers.push({ fire, ms });
+        return { unref() {} } as any;
+      }
+      return origSetTimeout(fire, ms);
     });
     const stopping = f.active.process.stop();
     await flush();
     timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
     await stopping;
     await f.active.finished;
+    await until(() => probes > 0, 'cleanup checks the process group');
+    const probesBeforeClose = probes;
     f.alive.delete(f.children[0].pid);
     f.children[0].close();
-    await flush();
-    assert.ok(probes > 0);
+    await until(() => probes > probesBeforeClose, 'late close checks the process group again');
     assert.equal(f.manager.store.get(f.job.id).reserved, true);
     groupAlive = false;
     await (f.manager as any).promote();
@@ -347,10 +354,10 @@ test('#8: late onClosed after cancel() retry never reverts meta.json back to kil
     assert.equal(cancelled.reserved, false);
 
     // Late stdio close fires onClosed() with the stale closure job (which had reserved: true, state: 'failed').
+    const get = t.mock.method(f.manager.store, 'get');
     f.alive.delete(f.children[0].pid);
     f.children[0].close();
-    await flush();
-    await new Promise(r => origSetTimeout(r, 50));
+    await until(() => get.mock.callCount() > 0, 'late close reads the settled record');
 
     const afterClose = f.manager.store.get(f.job.id);
     assert.equal(afterClose.state, 'killed', 'late onClosed must not revert state to failed');
