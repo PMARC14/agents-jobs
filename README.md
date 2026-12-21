@@ -10,6 +10,12 @@
 
 Shared tools manage any job by `jobId`: `agent_status`, `agent_result`, `agent_follow`, `agent_message` (steers or resumes), `agent_answer`, `agent_stop`, `agent_list`, `agent_read`, `agent_retry`, `agent_collect`, `agent_pr_feedback`. Also `health`, `selftest` and `debug_log`. Read-only `agents://jobs` MCP resources expose recent job status, final answers and patches (see [docs](docs/agents-jobs.md#resources)).
 
+- Define [role presets](docs/agents-jobs.md#presets) in `config.json` under `presets` to reuse launch settings.
+- Open the [read-only job viewer](docs/agents-jobs.md#job-viewer) as an MCP App or export HTML with `agent_collect` and `exportHtml: true`.
+- List [view-only clients](docs/agents-jobs.md#store-and-configuration) in `readOnlyClients` to allow collection without removal.
+- Grant workers [review access to selected jobs](docs/agents-jobs.md#worker-bridge) and track [parent and child jobs](docs/agents-jobs.md#child-jobs).
+- Use the [PR feedback loop](docs/agents-jobs.md#pr-feedback-loop) to send review comments and failed checks back to the worker.
+
 ## Requirements
 
 - Node.js `>=26.13.1` (pinned in [`.nvmrc`](.nvmrc))

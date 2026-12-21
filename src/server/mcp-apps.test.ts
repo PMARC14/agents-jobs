@@ -161,7 +161,7 @@ for (const era of ['legacy', 'modern'] as const) {
 
       // A read-only client keeps the viewer and every tool the page calls.
       const allowed = await tools(viewer);
-      assert.ok(!allowed.some(tool => tool.name === 'agent_collect'));
+      assert.ok(allowed.some(tool => tool.name === 'agent_collect'));
       assert.deepEqual(allowed.find(tool => tool.name === 'agent_list')._meta, list._meta);
       for (const name of ['agent_status', 'agent_read'])
         assert.ok(allowed.some(tool => tool.name === name));

@@ -1,21 +1,32 @@
 # Roadmap
 
-Planned and open work for `agents-jobs`. Behavior lives in the [server reference](docs/agents-jobs.md); design reasons in the [reasoning file](docs/agents-jobs.reasoning.md).
+Planned and open work for `agents-jobs`. Behavior lives in the [server reference](docs/agents-jobs.md). Design reasons live in the [reasoning file](docs/agents-jobs.reasoning.md).
 
 ## Open gaps
 
-- **Sandboxing on Windows:** Codex and agy sandboxes break Git Bash, so test-running worktree jobs use `trusted`. Whether Codex `trusted` can run inside Codex's own Windows sandbox is untested.
-- **Zombie-only process groups on Linux:** a container whose PID 1 never reaps orphans can leave a finished job's process group made only of zombies. The group still answers liveness probes, so its slot stays reserved until the container reaps them. A `/proc` scan to ignore zombies was tried and dropped: incomplete scans could free a live group.
-- **Clean installs:** install and rollback on a clean machine, a signed-out profile (`health` reports `needs_login`) and a missing CLI (`cli_missing`) need a full pass.
-- **Windows cleanup budget:** sequential process probes can outlast the 30-second cleanup budget under host load; the outer deadline then reports unconfirmed cleanup before verification ends. Tuning is open.
-- **Low-level lock errors:** `readDecision` and `expireQuestion` propagate transient lock errors to direct callers; the bridge and manager retry them.
-- **Resumed-job watches:** a watch of a resumed job carries the prior job's answered-input filter. No collision with generated question IDs is known.
-- **MCP 2026-07-28 fallback:** Claude Code 2.1.347 waits about 3 seconds for the `server/discover` reply; a server that starts slower (for example under load when many sessions resume at once) is treated as `2025-11-25`, and Claude Code sends no task requests in that dialect, so the session gets no wakes until the server is reconnected (`/mcp`); its MCP log then reads `protocolEra: legacy` and "answered the server/discover probe after its bound". The entry now answers discover before loading the server (about 35 ms cold, 76 ms with 16 concurrent starts), so only extreme load should still hit this; watch for it after Claude Code updates.
-- **MCP 2026-07-28 notifications:** modern connections still get unsolicited `notifications/tasks/status`; the extension defines `notifications/tasks` on a `subscriptions/listen` stream, which is not implemented. Clients poll `tasks/get` either way.
-- **agy tool steps:** tool-step handling skips inline approval sampling; the 500 ms pump still samples approvals.
+- **Sandboxing on Windows.** Codex and agy sandboxes break Git Bash. Worktree jobs that run tests use `trusted`. Running Codex `trusted` inside its own Windows sandbox is untested.
+- **Zombie-only process groups on Linux.** When PID 1 leaves orphans unreaped, a group of zombies still answers liveness probes and holds a job slot. An incomplete `/proc` scan can free a live group.
+- **Clean installs.** Test installation and rollback on a clean machine. Check `health` with a signed-out profile (`needs_login`) and a missing CLI (`cli_missing`).
+- **Windows cleanup budget.** Under load, sequential process probes can exceed 30 seconds. The deadline reports unconfirmed cleanup before verification ends.
+- **Low-level lock errors.** Direct callers of `readDecision` and `expireQuestion` receive transient lock errors. The bridge and manager retry them.
+- **Resumed-job watches.** A watch inherits the previous job's answered-input filter. No collision with generated question IDs is known.
+- **MCP 2026-07-28 fallback.** Claude Code 2.1.347 allows about three seconds for `server/discover`. Under extreme load it can fall back to `2025-11-25` and log `protocolEra: legacy`. It sends no task requests in that dialect. Reconnect with `/mcp` to restore wakes.
+- **MCP 2026-07-28 notifications.** Modern connections receive unsolicited `notifications/tasks/status`. The server lacks the extension's `subscriptions/listen` stream for `notifications/tasks`. Clients poll `tasks/get`.
+- **agy tool steps.** Tool steps skip inline approval sampling. The pump samples approvals every 500 ms.
+- **Role presets.** Presets load at startup and apply only to launches. They cannot select models from `models.json` categories.
 
 ## Next work
 
-1. **Features:** none planned. Role presets, the PR feedback loop (`agent_pr_feedback`), viewing rights (read-only clients, worker review grants), parent/child jobs and the read-only job viewer (MCP App and `exportHtml`) are done. The viewer has run only in a fake host; try it in Claude Desktop, VS Code and Antigravity. Presets v1 has no hot reload, no presets on `agent_message` or `agent_retry`, and no models from `models.json` categories. The read-only patch viewer is done for saved patches (`agent_read` `stat` and `file`); a live preview of uncollected worktrees is not planned, because `git diff` rewrites the job's index even with `--no-optional-locks`.
+1. **Reliability.** Give session conflicts a distinct `session_busy` reason so orchestrators know to wait and retry. Conflicts currently return `not_resumable` or `still_reserved`. Replace fixed delays with condition waits in the `codexAppServer` elicitation test and other tests that fail only under full-suite load. Run all POSIX-only test files in a dedicated Linux CI job. The Linux quick check covers a subset.
+2. Try the job viewer in Claude Desktop, VS Code and Antigravity as MCP Apps hosts.
+3. Test a PowerShell-hosted Job Object launcher for Windows systems that block the compiled helper.
+4. Use Codex as an orchestrator.
+5. Split `manager.ts` into a scheduler, supervisor and worktree service.
 
-Not planned: one `JobManager` per machine, unless per-connector state causes a bug.
+## Later
+
+- Refuse a launch whose owned paths overlap a live job's owned paths.
+- Limit tool calls or turns per job.
+- Report merge readiness without changing the repository.
+- Capture per-turn snapshots with a temporary Git index. Even with `--no-optional-locks`, `git diff` can rewrite the job's index.
+- Provide an event feed for clients without Tasks.

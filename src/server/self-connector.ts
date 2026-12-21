@@ -23,7 +23,6 @@ export const CONTROL_TOOLS = [
   'agent_answer',
   'agent_retry',
   'agent_stop',
-  'agent_collect',
   'agent_pr_feedback',
 ] as const;
 
@@ -75,7 +74,7 @@ export function hiddenReason(toolName: string, name: string | undefined): string
     ? `${toolName} is not available to this client: it is listed in readOnlyClients and may only view jobs`
     : `${toolName} is hidden from this client, which has its own native subagents; set showSelfConnector (or AGENTS_JOBS_SHOW_SELF_CONNECTOR=1) to use it`;
 }
-type RequestParams = { _meta?: Record<string, unknown> };
+type RequestParams = { arguments?: Record<string, unknown>; _meta?: Record<string, unknown> };
 /**
  * The client a request comes from, by the request's own dialect. A 2026-07-28 request names it
  * only in `_meta["io.modelcontextprotocol/clientInfo"]` (there is no initialize, and no fallback);
@@ -115,12 +114,20 @@ export function hiddenForRequest(
 ) {
   return hiddenToolsFor(clientNameForRequest(params?._meta), prefixOf);
 }
-/** The refusal for a hidden tool on this request, or undefined when the request may call it. */
+/** The refusal for a restricted call on this request, or undefined when the request may call it. */
 export function refusalForRequest(
   toolName: string,
   prefixOf: (connector: string) => string | undefined,
   params?: RequestParams
 ): string | undefined {
   const name = clientNameForRequest(params?._meta);
+  const remove = params?.arguments?.remove;
+  if (
+    toolName === 'agent_collect' &&
+    remove !== undefined &&
+    remove !== 'none' &&
+    isReadOnlyClient(name)
+  )
+    return 'Clients listed in readOnlyClients cannot remove a worktree or branch with agent_collect. Omit remove or set it to "none".';
   return hiddenToolsFor(name, prefixOf).has(toolName) ? hiddenReason(toolName, name) : undefined;
 }
