@@ -1,4 +1,4 @@
-import { jobObjectSkip } from '../jobs/test-helpers.js';
+import { jobObjectSkip, until } from '../jobs/test-helpers.js';
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess, { ChildProcess, SpawnOptions } from 'child_process';
@@ -297,11 +297,8 @@ test(
       assert.equal(result.timedOut, true);
       assert.equal(result.ok, false);
       // A SIGKILLed orphan stays a zombie until init reaps it; isAlive sees it until then.
-      const deadline = Date.now() + 10000;
-      while (await isAlive({ pid: descPid!, startTime: descStartTime })) {
-        assert.ok(Date.now() < deadline, 'the descendant is gone');
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
+      const descendant = { pid: descPid!, startTime: descStartTime };
+      await until(async () => !(await isAlive(descendant)), 'the descendant is gone', 10000);
     } finally {
       helperTimeouts.killGraceMs = savedGrace;
       helperTimeouts.pipeDrainMs = savedDrain;

@@ -932,7 +932,7 @@ test('B1 (both launch orders): session exclusivity blocks concurrent continuatio
         manager2.message(parent.jobId, 'second resume on same session'),
         (err: unknown) =>
           err instanceof JobError &&
-          (err.reason === 'not_resumable' || err.reason === 'still_reserved') &&
+          err.reason === 'session_busy' &&
           err.message.includes(prFollow.jobId)
       );
 
@@ -941,7 +941,7 @@ test('B1 (both launch orders): session exclusivity blocks concurrent continuatio
         manager2.start({ prompt: 'explicit resume', cwd: f.home, resumeSession: 'fake-session' }),
         (err: unknown) =>
           err instanceof JobError &&
-          (err.reason === 'not_resumable' || err.reason === 'still_reserved') &&
+          err.reason === 'session_busy' &&
           err.message.includes(prFollow.jobId)
       );
       manager2.store.create(
@@ -957,7 +957,7 @@ test('B1 (both launch orders): session exclusivity blocks concurrent continuatio
         manager2.requeue('old-failed-cont'),
         (err: unknown) =>
           err instanceof JobError &&
-          (err.reason === 'not_resumable' || err.reason === 'still_reserved') &&
+          err.reason === 'session_busy' &&
           err.message.includes(prFollow.jobId)
       );
 

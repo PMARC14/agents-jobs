@@ -739,8 +739,11 @@ test('cancelling a job in the middle of a step is not reported as a missing hook
       cwd: f.home,
       approvals: 'on-request',
     });
-    await until(() => f.manager.store.get(jobId).state === 'running', 'running', 15000);
-    await new Promise(done => setTimeout(done, 800));
+    await until(
+      () => f.manager.store.read(jobId, 'stdout').includes('"state":"ACTIVE"'),
+      'active tool step',
+      15000
+    );
     await f.manager.cancel(jobId);
     await until(() => f.manager.store.get(jobId).state !== 'running', 'stopped', 15000);
     const job = f.manager.store.get(jobId);

@@ -22,7 +22,8 @@ function usageSetup(f: ReturnType<typeof fixture>) {
 test('a quota pause published during the settlement usage refresh is not retried until settlement ends', async () => {
   const f = fixture();
   usageSetup(f);
-  const connector = fakeConnector(f.script, 'codex', Date.now() + 1);
+  const resetAt = Date.now() + 1;
+  const connector = fakeConnector(f.script, 'codex', resetAt);
   let entered!: () => void;
   let release!: () => void;
   const probing = new Promise<void>(resolve => {
@@ -51,7 +52,7 @@ test('a quota pause published during the settlement usage refresh is not retried
     });
     await probing;
     await until(() => manager.store.get(jobId).state === 'paused', 'pause published');
-    await new Promise(resolve => setTimeout(resolve, 5)); // the reset time has passed
+    await until(() => Date.now() >= resetAt, 'quota reset');
     await (manager as any).pump();
     await (manager as any).pump();
     const held = manager.store.get(jobId);

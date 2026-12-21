@@ -2,6 +2,7 @@ name: CI
 
 # Limited CI minutes; Windows minutes bill double:
 # - every non-draft PR update runs lint/build/pack on Linux (docs-only changes skip CI);
+# - PR updates also run POSIX tests on Linux;
 # - the `run-ci-full` label, or Actions > CI > Run workflow with "full", adds the Windows test suite.
 on:
   pull_request:
@@ -37,9 +38,33 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm run build
-      - name: POSIX tests
-        run: node --import ./scripts/test-env.mjs --test dist/jobs/private-fs.test.js dist/jobs/lock.test.js dist/jobs/proc.test.js dist/jobs/shell.test.js dist/server/commandExecutor.test.js dist/hooks/hook-safety.test.js dist/connectors/agy/agy-approvals.test.js
       - run: npm pack --dry-run
+
+  posix-tests:
+    if: github.event.action != 'labeled' || github.event.label.name == 'run-ci' || github.event.label.name == 'run-ci-full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      AGENTS_JOBS_NO_JOBOBJECT: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: POSIX tests
+        run: >-
+          node scripts/test-run.mjs --test-concurrency=4
+          dist/connectors/agy/agy-approvals.test.js
+          dist/hooks/hook-safety.test.js
+          dist/jobs/lock.test.js
+          dist/jobs/manager-review.test.js
+          dist/jobs/private-fs.test.js
+          dist/jobs/proc.test.js
+          dist/jobs/shell.test.js
+          dist/server/commandExecutor.test.js
 
   test:
     if: (github.event_name == 'workflow_dispatch' && inputs.full) || github.event.label.name == 'run-ci-full'

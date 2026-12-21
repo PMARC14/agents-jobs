@@ -224,7 +224,10 @@ test('a collect marker reserves its worktree; markers of exited servers are reap
     await assert.rejects(manager.requeue('done'), /being collected/);
     await assert.rejects(manager.collect('done'), /already being collected/);
     manager.store.create(meta(f.home, { id: 'waiting', state: 'queued', worktree }), 'second');
-    await new Promise(resolve => setTimeout(resolve, 1500));
+    await until(async () => {
+      await (manager as any).pump();
+      return !!manager.store.get('waiting').owner;
+    }, 'scheduler claims the queued job');
     assert.equal(
       manager.store.get('waiting').state,
       'queued',

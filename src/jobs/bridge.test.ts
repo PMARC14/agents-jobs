@@ -172,11 +172,12 @@ async function wire(s: ReturnType<typeof setup>) {
   const rpc = async (method: string, params: object = {}): Promise<any> => {
     if (method !== 'tasks/result') return send(method, params);
     await assert.rejects(send(method, params), /not part of the 2026-07-28 Tasks extension/);
-    for (;;) {
-      const task = await send('tasks/get', params);
-      if (task.status !== 'working') return task.result;
-      await new Promise(resolve => setTimeout(resolve, 25));
-    }
+    let task: any;
+    await until(async () => {
+      task = await send('tasks/get', params);
+      return task.status !== 'working';
+    }, 'bridge task finishes');
+    return task.result;
   };
   return {
     rpc,

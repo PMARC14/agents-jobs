@@ -75,6 +75,7 @@ Results and file pages cap text at 20,000 characters. Stopped jobs without final
 | `unknown_job`                     | -32602 | No job has this `jobId`.                                                                                                                                                   |
 | `unknown_connector`               | -32602 | A stored job names no loaded connector. (An unknown `agent_retry.connector` fails schema validation with `invalid_arguments`: the option is an enum of loaded connectors.) |
 | `still_reserved`, `not_resumable` | -32603 | `agent_message` on a job that is still running, queued or cleaning up.                                                                                                     |
+| `session_busy`                    | -32603 | Another live job holds the native session requested by a launch, resume or retry. Wait for it to stop and release the session, then retry.                                 |
 | `no_session`                      | -32603 | `agent_message` or `agent_pr_feedback` on a job with no session to resume (`agent_pr_feedback` suggests `agent_retry` or `handoffFrom`).                                   |
 | `gh_unavailable`                  | -32603 | `agent_pr_feedback` when `gh` is not installed, not on `PATH`, or not signed in (`gh auth login`).                                                                         |
 
@@ -331,7 +332,7 @@ Quota snapshots advise launch decisions. Usage percentages and priorities never 
 
 - At launch, the job records its category label, resolved model and effort, and pools. Settling releases it from the active count.
 - Launch responses include `advisory`, and `<p>_usage` includes `scheduling`. Each pool window reports observed usage, snapshot age, reset information and the count of other active jobs (`queued` or `running`). `<p>_usage` counts all active jobs.
-- **Session exclusivity.** Follow-ups (`agent_message`), explicit `resumeSession` launches and same-connector `agent_retry` calls check under the queue lock that no other `queued`, `running` or `reserved` job holds the same connector and native session (while keeping unstarted quota-paused continuations replaceable). During promotion, the scheduler skips any queued job whose connector and native session is already held by a running, reserved or just-promoted job.
+- **Session exclusivity.** Follow-ups, launches that resume a session and same-connector retries check under the queue lock that no other queued, running or reserved job holds the same connector and native session. Unstarted quota-paused continuations remain replaceable. During promotion, a job blocked by a running, reserved or just-promoted job stays queued with `reason: session_busy` in `agent_status`. The scheduler clears the reason when the session becomes free.
 - Missing snapshots, snapshots older than 30 minutes and passed resets emit warnings. Windows with passed resets read `unknown — reset passed`, never `0%`. Malformed pool or cache files never fail a launch.
 
 ## Hand-offs
