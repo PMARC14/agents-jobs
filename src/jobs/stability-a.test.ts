@@ -458,7 +458,7 @@ test('a second continuation of a worktree job is rejected while the first is sti
     );
     const gate = join(f.home, 'gate');
     const first = await manager.send('wt-src', JSON.stringify({ gate }));
-    await assert.rejects(manager.send('wt-src', 'second'), /already continues in this worktree/);
+    await assert.rejects(manager.send('wt-src', 'second'), { reason: 'session_busy' });
     await assert.rejects(manager.requeue('wt-src'), /already continues in this worktree/);
     writeFileSync(gate, '1');
     await until(() => manager.store.get(first.jobId).state === 'completed');

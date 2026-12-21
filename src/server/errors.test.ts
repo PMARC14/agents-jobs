@@ -28,6 +28,14 @@ test('tool errors carry a JobError reason and its JSON-RPC code', () => {
   const busy = errorOf(toolErrorResult('agent_message', new JobError('still_reserved', 'busy')));
   assert.equal(busy.code, -32603);
   assert.equal(busy.reason, 'still_reserved');
+  const conflict = new JobError('session_busy', 'wait for the session');
+  const result = errorOf(toolErrorResult('codex_agent', conflict));
+  assert.equal(result.code, -32603);
+  assert.equal(result.reason, 'session_busy');
+  const rpcError = toMcpError(conflict);
+  assert.ok(rpcError instanceof McpError);
+  assert.equal(rpcError.code, -32603);
+  assert.deepEqual(rpcError.data, { reason: 'session_busy' });
   const plain = toolErrorResult('agent_stop', new Error('boom'));
   assert.equal(plain.isError, true);
   assert.deepEqual(errorOf(plain), {

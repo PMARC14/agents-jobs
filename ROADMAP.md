@@ -17,11 +17,10 @@ Planned and open work for `agents-jobs`. Behavior lives in the [server reference
 
 ## Next work
 
-1. **Reliability.** Give session conflicts a distinct `session_busy` reason so orchestrators know to wait and retry. Conflicts currently return `not_resumable` or `still_reserved`. Replace fixed delays with condition waits in the `codexAppServer` elicitation test and other tests that fail only under full-suite load. Run all POSIX-only test files in a dedicated Linux CI job. The Linux quick check covers a subset.
-2. Try the job viewer in Claude Desktop, VS Code and Antigravity as MCP Apps hosts.
-3. Test a PowerShell-hosted Job Object launcher for Windows systems that block the compiled helper.
-4. Use Codex as an orchestrator.
-5. Split `manager.ts` into a scheduler, supervisor and worktree service.
+1. Try the job viewer in Claude Desktop, VS Code and Antigravity as MCP Apps hosts.
+2. Test a PowerShell-hosted Job Object launcher for Windows systems that block the compiled helper.
+3. Use Codex as an orchestrator.
+4. Split `manager.ts` into a scheduler, supervisor and worktree service.
 
 ## Later
 

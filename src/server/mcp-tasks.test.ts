@@ -144,12 +144,12 @@ for (const prefix of ['codex', 'agy']) {
       if (era === 'modern' && method === 'tasks/result') {
         // SEP-2663 removed the blocking read; a modern client polls tasks/get instead.
         assert.equal((await raw(method, modernParams)).error?.code, -32601);
-        for (const deadline = Date.now() + 30000; Date.now() < deadline; ) {
-          const task = await rpc('tasks/get', params);
-          if (task.status !== 'working') return task.result;
-          await new Promise(resolve => setTimeout(resolve, 25));
-        }
-        assert.fail(`task ${params.taskId} still working after 30 s of tasks/get polling`);
+        let task: any;
+        await until(async () => {
+          task = await rpc('tasks/get', params);
+          return task.status !== 'working';
+        }, `task ${params.taskId} finishes`);
+        return task.result;
       }
       const response = await raw(method, era === 'modern' ? modernParams : params);
       assert.equal(response.error, undefined, JSON.stringify(response.error));

@@ -165,7 +165,7 @@ test('trusted app-server honors requested approvals while full always bypasses t
       });
       try {
         handler(JSON.stringify({ id: 1, result: {} }), 'stdout');
-        await new Promise<void>(resolve => setImmediate(resolve));
+        await until(() => writes.some(m => m.method === 'thread/start'), 'thread/start request');
         const thread = writes.find(m => m.method === 'thread/start');
         assert.equal(
           thread.params.approvalPolicy,
@@ -804,8 +804,10 @@ test('unanswered MCP elicitation declines with no content at approvalTimeoutMin'
       transport: 'app-server',
       approvalTimeoutMin: 0.03,
     });
-    const event = await f.manager.watch(jobId, 10, { untilNextEvent: {} });
-    assert.equal(event.event, 'question');
+    await until(
+      () => f.messages().some(m => m.id === 'mcp-elicitation' && m.result),
+      'elicitation timeout reply'
+    );
     await until(() => f.manager.store.get(jobId).state === 'completed');
     assert.deepEqual(JSON.parse((await f.manager.result(jobId)).final), { action: 'decline' });
     assert.equal(f.manager.store.get(jobId).awaitingInput, undefined);

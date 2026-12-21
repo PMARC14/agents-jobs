@@ -234,12 +234,14 @@ test('session exclusivity blocks concurrent follow-ups, explicit resumeSession l
 
     // A second follow-up, an explicit resumeSession launch, and a same-connector retry are all refused.
     const isSessionBusy = (err: unknown) =>
-      err instanceof JobError &&
-      (err.reason === 'not_resumable' || err.reason === 'still_reserved') &&
-      err.message.includes(live.jobId);
+      err instanceof JobError && err.reason === 'session_busy' && err.message.includes(live.jobId);
     await assert.rejects(manager.message(parent.jobId, 'second follow-up'), isSessionBusy);
     await assert.rejects(
       manager.start({ prompt: 'explicit resume', cwd: f.home, resumeSession: 'fake-session' }),
+      isSessionBusy
+    );
+    await assert.rejects(
+      manager.start({ prompt: 'same-connector handoff', cwd: f.home, handoffFrom: parent.jobId }),
       isSessionBusy
     );
     manager.store.create(
@@ -306,14 +308,20 @@ test('scheduler promotion never runs two jobs on the same connector and native s
     await (manager as any).pump();
     await until(() => manager.store.get(first.jobId).state === 'running');
     await (manager as any).pump();
-    const secondWhileRunning = manager.store.get(second.jobId);
-    assert.equal(secondWhileRunning.state, 'queued');
-    assert.ok(!secondWhileRunning.reserved, 'second job on same session stays unreserved');
+    assert.partialDeepStrictEqual(await manager.status(second.jobId), {
+      state: 'queued',
+      reason: 'session_busy',
+    });
+    assert.ok(
+      !manager.store.get(second.jobId).reserved,
+      'second job on same session stays unreserved'
+    );
 
     writeFileSync(gate1, '');
     await until(() => manager.store.get(first.jobId).state === 'completed');
     await (manager as any).pump();
     await until(() => manager.store.get(second.jobId).state === 'running');
+    assert.equal(manager.store.get(second.jobId).reason, undefined);
     writeFileSync(gate2, '');
     await until(() => manager.store.get(second.jobId).state === 'completed');
   } finally {

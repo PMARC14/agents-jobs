@@ -683,7 +683,7 @@ export class JobManager {
       handoffFrom = ORCHESTRATOR;
     } else if (options.handoffFrom && !followUpOf) {
       const from = this.store.get(options.handoffFrom);
-      this.assertHandoffSource(from);
+      this.assertHandoffSource(from, connector, resumeSession);
       initialHandoffState = from.state;
       handoffFrom = from.id;
       if (from.connector === connector && from.sessionId) resumeSession ??= from.sessionId;
@@ -771,7 +771,7 @@ export class JobManager {
           throw new JobError('invalid_arguments', VERIFY_MODE_ERROR);
       } else if (handoffSourceId) {
         const from = this.store.get(handoffSourceId);
-        this.assertHandoffSource(from);
+        this.assertHandoffSource(from, connector, resumeSession);
         if (from.state !== initialHandoffState)
           throw new Error('handoffFrom job changed state while preparing hand-off');
       }
@@ -841,8 +841,8 @@ export class JobManager {
             this.isDirectory(original.worktree.path)
               ? original.worktree
               : undefined;
-          if (reusable) this.assertWorktreeFree(reusable.path, original);
           this.assertSessionFree(original);
+          if (reusable) this.assertWorktreeFree(reusable.path, original);
           // A resume that paused on a quota pause before starting is still pending: the new message joins its
           // prompt and replaces it, whether sent to the pending follow-up or to the job it continues.
           if (internal.mergePending) {
@@ -901,7 +901,7 @@ export class JobManager {
         } else {
           const from = handoffSourceId ? this.store.get(handoffSourceId) : undefined;
           if (from) {
-            this.assertHandoffSource(from);
+            this.assertHandoffSource(from, connector, resumeSession);
             if (from.state !== initialHandoffState)
               throw new Error('handoffFrom job changed state while preparing hand-off');
           }
@@ -954,7 +954,7 @@ export class JobManager {
     }
   }
 
-  private assertHandoffSource(job: JobMeta): void {
+  private assertHandoffSource(job: JobMeta, connector: string, resumeSession?: string): void {
     // Two continuations of one source would resume the same native session twice.
     if (job.reason === 'superseded')
       throw new Error(
@@ -968,10 +968,16 @@ export class JobManager {
           !terminal(other) &&
           [other.handoffFrom, other.followUpOf, other.requeuedFrom].includes(job.id)
       );
-    if (continuation)
+    if (continuation) {
+      this.assertSessionFree({
+        id: job.id,
+        connector,
+        resumeSession: resumeSession ?? (job.connector === connector ? job.sessionId : undefined),
+      });
       throw new Error(
         `handoffFrom job already continues in ${continuation.id}; hand off from that job, or stop it first`
       );
+    }
     if (!terminal(job) && job.state !== 'paused')
       throw new Error('handoffFrom must name a stopped, paused or failed job');
     if (job.reserved)
@@ -991,7 +997,9 @@ export class JobManager {
   }
 
   /** Any other queued, running or reserved job on the same connector and native session. */
-  private liveSessionContinuation(target: JobMeta): JobMeta | undefined {
+  private liveSessionContinuation(
+    target: Pick<JobMeta, 'id' | 'connector' | 'sessionId' | 'resumeSession'>
+  ): JobMeta | undefined {
     const sessions = [target.sessionId, target.resumeSession].filter((s): s is string => !!s);
     if (!sessions.length) return undefined;
     return this.store.list().find(other => {
@@ -1001,12 +1009,14 @@ export class JobManager {
     });
   }
 
-  /** Must run under the shared lock. Two live continuations must never resume one native session. */
-  private assertSessionFree(original: JobMeta): void {
+  /** Call under the shared lock before publishing a job, even if a preflight already checked. */
+  private assertSessionFree(
+    original: Pick<JobMeta, 'id' | 'connector' | 'sessionId' | 'resumeSession'>
+  ): void {
     const active = this.liveSessionContinuation(original);
     if (active)
       throw new JobError(
-        active.reserved ? 'still_reserved' : 'not_resumable',
+        'session_busy',
         `Job ${active.id} already continues this session; wait for it to stop or stop it first`
       );
   }
@@ -2093,11 +2103,19 @@ export class JobManager {
             this.store.save(job, this.owner);
             continue;
           }
-          if (slots >= this.config.maxJobs) continue;
-          if (job.worktree && !job.worktree.removed && busyWorktrees.has(job.worktree.path))
-            continue;
           const keys = jobSessions(job);
-          if (keys.some(key => busySessions.has(key))) continue;
+          const sessionBusy = keys.some(key => busySessions.has(key));
+          const previousReason = job.reason;
+          if (sessionBusy) job.reason = 'session_busy';
+          else if (job.reason === 'session_busy') job.reason = undefined;
+          if (
+            sessionBusy ||
+            slots >= this.config.maxJobs ||
+            (job.worktree && !job.worktree.removed && busyWorktrees.has(job.worktree.path))
+          ) {
+            if (job.reason !== previousReason) this.store.save(job, this.owner);
+            continue;
+          }
           if (job.worktree && !job.worktree.removed) busyWorktrees.add(job.worktree.path);
           for (const key of keys) busySessions.add(key);
           // Reserve before spawning, under the same lock used by both forks.
@@ -3517,6 +3535,9 @@ export class JobManager {
         throw new Error(VERIFY_MODE_ERROR);
       if (original.worktree?.removed)
         throw new Error('The worktree was removed; start a new job with the saved prompt');
+      const resumeSession = agent === original.connector ? original.resumeSession : undefined;
+      if (resumeSession)
+        this.assertSessionFree({ id: original.id, connector: agent, resumeSession });
       if (original.worktree) this.assertWorktreeFree(original.worktree.path, original);
       this.assertLaunchCap();
       const id = randomUUID();
@@ -3538,7 +3559,7 @@ export class JobManager {
         reserved: false,
         sessionId: undefined,
         // A native session belongs to one CLI; another connector must start fresh.
-        resumeSession: agent === original.connector ? original.resumeSession : undefined,
+        resumeSession,
         ownSession: agent === original.connector ? ownSession(original) : true,
         transport:
           agent === original.connector
@@ -3585,7 +3606,6 @@ export class JobManager {
       targetConnector?.validateLaunch?.(meta);
       meta.manualRequeue = true;
       meta.requeuedFrom = original.id;
-      if (meta.resumeSession) this.assertSessionFree(meta);
       this.store.create(
         meta,
         handoff +

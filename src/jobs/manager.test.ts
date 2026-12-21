@@ -480,7 +480,7 @@ test('failed orphan cleanup keeps the slot and cleanup identities until terminat
     assert.deepEqual(orphan.descendants, [child]);
     await assert.rejects(() => manager.requeue('orphan'), /still alive/);
     const next = await manager.start({ prompt: 'next', cwd: f.home });
-    await new Promise(resolveWait => setTimeout(resolveWait, 1500));
+    await (manager as any).pump();
     assert.equal(
       store.get(next.jobId).state,
       'queued',
@@ -1142,7 +1142,7 @@ test('H5: a stale request is acked expired and not applied; one for another owne
     await until(() => existsSync(join(dir, 'stale.ack.json')), 'stale request acked');
     assert.equal(JSON.parse(readFileSync(join(dir, 'stale.ack.json'), 'utf8')).status, 'expired');
     assert.equal(existsSync(join(dir, 'stale.json')), false);
-    await new Promise(resolve => setTimeout(resolve, 1200));
+    await (owner as any).pump();
     assert.equal(existsSync(join(dir, 'foreign.json')), true, 'a request for another owner stays');
     assert.equal(existsSync(join(dir, 'foreign.ack.json')), false);
     assert.equal(owner.store.get(jobId).state, 'running');
@@ -1341,7 +1341,7 @@ test('a request that lingers after its ack is collected is not applied twice', a
     // The caller collected the ack, but the owner could not remove the request (a scanner held it).
     unlinkSync(join(dir, 'again.ack.json'));
     writeFileSync(join(dir, 'again.json'), request);
-    await new Promise(resolve => setTimeout(resolve, 1500));
+    await (owner as any).pump();
     assert.equal(applied, 1, 'the same request id was applied once');
     assert.equal(existsSync(join(dir, 'again.ack.json')), false);
     writeFileSync(gate, '');
