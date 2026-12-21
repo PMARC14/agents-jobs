@@ -1061,7 +1061,7 @@ test('H5: a foreign stop and two approvals are answered each by its own ack', as
     const { jobId } = await owner.start({ prompt: JSON.stringify({ gate }), cwd: f.home });
     await until(() => owner.store.get(jobId).state === 'running');
     const request = (approvalId: string) =>
-      (other as any).requestControl(
+      (other as any).supervisor.requestControl(
         jobId,
         { kind: 'approval', approvalId, decision: 'accept' },
         30000,
@@ -1160,7 +1160,7 @@ test('H5: a caller timeout unlinks only its own request; a dead owner or an ende
   try {
     await other.initialize();
     const call = (id: string, body: object, ms = 30000) =>
-      (other as any).requestControl(id, body, ms, 'timed out') as Promise<unknown>;
+      (other as any).supervisor.requestControl(id, body, ms, 'timed out') as Promise<unknown>;
     const dir = await foreignRunning(f, other, 'alive', { pendingApproval: approval });
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'neighbour.json'), '{}');
@@ -1248,7 +1248,7 @@ test('Review 1: a foreign stop or a shutdown during the baseline keeps the worke
       stopping = other.cancel(job.id);
       stopping.catch(() => {});
       await until(
-        () => (manager as any).pendingStop(job.id) !== undefined,
+        () => (manager as any).supervisor.pendingStop(job.id) !== undefined,
         'the stop request was written'
       );
     };
@@ -1258,7 +1258,7 @@ test('Review 1: a foreign stop or a shutdown during the baseline keeps the worke
     assert.equal(stored.state, 'killed');
     assert.equal(stored.reason, 'cancelled');
     assert.equal(stored.reserved, false);
-    assert.equal((manager as any).active.has('r1-stop'), false);
+    assert.equal((manager as any).supervisor.active.has('r1-stop'), false);
     assert.deepEqual(readdirSync(join(manager.store.dir('r1-stop'), 'control')), []);
 
     await other.dispose(); // A live sibling would take the handed-back job.
@@ -1271,7 +1271,7 @@ test('Review 1: a foreign stop or a shutdown during the baseline keeps the worke
     assert.equal(down.state, 'queued');
     assert.equal(down.reserved, false);
     assert.equal(down.owner, undefined);
-    assert.equal((manager as any).active.has('r1-down'), false);
+    assert.equal((manager as any).supervisor.active.has('r1-down'), false);
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.equal(existsSync(log), false, 'the worker must never have started');
   } finally {

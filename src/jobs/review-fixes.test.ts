@@ -254,7 +254,7 @@ test('respond() racing question expiry leaves the old job superseded and does no
     // Actually we can directly trigger the exact lines in respond(): put question.json back, let sample() run,
     // and expire+unlink right inside active.sample so line 581 sees no expiredInput yet? No, sample runs BEFORE 581.
     // Instead, override active.sample to keep awaitingInput, and unlink+expire on the SECOND dir() call (inside answerBridge).
-    const active = (manager as any).active.get(started.jobId);
+    const active = (manager as any).supervisor.active.get(started.jobId);
     active.job.awaitingInput = { qid, question: 'Pick?', askedAt: Date.now() };
     manager.store.save(active.job, (manager as any).owner);
     writeFileSync(
