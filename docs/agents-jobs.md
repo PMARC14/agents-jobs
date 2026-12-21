@@ -11,6 +11,7 @@
 - [Capabilities](#capabilities)
 - [Messages and input](#messages-and-input)
 - [Tasks and progress](#tasks-and-progress)
+  - [Codex as orchestrator](#codex-as-orchestrator)
 - [Resources](#resources)
 - [Job viewer](#job-viewer)
 - [Store and configuration](#store-and-configuration)
@@ -238,7 +239,24 @@ Clients without MCP Tasks support (for example agy, plain Codex CLI and most oth
 
 `agent_answer` sent through a server that does not own the job returns once the owner has cleared the question or approval (up to 2 s), so a following `agent_follow` cannot receive it again.
 
-Polling pattern: launch with `wait: false`, keep the `jobId`, then call `agent_follow` with `maxWaitSec` below the client's tool timeout (or `agent_status`) until the state is final, and read it with `agent_result`. `agent_follow` returns `timedOut: true` when the window passes with no event, so repeat it. Cancelling or timing out a follow never stops the job.
+Set `agent_follow`'s `maxWaitSec` below the client's tool timeout. A window with no new event returns `timedOut: true`. Cancelling or timing out a follow never stops the job. See [Codex as orchestrator](#codex-as-orchestrator) for the polling loop.
+
+### Codex as orchestrator
+
+Use ordinary MCP tool calls to poll jobs within a Codex turn. Register the built stdio server with an absolute path, then start a new Codex session:
+
+```sh
+codex mcp add agents -- node "/absolute/path/to/agents-jobs/dist/index.js"
+```
+
+Call `health` and check `client` for Codex detection and hidden tools. To launch Codex workers too, opt in to [own-connector visibility](#store-and-configuration) with `"showSelfConnector": true` in `config.json` or by adding `--env AGENTS_JOBS_SHOW_SELF_CONNECTOR=1` before `--` in the registration command.
+
+1. Launch with `wait: false` and an `idempotencyKey`. Keep the `jobId` and reuse the same key if you replay the launch after a timeout.
+2. Call `agent_follow` with `maxWaitSec: 20` under Codex's [default 60-second tool timeout](https://learn.chatgpt.com/docs/config-file/config-reference). Repeat after `timedOut`. With several jobs, scan `agent_status` for each active job between follows.
+3. For a question or approval, use `agent_status` to get the current `qid` or `approvalId` and pass it to `agent_answer` with `wait: false`. Track any replacement `jobId` it returns. See [Messages and input](#messages-and-input).
+4. Check the reason if a job pauses. When it stops, read `agent_result`.
+
+The live Codex CLI `0.179.0` handshake, negotiated dialect, client detection and tool visibility, and end-to-end launch, follow, question delivery, answer and result are pending the [real-client smoke](cli-updates.md#codex-orchestrator-smoke).
 
 ## Resources
 

@@ -11,10 +11,20 @@ agents-jobs drives three fast-moving CLIs (Codex, agy and Claude Code) and talks
 ## Routine
 
 1. **Record versions.** Run `codex --version`, `agy --version` and `claude --version`, and compare them with the [verified versions](agents-jobs.md#runtime-and-routing).
-2. **Run the smoke suite** from a checkout with a built `dist` (`node scripts/smoke.mjs`; add `--only <connector>` to narrow it, and `--full` for steering and resume). It uses real CLIs and a little quota, in a temporary home. Delete the `agents-jobs-smoke-*` folder it keeps under the temp directory afterwards.
+2. **Run the smoke suite** from a checkout with a built `dist` (`node scripts/smoke.mjs`; add `--only <connector>` to narrow it, and `--full` for steering and resume). It uses real CLIs and a little quota, in a temporary home. Delete the `agents-jobs-smoke-*` folder it keeps under the temp directory afterwards. For Codex MCP client updates, also run the [Codex orchestrator smoke](#codex-orchestrator-smoke).
 3. **Check the surfaces below** for any connector whose smoke step failed, or whose release notes mention a changed area.
 4. **Fix and pin:** update the parser or builder, then add the new output to the connector's `fixtures/` with synthetic values (no real session ids, usage numbers or time zones), plus a test for both the old and the new format when the old one may still be in use.
 5. **Update the record:** bump the verified-versions table only after the smoke suite passes for that connector, and add a CHANGELOG line naming the CLI version.
+
+## Codex orchestrator smoke
+
+Use a signed-in Codex CLI session and the [Codex registration and polling recipe](agents-jobs.md#codex-as-orchestrator). Use a temporary `CODEX_HOME` for the registration (sign in there with `codex login`; it shares nothing with your usual home) and a temporary `AGENTS_JOBS_HOME` in the server environment. Record the Codex version and the MCP dialect from `debug_log`.
+
+- **Default visibility.** Check that `health.client` identifies Codex and lists `codex_agent` and `codex_usage` as hidden. Check that those tools are absent and the other connectors and shared tools are listed.
+- **Question.** From Codex, launch a `read` job on a signed-in Claude or agy connector with its worker bridge available. Ask it to call `ask_orchestrator` with “Which colour?” and reply with the answer it receives. Check that launch returns a `jobId` and a follow surfaces the question.
+- **Bounded follow.** Leave the reported question unanswered for one more follow. With the recipe's wait limit, check that the call returns `timedOut: true` before Codex's tool timeout and the question is still pending.
+- **Answer and result.** Read the current question in status, answer `blue` using the recipe, and follow to a stop. Check that `agent_result` shows `state: completed` and final text `blue`.
+- **Opt-in visibility.** Enable own-connector visibility and start a fresh Codex session. Check that `health.client` still identifies Codex, both Codex tools are listed, and `codex_agent` can complete a short `read` job.
 
 ## Surfaces that depend on CLI behavior
 
