@@ -369,7 +369,7 @@ test('a job cancelled during its baseline is not launched', async () => {
     assert.equal(stored.state, 'killed');
     assert.equal(stored.reason, 'cancelled');
     assert.equal(stored.reserved, false);
-    assert.equal((manager as any).active.has('h1-cancelled'), false);
+    assert.equal((manager as any).supervisor.active.has('h1-cancelled'), false);
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.equal(existsSync(log), false, 'the worker must never have started');
     assert.equal(manager.store.get('h1-cancelled').state, 'killed');

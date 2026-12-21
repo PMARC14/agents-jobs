@@ -60,7 +60,7 @@ test('a quota pause published during the settlement usage refresh is not retried
     assert.equal(held.reserved, false);
     release();
     await until(() => manager.store.get(jobId).state === 'completed', 'retry completes');
-    await until(() => (manager as any).active.size === 0, 'active entry released');
+    await until(() => (manager as any).supervisor.active.size === 0, 'active entry released');
   } finally {
     release();
     await manager.dispose();
@@ -78,7 +78,7 @@ test('a transient file error while sampling one job does not throw from the pump
   try {
     await manager.initialize();
     let sampled = 0;
-    const active = (manager as any).active as Map<string, unknown>;
+    const active = (manager as any).supervisor.active as Map<string, unknown>;
     active.set('broken', {
       job: { id: 'broken' },
       sample() {
@@ -99,7 +99,7 @@ test('a transient file error while sampling one job does not throw from the pump
     assert.equal(sampled, 1);
     assert.ok(warnings.some(message => message.includes('broken')));
   } finally {
-    (manager as any).active.clear();
+    (manager as any).supervisor.active.clear();
     await manager.dispose();
     f.cleanup();
   }
@@ -144,7 +144,7 @@ test('cancelling a job paused during its settlement usage refresh ends the recor
     assert.equal(manager.store.get(jobId).state, 'killed');
     assert.equal(manager.store.get(jobId).reason, 'cancelled');
     release();
-    await until(() => (manager as any).active.size === 0, 'settlement ends');
+    await until(() => (manager as any).supervisor.active.size === 0, 'settlement ends');
     await (manager as any).pump();
     const final = manager.store.get(jobId);
     assert.equal(final.state, 'killed');
@@ -184,7 +184,10 @@ test('a cancel that lands while the quota pause is being recorded ends the job i
     });
     await recording;
     const cancelling = manager.cancel(jobId);
-    await until(() => (manager as any).active.get(jobId)?.cancelled === true, 'cancel registered');
+    await until(
+      () => (manager as any).supervisor.active.get(jobId)?.cancelled === true,
+      'cancel registered'
+    );
     release();
     await Promise.race([
       cancelling,

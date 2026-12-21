@@ -74,9 +74,9 @@ async function setup(t: any, verify = false, treeAlive?: typeof processTreeAlive
     onStall: 'kill',
   });
   manager.store.create(job, 'fake');
-  (manager as any).launch(job);
+  (manager as any).supervisor.launchReservedLocked(job);
   await flush();
-  const active = (manager as any).active.get(job.id);
+  const active = (manager as any).supervisor.active.get(job.id);
   return {
     ...f,
     manager,
@@ -344,7 +344,7 @@ test('#8: late onClosed after cancel() retry never reverts meta.json back to kil
     assert.equal(failed.reserved, true);
 
     // Retry cancel succeeds and persists state: 'killed', reason: 'cancelled', reserved: false.
-    (f.manager as any).kill = async () => {
+    (f.manager as any).supervisor.kill = async () => {
       treeAlive = false;
     };
     await f.manager.cancel(f.job.id);
@@ -410,7 +410,7 @@ for (const timerFirst of [false, true])
         await f.active.finished;
         await flush();
         assert.equal(f.manager.store.get(f.job.id).reserved, false);
-        assert.equal((f.manager as any).active.has(f.job.id), false);
+        assert.equal((f.manager as any).supervisor.active.has(f.job.id), false);
       } finally {
         await f.cleanup();
       }
@@ -443,7 +443,7 @@ test(
         rename(source, target);
       });
       syncBuiltinESMExports();
-      const stopping = (f.manager as any).active.get(f.job.id).process.stop('timeout');
+      const stopping = (f.manager as any).supervisor.active.get(f.job.id).process.stop('timeout');
       await flush();
       timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
       await stopping;
@@ -485,14 +485,14 @@ test(
         return (write as any)(path, ...args);
       });
       syncBuiltinESMExports();
-      const stopping = (f.manager as any).active.get(f.job.id).process.stop();
+      const stopping = (f.manager as any).supervisor.active.get(f.job.id).process.stop();
       await flush();
       timers.find(timer => timer.ms === KILL_TIMEOUT_MS)!.fire();
       await stopping;
       await f.active.finished;
       assert.equal(f.manager.store.get(f.job.id).reason, 'store_error');
       assert.equal(f.manager.store.get(f.job.id).reserved, true);
-      assert.equal((f.manager as any).active.has(f.job.id), true);
+      assert.equal((f.manager as any).supervisor.active.has(f.job.id), true);
     } finally {
       t.mock.restoreAll();
       syncBuiltinESMExports();
@@ -558,7 +558,7 @@ test(
       const stored = f.manager.store.get(f.job.id);
       assert.equal(stored.reason, 'kill-failed');
       assert.equal(stored.reserved, true);
-      assert.equal((f.manager as any).active.has(f.job.id), true);
+      assert.equal((f.manager as any).supervisor.active.has(f.job.id), true);
     } finally {
       t.mock.restoreAll();
       syncBuiltinESMExports();
@@ -591,13 +591,13 @@ test(
         finished: Promise.resolve(),
         cancelled: false,
       };
-      (f.manager as any).active.set(f.job.id, retry);
+      (f.manager as any).supervisor.active.set(f.job.id, retry);
       f.alive.delete(f.children[0].pid);
       f.children[0].close();
       await flush();
       await flush();
       assert.equal(f.manager.store.get(f.job.id).reserved, true);
-      assert.equal((f.manager as any).active.get(f.job.id), retry);
+      assert.equal((f.manager as any).supervisor.active.get(f.job.id), retry);
     } finally {
       await f.cleanup();
     }

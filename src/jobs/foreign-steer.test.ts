@@ -216,7 +216,7 @@ test('foreign steer: a request the owner took as the job ended resumes as one fo
 test('foreign steer: settlement answers a request the owner never took, so it resumes', async () => {
   const s = await setup();
   try {
-    (s.owner as any).applyControl = () => {};
+    (s.owner as any).supervisor.applyControl = () => {};
     const sent = s.other.message(s.jobId, 'use tabs');
     await until(() => s.files().some(name => !name.endsWith('.ack.json')), 'the request');
     s.finish();
@@ -234,7 +234,7 @@ test('foreign steer: a dead owner or a timeout reports delivery by claim; an unc
   const f = fixture();
   const other = new JobManager(steerable(f), f.config);
   // Keep the dead owner's job running: recovery would end it, and an unclaimed steer would then resume.
-  (other as any).recoverOrphan = async () => {};
+  (other as any).supervisor.recoverOrphanLocked = async () => {};
   try {
     await other.initialize();
     other.store.create(
@@ -273,7 +273,12 @@ test('foreign steer: a dead owner or a timeout reports delivery by claim; an unc
       'x'
     );
     await assert.rejects(
-      (other as any).requestControl('busy', { kind: 'steer', message: 'm' }, 400, 'timed out'),
+      (other as any).supervisor.requestControl(
+        'busy',
+        { kind: 'steer', message: 'm' },
+        400,
+        'timed out'
+      ),
       /not delivered and can be sent again/
     );
 
@@ -289,7 +294,12 @@ test('foreign steer: a dead owner or a timeout reports delivery by claim; an unc
     );
     await new Promise(resolve => setTimeout(resolve, 5));
     await assert.rejects(
-      (other as any).requestControl('ended', { kind: 'steer', message: 'm' }, 30000, 'timed out'),
+      (other as any).supervisor.requestControl(
+        'ended',
+        { kind: 'steer', message: 'm' },
+        30000,
+        'timed out'
+      ),
       (error: Error) => error.name === 'JobInputClosedError'
     );
     assert.deepEqual(readdirSync(join(other.store.dir('ended'), 'control')), []);
@@ -356,7 +366,7 @@ test('foreign steer: a question that appears after the caller checked input goes
   const s = await setup();
   try {
     // Keep the owner's sampler from rewriting the record while the question stands in it.
-    const active = (s.owner as any).active.get(s.jobId);
+    const active = (s.owner as any).supervisor.active.get(s.jobId);
     active.sample = undefined;
     // agent_message checked input before this write; steer() rereads the record and finds the question.
     s.owner.store.write({

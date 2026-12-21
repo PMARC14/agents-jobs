@@ -242,14 +242,14 @@ for (const [name, outcome, reason] of [
         awaitingInput: { qid: 'q1', question: 'Which?', askedAt: Date.now() },
       });
       manager.store.create(job, 'fake');
-      (manager as any).active.set('settling', {
+      (manager as any).supervisor.active.set('settling', {
         cancelled: outcome.kind === 'cancel',
         process: {},
         finished: Promise.resolve(),
         job,
       });
-      await (manager as any).settle(job, outcome, {});
-      (manager as any).active.delete('settling');
+      await (manager as any).supervisor.settle(job, outcome, {});
+      (manager as any).supervisor.active.delete('settling');
       const settled = manager.store.get('settling');
       assert.equal(settled.reason, reason);
       assert.equal(settled.awaitingInput, undefined);

@@ -236,7 +236,7 @@ test('cancellation while preparing verification prevents the verify process', as
     await until(() => preparing, 'verify preparation', 60000);
     const cancelling = manager.cancel(jobId);
     await until(
-      () => (manager as any).active.get(jobId)?.cancelled === true,
+      () => (manager as any).supervisor.active.get(jobId)?.cancelled === true,
       'cancel registered',
       60000
     );
