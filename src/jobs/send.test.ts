@@ -305,9 +305,9 @@ test('scheduler promotion never runs two jobs on the same connector and native s
 
     // Lift quota pause: promotion starts only one job on shared-native-session; the second stays queued.
     manager.store.writePauses([]);
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
     await until(() => manager.store.get(first.jobId).state === 'running');
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
     assert.partialDeepStrictEqual(await manager.status(second.jobId), {
       state: 'queued',
       reason: 'session_busy',
@@ -319,7 +319,7 @@ test('scheduler promotion never runs two jobs on the same connector and native s
 
     writeFileSync(gate1, '');
     await until(() => manager.store.get(first.jobId).state === 'completed');
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
     await until(() => manager.store.get(second.jobId).state === 'running');
     assert.equal(manager.store.get(second.jobId).reason, undefined);
     writeFileSync(gate2, '');

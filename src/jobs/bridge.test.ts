@@ -333,7 +333,7 @@ for (const connectorId of ['codex', 'agy'])
           );
           // Even a stale reset field must not make expiry eligible for automatic usage retries.
           s.manager.store.write({ ...s.manager.store.get(jobId), resetAt: Date.now() - 1000 });
-          for (let scan = 0; scan < 3; scan++) await (s.manager as any).pump();
+          for (let scan = 0; scan < 3; scan++) await (s.manager as any).scheduler.tick();
           assert.equal(s.manager.store.get(jobId).state, 'paused');
           assert.equal(s.manager.store.list().length, 1);
           await assert.rejects(

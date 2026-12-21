@@ -271,7 +271,7 @@ test('capabilities follow transport in launch, status, result and unavailable he
   try {
     for (const [connector, transport, capabilities] of cases) {
       const manager = new JobManager(connector, f.config);
-      t.mock.method(manager as any, 'pump', async () => {});
+      t.mock.method(manager['scheduler'], 'tick', async () => {});
       try {
         const launched = await manager.start({
           prompt: 'p',
@@ -312,7 +312,7 @@ test('management results stay bounded with a long event log; details and patch t
   const manager = new JobManager(fakeConnector(f.script), f.config);
   const registry: JobTool[] = [];
   registerJobTools(registry, 'codex', manager);
-  t.mock.method(manager as any, 'pump', async () => {});
+  t.mock.method(manager['scheduler'], 'tick', async () => {});
   try {
     await manager.initialize();
     const job = meta(f.home, {
@@ -403,8 +403,8 @@ test('a third connector adds only launch/usage; shared management routes and ret
   };
   const third = new JobManager(entry.connector, f.config);
   const first = new JobManager(fakeConnector(f.script), f.config);
-  t.mock.method(first as any, 'pump', async () => {});
-  t.mock.method(third as any, 'pump', async () => {});
+  t.mock.method(first['scheduler'], 'tick', async () => {});
+  t.mock.method(third['scheduler'], 'tick', async () => {});
   const originalCodex = jobManagers.codex;
   jobManagers.codex = first;
   jobManagers.third = third;

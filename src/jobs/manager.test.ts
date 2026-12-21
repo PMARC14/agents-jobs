@@ -332,11 +332,11 @@ test('hourly idle retention waits for the machine lock before pruning', async ()
       meta(f.home, { id: 'old', state: 'failed', finishedAt: Date.now() - 8 * 86400000 }),
       'old'
     );
-    const pump = manager as unknown as { lastPrune: number; pump(): Promise<void> };
+    const scheduler = manager['scheduler'];
     let pending: Promise<void> | undefined;
     await withLock(f.home, async () => {
-      pump.lastPrune = 0;
-      pending = pump.pump();
+      scheduler['lastPrune'] = 0;
+      pending = scheduler.tick();
       await new Promise(resolve => setTimeout(resolve, 50));
       assert.ok(existsSync(manager.store.dir('old')), 'another job mutation still holds the lock');
     });
@@ -480,7 +480,7 @@ test('failed orphan cleanup keeps the slot and cleanup identities until terminat
     assert.deepEqual(orphan.descendants, [child]);
     await assert.rejects(() => manager.requeue('orphan'), /still alive/);
     const next = await manager.start({ prompt: 'next', cwd: f.home });
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
     assert.equal(
       store.get(next.jobId).state,
       'queued',
@@ -659,13 +659,13 @@ test('extending a quota pause preserves event identity and lifting it releases p
     writeFileSync(join(manager.store.dir(job.id), 'collected'), '1');
     const resetAt = Date.now() + 60000;
     manager.store.writePauses([{ connector: 'codex', since: Date.now(), resetAt }]);
-    await (manager as any).promote();
+    await (manager as any).scheduler.promote();
     assert.equal(manager.store.get(job.id).state, 'paused');
     assert.equal(manager.store.get(job.id).resetAt, resetAt);
     assert.equal(manager.store.get(job.id).seq, seq);
     assert.equal(existsSync(join(manager.store.dir(job.id), 'collected')), true);
     manager.store.writePauses([]);
-    await (manager as any).promote();
+    await (manager as any).scheduler.promote();
     assert.equal(manager.store.get(job.id).state, 'queued');
     assert.equal(manager.store.get(job.id).resetAt, undefined);
   } finally {
@@ -1142,7 +1142,7 @@ test('H5: a stale request is acked expired and not applied; one for another owne
     await until(() => existsSync(join(dir, 'stale.ack.json')), 'stale request acked');
     assert.equal(JSON.parse(readFileSync(join(dir, 'stale.ack.json'), 'utf8')).status, 'expired');
     assert.equal(existsSync(join(dir, 'stale.json')), false);
-    await (owner as any).pump();
+    await (owner as any).scheduler.tick();
     assert.equal(existsSync(join(dir, 'foreign.json')), true, 'a request for another owner stays');
     assert.equal(existsSync(join(dir, 'foreign.ack.json')), false);
     assert.equal(owner.store.get(jobId).state, 'running');
@@ -1252,7 +1252,7 @@ test('Review 1: a foreign stop or a shutdown during the baseline keeps the worke
         'the stop request was written'
       );
     };
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
     await stopping;
     const stored = manager.store.get('r1-stop');
     assert.equal(stored.state, 'killed');
@@ -1266,7 +1266,7 @@ test('Review 1: a foreign stop or a shutdown during the baseline keeps the worke
     (manager as any).worktrees.recordBaseline = async () => {
       (manager as any).disposed = true;
     };
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
     const down = manager.store.get('r1-down');
     assert.equal(down.state, 'queued');
     assert.equal(down.reserved, false);
@@ -1341,7 +1341,7 @@ test('a request that lingers after its ack is collected is not applied twice', a
     // The caller collected the ack, but the owner could not remove the request (a scanner held it).
     unlinkSync(join(dir, 'again.ack.json'));
     writeFileSync(join(dir, 'again.json'), request);
-    await (owner as any).pump();
+    await (owner as any).scheduler.tick();
     assert.equal(applied, 1, 'the same request id was applied once');
     assert.equal(existsSync(join(dir, 'again.ack.json')), false);
     writeFileSync(gate, '');

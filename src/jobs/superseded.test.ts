@@ -101,7 +101,7 @@ for (const link of ['requeuedFrom', 'followUpOf', 'handoffFrom'] as const) {
         if (job.state === 'killed' && previous === 'paused') transitions.push(job.id);
       });
       // Drive exactly one owner's pump; another manager's record must remain untouched.
-      await (manager as unknown as { pump(): Promise<void> }).pump();
+      await manager['scheduler'].tick();
       const saved = manager.store.get('own');
       assert.equal(saved.state, 'killed');
       assert.equal(saved.reason, 'superseded');
@@ -110,7 +110,7 @@ for (const link of ['requeuedFrom', 'followUpOf', 'handoffFrom'] as const) {
       assert.equal(manager.store.get('foreign').state, 'paused');
       assert.equal(manager.store.get('unlinked').state, 'paused');
       assert.deepEqual(transitions, ['own']);
-      await (manager as unknown as { pump(): Promise<void> }).pump();
+      await manager['scheduler'].tick();
       assert.deepEqual(transitions, ['own'], 'migration only transitions once');
       assert.equal(readFileSync(join(f.home, 'pauses.json'), 'utf8'), pauseBefore);
     } finally {

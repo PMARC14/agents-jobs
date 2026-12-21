@@ -1204,7 +1204,7 @@ test('read launches with user MCP servers fail before spawn if the hook shim or 
       });
       manager.store.create(job, 'inspect');
       unlinkSync(shim);
-      await (manager as unknown as { pump(): Promise<void> }).pump();
+      await manager['scheduler'].tick();
       const saved = manager.store.get(job.id);
       assert.equal(saved.state, 'failed');
       assert.equal(saved.reason, 'spawn_error');

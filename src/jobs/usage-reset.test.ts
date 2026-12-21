@@ -101,7 +101,7 @@ test('past ISO quota resets fall back to one minute instead of triggering an imm
       `expected 60s fallback, got ${paused.resetAt}`
     );
 
-    await (manager as unknown as { pump(): Promise<void> }).pump();
+    await manager['scheduler'].tick();
     assert.equal(manager.store.get(started.jobId).state, 'paused');
     assert.equal(manager.store.pauses().length, 1);
     assert.equal(readFileSync(log, 'utf8').trim().split(/\r?\n/).length, 1);

@@ -364,7 +364,7 @@ test('a job cancelled during its baseline is not launched', async () => {
     (manager as any).worktrees.recordBaseline = async (job: { id: string }) => {
       await manager.cancel(job.id);
     };
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
     const stored = manager.store.get('h1-cancelled');
     assert.equal(stored.state, 'killed');
     assert.equal(stored.reason, 'cancelled');
