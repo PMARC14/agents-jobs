@@ -361,7 +361,7 @@ test('a job cancelled during its baseline is not launched', async () => {
     await manager.initialize();
     manager.store.create(meta(f.home, { id: 'h1-cancelled' }), JSON.stringify({ log }));
     // The cancel lands while the baseline git work runs, after the slot was reserved and saved.
-    (manager as any).recordBaseline = async (job: { id: string }) => {
+    (manager as any).worktrees.recordBaseline = async (job: { id: string }) => {
       await manager.cancel(job.id);
     };
     await (manager as any).pump();

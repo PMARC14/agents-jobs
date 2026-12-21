@@ -1,7 +1,7 @@
 import { bridgeSampler, answerBridge } from './bridge.js';
 import { answerApproval, hookAcknowledged, sampleApproval } from './approvals.js';
 import { HOOK_MARKER } from '../hooks/agy-pretool.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   mkdirSync,
@@ -51,14 +51,7 @@ import {
   type RunningProcess,
   runCommand,
 } from './proc.js';
-import {
-  createWorktree,
-  collectWorktree,
-  discardWorktree,
-  mainCheckoutState,
-  diffMainCheckout,
-  type MainCheckoutState,
-} from './worktree.js';
+import { WorktreeService } from './worktree-service.js';
 import {
   filesFromPatch,
   findSection,
@@ -226,20 +219,6 @@ const PRUNE_INTERVAL_MS = 60 * 60_000;
 /** After a tool step starts, how long the approval hook's marker may take to appear (checked again after). */
 // Backstop for a step that never finishes; a finished step is checked at once.
 const HOOK_GRACE_MS = 30_000;
-const GIT_BOUND_MS = 10_000;
-/** Live collect claims in this process: marker file -> claim token. Shared by every manager, whatever its connector. */
-const collectClaims = new Map<string, string>();
-/** Resolves to the promise's value, or undefined after `ms`; the promise keeps running but its result is dropped. */
-function bounded<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: NodeJS.Timeout;
-  promise.catch(() => {});
-  return Promise.race([
-    promise,
-    new Promise<undefined>(done => {
-      timer = setTimeout(() => done(undefined), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
 type ActiveJob = {
   job: JobMeta;
   process: RunningProcess;
@@ -345,6 +324,7 @@ export class JobManager {
   private pumping?: Promise<void>;
   private active = new Map<string, ActiveJob>();
   private hold: WakeHold;
+  private readonly worktrees: WorktreeService;
   private disposed = false;
   private readonly kill: typeof killTree;
   private readonly treeAlive: typeof processTreeAlive;
@@ -377,6 +357,15 @@ export class JobManager {
     this.config = config;
     this.store = new JobStore(config.home);
     this.hold = new WakeHold(config.home, logger);
+    this.worktrees = new WorktreeService(
+      config,
+      this.store,
+      connector,
+      logger,
+      () => this.owner,
+      job => this.owns(job),
+      (other, original) => this.replaceable(other, original)
+    );
   }
 
   initialize(): Promise<void> {
@@ -778,7 +767,7 @@ export class JobManager {
       if (!internal.bypassLaunchCap) this.assertLaunchCap();
       const id = randomUUID();
       const worktree = options.worktree
-        ? await createWorktree(options.cwd, options.label, id, this.connector.id, this.config.home)
+        ? await this.worktrees.createLocked(options.cwd, options.label, id)
         : undefined;
       if (worktree?.warning) this.logger.warn(worktree.warning);
       let meta: JobMeta = {
@@ -842,7 +831,7 @@ export class JobManager {
               ? original.worktree
               : undefined;
           this.assertSessionFree(original);
-          if (reusable) this.assertWorktreeFree(reusable.path, original);
+          if (reusable) this.worktrees.assertFreeLocked(reusable.path, original);
           // A resume that paused on a quota pause before starting is still pending: the new message joins its
           // prompt and replaces it, whether sent to the pending follow-up or to the job it continues.
           if (internal.mergePending) {
@@ -914,8 +903,8 @@ export class JobManager {
       try {
         create();
       } catch (error) {
-        // The re-checks inside create() run after createWorktree: never leave that worktree behind.
-        if (worktree) await discardWorktree(worktree, this.config.home).catch(() => undefined);
+        // The re-checks inside create() run after worktree creation. Roll back under the admission lock.
+        if (worktree) await this.worktrees.discardLocked(worktree).catch(() => undefined);
         throw error;
       }
       // Promotion is asynchronous; returning queued also covers spawn-in-progress.
@@ -1021,30 +1010,6 @@ export class JobManager {
       );
   }
 
-  /** Must run under the shared lock. Two continuations must never edit one worktree at once. */
-  private assertWorktreeFree(path: string, original: JobMeta): void {
-    const busy = this.store
-      .list()
-      .find(
-        other =>
-          other.id !== original.id &&
-          other.worktree?.path === path &&
-          !other.worktree.removed &&
-          (other.reserved ||
-            (!terminal(other) &&
-              !(
-                other.state === 'paused' &&
-                (other.pauseCleared || this.replaceable(other, original))
-              )))
-      );
-    if (busy)
-      throw new Error(
-        `Job ${busy.id} already continues in this worktree; wait for it to stop or stop it first`
-      );
-    if (existsSync(this.collectMark(path)))
-      throw new Error('This worktree is being collected; retry after agent_collect returns');
-  }
-
   /** A quota-paused job has no process, so a newer continuation of its worktree may replace it. */
   private quotaPaused(job: JobMeta): boolean {
     return (
@@ -1074,58 +1039,11 @@ export class JobManager {
       .find(other => other.id !== original.id && this.replaceable(other, original));
   }
 
-  /** Must run under the shared lock after assertWorktreeFree: retire the quota-paused continuations the new job replaces. */
+  /** Must run under the shared lock after worktree admission checks: retire the quota-paused continuations the new job replaces. */
   private supersedeQuotaPaused(original: JobMeta, replacementId: string): void {
     for (const other of this.store.list())
       if (other.id !== original.id && this.replaceable(other, original))
         this.supersede(other, replacementId);
-  }
-
-  /** Marker that reserves a worktree while agent_collect runs its git calls outside the shared lock. */
-  private collectMark(worktreePath: string) {
-    return join(
-      this.config.home,
-      'collecting',
-      `${createHash('sha256').update(worktreePath).digest('hex').slice(0, 16)}.json`
-    );
-  }
-
-  /** Worktree paths reserved by live collects. Drops markers of servers that exited mid-collect. */
-  private async liveCollects(reap: boolean): Promise<Set<string>> {
-    const dir = join(this.config.home, 'collecting'),
-      paths = new Set<string>();
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return paths;
-    }
-    for (const name of names) {
-      const file = join(dir, name);
-      try {
-        const mark = JSON.parse(readFileSync(file, 'utf8')) as {
-          path: string;
-          owner: Owner;
-          token?: string;
-        };
-        // A marker of this process outlives its collect only if the final unlink failed. Every manager
-        // in the process shares the claim registry, so a sibling connector's live claim is never reaped.
-        const mine = sameOwner(mark.owner, this.owner);
-        if (
-          reap &&
-          (mine
-            ? !mark.token || collectClaims.get(file) !== mark.token
-            : !(await ownerAlive(mark.owner)))
-        ) {
-          unlinkSync(file);
-          continue;
-        }
-        paths.add(mark.path);
-      } catch {
-        /* Partly written or already removed. */
-      }
-    }
-    return paths;
   }
 
   async send(
@@ -2029,7 +1947,8 @@ export class JobManager {
             )
             .map(job => job.worktree!.path)
         );
-        for (const path of await this.liveCollects(sweepForeign)) busyWorktrees.add(path);
+        for (const path of await this.worktrees.liveCollectsLocked(sweepForeign))
+          busyWorktrees.add(path);
         const jobSessions = (job: Pick<JobMeta, 'connector' | 'sessionId' | 'resumeSession'>) =>
           [...new Set([job.sessionId, job.resumeSession].filter(Boolean))].map(
             session => `${job.connector}:${session}`
@@ -2135,7 +2054,7 @@ export class JobManager {
       await Promise.all(
         ready.map(async job => {
           await Promise.all([
-            this.recordBaseline(job),
+            this.worktrees.recordBaseline(job),
             (async () => {
               try {
                 await this.connector.prepare?.(job, this.watchShutdown.signal);
@@ -2723,7 +2642,7 @@ export class JobManager {
       job.resetAt = undefined;
       job.pauseModel = undefined;
     }
-    if (job.state !== 'paused') await this.checkEscape(job);
+    if (job.state !== 'paused') await this.worktrees.checkEscape(job);
     if (
       !outcome.killFailed &&
       (job.state === 'completed' || job.state === 'failed' || job.state === 'killed')
@@ -2808,77 +2727,6 @@ export class JobManager {
         question: job.awaitingInput?.question,
       }),
     };
-  }
-
-  private get collectWindows() {
-    return join(this.config.home, 'collect-windows.json');
-  }
-  private readWindows(): {
-    start: number;
-    end: number;
-    root: string;
-    changed: string[];
-    headMoved: boolean;
-  }[] {
-    try {
-      return JSON.parse(readFileSync(this.collectWindows, 'utf8'));
-    } catch {
-      return [];
-    }
-  }
-
-  /** Baseline of the main checkout, taken after the queue lock is released and before spawn; bounded, skipped on timeout. */
-  private async recordBaseline(job: JobMeta): Promise<void> {
-    if (!job.worktree || job.worktree.removed) return;
-    const path = join(this.store.dir(job.id), 'main-baseline.json');
-    try {
-      unlinkSync(path);
-    } catch {
-      /* No stale baseline. */
-    }
-    try {
-      const takenAt = Date.now();
-      const state = await bounded(
-        mainCheckoutState(job.worktree.root, this.config.home),
-        GIT_BOUND_MS
-      );
-      if (!state) {
-        this.logger.warn(`Job ${job.id} main checkout baseline timed out; escape check skipped`);
-        return;
-      }
-      atomicWrite(path, JSON.stringify({ ...state, takenAt }));
-    } catch (error) {
-      this.logger.warn(`Job ${job.id} main checkout baseline failed`, error);
-    }
-  }
-
-  /** A worktree job must not change the main checkout. Warns only; never changes the job's state. */
-  private async checkEscape(job: JobMeta): Promise<void> {
-    if (!job.worktree) return;
-    try {
-      const before = JSON.parse(
-        readFileSync(join(this.store.dir(job.id), 'main-baseline.json'), 'utf8')
-      ) as MainCheckoutState & { takenAt?: number };
-      const after = await bounded(
-        mainCheckoutState(job.worktree.root, this.config.home, Object.keys(before.entries ?? {})),
-        GIT_BOUND_MS
-      );
-      if (!after) {
-        this.logger.warn(`Job ${job.id} worktree escape check timed out; skipped`);
-        return;
-      }
-      const diff = diffMainCheckout(before, after);
-      // Collect windows are filtered from the moment the baseline was taken, not from the job's start.
-      const since = before.takenAt ?? job.startedAt ?? job.createdAt;
-      for (const window of this.readWindows()) {
-        if (window.root !== job.worktree.root || window.end < since) continue;
-        diff.changed = diff.changed.filter(path => !window.changed.includes(path));
-        if (window.headMoved) diff.headMoved = false;
-      }
-      if (diff.changed.length || diff.headMoved) job.worktreeEscape = diff;
-    } catch (error) {
-      this.logger.warn(`Job ${job.id} worktree escape check failed`, error);
-    }
   }
 
   /**
@@ -3538,7 +3386,7 @@ export class JobManager {
       const resumeSession = agent === original.connector ? original.resumeSession : undefined;
       if (resumeSession)
         this.assertSessionFree({ id: original.id, connector: agent, resumeSession });
-      if (original.worktree) this.assertWorktreeFree(original.worktree.path, original);
+      if (original.worktree) this.worktrees.assertFreeLocked(original.worktree.path, original);
       this.assertLaunchCap();
       const id = randomUUID();
       const meta: JobMeta = {
@@ -3633,112 +3481,9 @@ export class JobManager {
     return result;
   }
 
-  // The shared lock is held only to claim and to record. The claim writes a per-worktree marker that
-  // promotion, follow-ups, requeue and other collects treat as busy, so the git calls (10 minute
-  // timeout each) run without stalling every server's queue.
   async collect(jobId: string, remove: 'none' | 'worktree' | 'worktree+branch' = 'none') {
     await this.initialize();
-    const mark = { path: '', file: '', token: randomUUID() };
-    const job = await withLock(this.config.home, async () => {
-      const job = this.store.get(jobId);
-      if (!job.worktree) throw new Error('This job has no worktree');
-      if (job.state === 'running' || job.reserved || job.state === 'queued')
-        throw new Error('Wait for the job to stop before collecting its worktree');
-      if (job.connector !== this.connector.id || (!this.owns(job) && !terminal(job)))
-        throw new Error(
-          'Only the same connector can collect a terminal job; non-terminal jobs require the owning server'
-        );
-      // Requeue copies the worktree reference, so every job that points at it must be idle.
-      // A paused job that was requeued will never resume and does not count.
-      const busy = this.store
-        .list()
-        .find(
-          other =>
-            other.id !== job.id &&
-            other.worktree?.path === job.worktree!.path &&
-            (other.reserved ||
-              (!terminal(other) && !(other.state === 'paused' && other.pauseCleared)))
-        );
-      if (busy)
-        throw new Error(`Job ${busy.id} still uses this worktree; wait for it to stop first`);
-      if ((await this.liveCollects(true)).has(job.worktree.path))
-        throw new Error('This worktree is already being collected');
-      mark.path = job.worktree.path;
-      mark.file = this.collectMark(mark.path);
-      mkdirPrivate(dirname(mark.file));
-      atomicWrite(
-        mark.file,
-        JSON.stringify({
-          path: mark.path,
-          jobId,
-          owner: this.owner,
-          token: mark.token,
-          ts: Date.now(),
-        })
-      );
-      collectClaims.set(mark.file, mark.token);
-      return job;
-    });
-    try {
-      const worktree = job.worktree!;
-      const root = worktree.root;
-      const start = Date.now();
-      const before = await mainCheckoutState(root, this.config.home).catch(() => undefined);
-      const result = await collectWorktree(
-        worktree,
-        this.store.path(jobId, 'patch'),
-        remove,
-        this.config.home
-      );
-      if (result.gitDirTampered && result.warning)
-        this.logger.warn(`Job ${jobId}: ${result.warning}`);
-      const after =
-        before &&
-        (await mainCheckoutState(root, this.config.home, Object.keys(before.entries)).catch(
-          () => undefined
-        ));
-      return await withLock(this.config.home, async () => {
-        if (before && after) {
-          const diff = diffMainCheckout(before, after);
-          if (diff.changed.length || diff.headMoved) {
-            const horizon = start - 7 * 86400000;
-            atomicWrite(
-              this.collectWindows,
-              JSON.stringify([
-                ...this.readWindows().filter(window => window.end > horizon),
-                { start, end: Date.now(), root, ...diff },
-              ])
-            );
-          }
-        }
-        // Re-read: other fields may have changed while the git calls ran; only the worktree is ours.
-        // A job pruned meanwhile has no record left to update; its siblings still do.
-        const fresh = this.store.list().find(job => job.id === jobId);
-        if (fresh) {
-          fresh.worktree = worktree;
-          if (worktree.removed && fresh.state === 'paused') fresh.pauseCleared = true;
-          this.store.write(fresh);
-        }
-        if (worktree.removed)
-          for (const other of this.store.list()) {
-            if (other.id === jobId || other.worktree?.path !== mark.path) continue;
-            other.worktree.removed = true;
-            this.store.write(other);
-          }
-        return result;
-      });
-    } finally {
-      if (collectClaims.get(mark.file) === mark.token) collectClaims.delete(mark.file);
-      // Remove only this claim's marker; a failed unlink (a scanner holding the file) is retried by the next reap.
-      try {
-        if (
-          (JSON.parse(readFileSync(mark.file, 'utf8')) as { token?: string }).token === mark.token
-        )
-          unlinkSync(mark.file);
-      } catch {
-        /* Reaped, never written, or reaped later. */
-      }
-    }
+    return this.worktrees.collect(jobId, remove);
   }
 
   /**

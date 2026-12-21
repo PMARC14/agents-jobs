@@ -1243,7 +1243,7 @@ test('Review 1: a foreign stop or a shutdown during the baseline keeps the worke
     await other.initialize();
     manager.store.create(meta(f.home, { id: 'r1-stop' }), JSON.stringify({ log }));
     let stopping: Promise<unknown> | undefined;
-    (manager as any).recordBaseline = async (job: { id: string }) => {
+    (manager as any).worktrees.recordBaseline = async (job: { id: string }) => {
       // The reserved job is not ours to end directly, so the foreign server leaves a request in control/.
       stopping = other.cancel(job.id);
       stopping.catch(() => {});
@@ -1263,7 +1263,7 @@ test('Review 1: a foreign stop or a shutdown during the baseline keeps the worke
 
     await other.dispose(); // A live sibling would take the handed-back job.
     manager.store.create(meta(f.home, { id: 'r1-down' }), JSON.stringify({ log }));
-    (manager as any).recordBaseline = async () => {
+    (manager as any).worktrees.recordBaseline = async () => {
       (manager as any).disposed = true;
     };
     await (manager as any).pump();
