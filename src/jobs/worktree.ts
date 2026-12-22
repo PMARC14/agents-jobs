@@ -7,6 +7,7 @@ import {
   readlinkSync,
   realpathSync,
   readdirSync,
+  rmdirSync,
   rmSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -222,6 +223,16 @@ async function resolveWorktreeGitDir(worktree: Worktree, home: string): Promise<
   return worktree.gitDir;
 }
 
+function pathExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 // Walk only ordinary directories. A junction/symlink is unlinked as a single entry;
 // never recurse through it or delete its target (which may be outside the worktree).
 function unlinkWorktreeLinks(path: string): void {
@@ -239,6 +250,20 @@ function unlinkWorktreeLinks(path: string): void {
   }
 }
 
+// Remove only empty ordinary directories bottom-up, never following links or deleting real files.
+function removeEmptyDirs(path: string): void {
+  let entry;
+  try {
+    entry = lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (!entry.isDirectory() || entry.isSymbolicLink()) return;
+  for (const name of readdirSync(path)) removeEmptyDirs(join(path, name));
+  if (readdirSync(path).length === 0) rmdirSync(path);
+}
+
 async function removeWorktree(
   group: Awaited<ReturnType<typeof gitGroup>>,
   root: string,
@@ -246,10 +271,21 @@ async function removeWorktree(
 ) {
   unlinkWorktreeLinks(path);
   try {
-    await group.text(root, 'worktree', 'remove', '--force', path);
-  } catch {
-    await group.text(root, '-c', 'core.longpaths=true', 'worktree', 'remove', '--force', path);
+    try {
+      await group.text(root, 'worktree', 'remove', '--force', path);
+    } catch {
+      await group.text(root, '-c', 'core.longpaths=true', 'worktree', 'remove', '--force', path);
+    }
+  } catch (error) {
+    if (!/is not a working tree/i.test(String(error))) throw error;
+    unlinkWorktreeLinks(path);
+    removeEmptyDirs(path);
+    if (pathExists(path)) throw error;
+    return;
   }
+  // Git can unregister the worktree while leaving a directory holding a junction or empty folders.
+  unlinkWorktreeLinks(path);
+  removeEmptyDirs(path);
 }
 
 /** Removes a worktree and branch this server just created and has not recorded in any job. */

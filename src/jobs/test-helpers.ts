@@ -5,7 +5,7 @@ import type { Connector, JobMeta, JobSpec } from './connector.js';
 import { readConfig } from './config.js';
 
 export function fixture() {
-  const home = mkdtempSync(join(tmpdir(), 'agents-jobs-test-'));
+  const home = mkdtempSync(join(tmpdir(), 'aj-'));
   const script = join(home, 'fake-worker.cjs');
   writeFileSync(
     script,
