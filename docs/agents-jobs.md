@@ -256,7 +256,7 @@ Call `health` and check `client` for Codex detection and hidden tools. To launch
 3. For a question or approval, use `agent_status` to get the current `qid` or `approvalId` and pass it to `agent_answer` with `wait: false`. Track any replacement `jobId` it returns. See [Messages and input](#messages-and-input).
 4. Check the reason if a job pauses. When it stops, read `agent_result`.
 
-The live Codex CLI `0.179.0` handshake, negotiated dialect, client detection and tool visibility, and end-to-end launch, follow, question delivery, answer and result are pending the [real-client smoke](cli-updates.md#codex-orchestrator-smoke).
+Codex CLI `0.179.0` passed the [real-client smoke](cli-updates.md#codex-orchestrator-smoke) on Windows on 2026-12-21: detection, tool visibility, launch, follow, question, answer and result. The negotiated MCP dialect was not recorded.
 
 ## Resources
 

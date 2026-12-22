@@ -21,7 +21,7 @@ Planned and open work for `agents-jobs`. Behavior lives in the [server reference
 2. Test the Job Object launcher with Smart App Control enabled and with WDAC in Constrained Language Mode. Give launcher failures a distinct signal. Exit 127 is ambiguous.
    - Median launch for `cmd /c exit 0` measured 26 ms direct, 71 ms with jobwrap, and 382 ms with the PowerShell 5.1 launcher. The launcher used `PROC_THREAD_ATTRIBUTE_JOB_LIST` and in-memory `Reflection.Emit`. `Add-Type` writes a temporary DLL.
    - Tree kill passed 10/10. Streams and exit codes matched exactly. Idle memory was 74 MiB.
-3. Run the [Codex orchestrator smoke](docs/cli-updates.md#codex-orchestrator-smoke) against a live client. Verify MCP Tasks once Codex releases support.
+3. Verify MCP Tasks with Codex as orchestrator once a Codex release supports them. Polling passed the [live smoke](docs/cli-updates.md#codex-orchestrator-smoke).
 
 ## Later
 
