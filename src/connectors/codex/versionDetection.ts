@@ -42,7 +42,7 @@ let cachedVersion: CodexVersion | null = null;
 let cachedCommand: string | undefined;
 let cacheTimestamp = 0;
 // The installed CLI does not change under a running server; every uncached lookup spawns it, so
-// the check repeats at most on the usage interval (15 min, configurable) and only when asked.
+// the check repeats at most on the usage interval (5 min, configurable) and only when asked.
 const versionCacheTtl = () => startupUsageIntervals().intervalMs;
 
 /**

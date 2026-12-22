@@ -4,11 +4,10 @@ if (process.argv[2] === 'hook' && process.argv[3] === 'agy-pretool') {
   await main();
 } else if (process.argv[2] === 'usage-refresh') {
   // One probe per connector through the machine-wide cache; a fresh snapshot makes this a no-op.
+  const force = process.argv.slice(3).includes('--force');
   const { connectors } = await import('./connectors/index.js');
-  await Promise.allSettled(
-    connectors.map(entry => entry.usage({ refresh: false, tallies: false, automatic: true }))
-  );
-  process.exit(0);
+  const { runUsageRefresh } = await import('./jobs/usage-refresh.js');
+  process.exit(await runUsageRefresh(connectors, { force }));
 } else if (
   (process.env.AGENT_JOB_ID || process.env.AGENTS_JOBS_PROBE === '1') &&
   process.env.AGENTS_JOBS_ALLOW_NESTED !== '1'
