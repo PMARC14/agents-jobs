@@ -22,6 +22,12 @@ Planned and open work for `agents-jobs`. Behavior lives in the [server reference
    - Median launch for `cmd /c exit 0` measured 26 ms direct, 71 ms with jobwrap, and 382 ms with the PowerShell 5.1 launcher. The launcher used `PROC_THREAD_ATTRIBUTE_JOB_LIST` and in-memory `Reflection.Emit`. `Add-Type` writes a temporary DLL.
    - Tree kill passed 10/10. Streams and exit codes matched exactly. Idle memory was 74 MiB.
 3. Verify MCP Tasks with Codex as orchestrator once a Codex release supports them. Polling passed the [live smoke](docs/cli-updates.md#codex-orchestrator-smoke).
+4. Check the remaining findings of the 2026-12-21 resource audit and fix the ones that hold. Measure before and after.
+   - Each connector manager sweeps other servers' jobs and prunes on its own. One pass per server process would do.
+   - A server whose client disconnected may keep claiming queued jobs while its own jobs finish.
+   - A pending approval polls its files every 100 ms.
+   - The agy hook loads its module before it checks whether the session is a worker.
+   - Task records, worker logs and some in-memory maps may grow without a bound.
 
 ## Later
 
