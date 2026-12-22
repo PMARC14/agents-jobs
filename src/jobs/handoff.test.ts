@@ -325,7 +325,7 @@ test('handoffFrom rejects reserved sources and supersedes a paused source so it 
       () => m.codex.store.get(sameNext.jobId).state === 'completed',
       'sameNext completed'
     );
-    await (m.codex as unknown as { pump(): Promise<void> }).pump();
+    await m.codex['scheduler'].tick();
     assert.equal(m.codex.store.get(sameSrc.jobId).state, 'killed');
     assert.equal(m.codex.store.get(sameSrc.jobId).reason, 'superseded');
 
@@ -347,7 +347,7 @@ test('handoffFrom rejects reserved sources and supersedes a paused source so it 
       () => m.agy.store.get(crossNext.jobId).state === 'completed',
       'crossNext completed'
     );
-    await (m.codex as unknown as { pump(): Promise<void> }).pump();
+    await m.codex['scheduler'].tick();
     assert.equal(m.codex.store.get(crossSrc.jobId).state, 'killed');
     assert.equal(m.codex.store.get(crossSrc.jobId).reason, 'superseded');
   } finally {
@@ -413,7 +413,7 @@ test('handoffFrom re-reads and validates the source under the creation lock afte
     // While failoverText runs outside the lock, expire the pause and let codex resume src.
     m.codex.store.writePauses([]);
     m.codex.store.write({ ...m.codex.store.get(src.jobId), resetAt: Date.now() - 1000 });
-    await (m.codex as unknown as { pump(): Promise<void> }).pump();
+    await m.codex['scheduler'].tick();
     await until(
       () => ['queued', 'running'].includes(m.codex.store.get(src.jobId).state),
       'src resumed during prep'

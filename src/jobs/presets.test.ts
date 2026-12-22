@@ -34,7 +34,7 @@ async function launcher(
     });
   const config: JobsConfig = { ...f.config, ...loadPresets(presets) } as JobsConfig;
   const manager = new JobManager(connector, config);
-  (manager as any).pump = async () => {}; // Jobs stay queued: only the stored record matters.
+  (manager as any).scheduler.tick = async () => {}; // Jobs stay queued: only the stored record matters.
   const tools: JobTool[] = [];
   registerJobTools(tools, prefix, manager, extra);
   const agent = tools.find(tool => tool.name === `${prefix}_agent`)!;

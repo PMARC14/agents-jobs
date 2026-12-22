@@ -53,8 +53,8 @@ test('a quota pause published during the settlement usage refresh is not retried
     await probing;
     await until(() => manager.store.get(jobId).state === 'paused', 'pause published');
     await until(() => Date.now() >= resetAt, 'quota reset');
-    await (manager as any).pump();
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
+    await (manager as any).scheduler.tick();
     const held = manager.store.get(jobId);
     assert.equal(held.state, 'paused', 'no second worker starts while the first attempt settles');
     assert.equal(held.reserved, false);
@@ -93,7 +93,7 @@ test('a transient file error while sampling one job does not throw from the pump
     });
     let pumping: Promise<void> | undefined;
     assert.doesNotThrow(() => {
-      pumping = (manager as any).pump();
+      pumping = (manager as any).scheduler.tick();
     });
     await pumping;
     assert.equal(sampled, 1);
@@ -145,7 +145,7 @@ test('cancelling a job paused during its settlement usage refresh ends the recor
     assert.equal(manager.store.get(jobId).reason, 'cancelled');
     release();
     await until(() => (manager as any).supervisor.active.size === 0, 'settlement ends');
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
     const final = manager.store.get(jobId);
     assert.equal(final.state, 'killed');
     assert.equal(final.reserved, false);
@@ -173,7 +173,7 @@ test('a cancel that lands while the quota pause is being recorded ends the job i
   const gate = new Promise<void>(resolve => {
     release = resolve;
   });
-  (manager as any).recordQuota = async () => {
+  (manager as any).scheduler.recordQuota = async () => {
     entered();
     await gate;
   };
@@ -193,8 +193,8 @@ test('a cancel that lands while the quota pause is being recorded ends the job i
       cancelling,
       new Promise((_, reject) => setTimeout(() => reject(new Error('cancel hung')), 10000).unref()),
     ]);
-    await (manager as any).pump();
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
+    await (manager as any).scheduler.tick();
     const final = manager.store.get(jobId);
     assert.equal(final.state, 'killed');
     assert.equal(final.reason, 'cancelled');

@@ -10,7 +10,7 @@ test('advisory usage never refuses launches or follow-ups', async t => {
   const f = fixture();
   f.config.connectors.codex = { defaultModel: 'gemini' };
   const manager = new JobManager(fakeConnector(f.script), f.config);
-  t.mock.method(manager as any, 'pump', async () => {});
+  t.mock.method(manager['scheduler'], 'tick', async () => {});
   const options = { cwd: f.home, prompt: 'p' };
   try {
     assert.ok((await manager.start(options)).jobId);
@@ -30,7 +30,7 @@ test('advisory usage never refuses launches or follow-ups', async t => {
 test('resume and requeue inherit the original job label', async t => {
   const f = fixture();
   const manager = new JobManager(fakeConnector(f.script), f.config);
-  t.mock.method(manager as any, 'pump', async () => {});
+  t.mock.method(manager['scheduler'], 'tick', async () => {});
   try {
     await manager.initialize();
     manager.store.create(

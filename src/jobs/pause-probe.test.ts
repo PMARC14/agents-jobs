@@ -89,7 +89,7 @@ test('an exhausted, stale or missing usage reading keeps the pause, probing at m
     try {
       await manager.initialize();
       for (let i = 0; i < 4; i++) {
-        await (manager as any).pump();
+        await (manager as any).scheduler.tick();
         await new Promise(r => setTimeout(r, 50));
       }
       assert.equal(store.get('paused').state, 'paused', String(reading));
@@ -109,7 +109,7 @@ test('a fresh pause is not probed before a full interval, so a lagging meter can
   try {
     await manager.initialize();
     for (let i = 0; i < 3; i++) {
-      await (manager as any).pump();
+      await (manager as any).scheduler.tick();
       await new Promise(r => setTimeout(r, 50));
     }
     assert.equal(store.get('paused').state, 'paused');
@@ -128,7 +128,7 @@ test('a pause naming a model is left to its reset time', async () => {
   try {
     await manager.initialize();
     for (let i = 0; i < 3; i++) {
-      await (manager as any).pump();
+      await (manager as any).scheduler.tick();
       await new Promise(r => setTimeout(r, 50));
     }
     assert.equal(store.get('paused').state, 'paused');
@@ -169,7 +169,7 @@ test('a scoped pause lifts on its own scope pool only', async () => {
       if (lifted) await until(() => store.pauses().length === 0, 'scoped lift');
       else {
         for (let i = 0; i < 2; i++) {
-          await (manager as any).pump();
+          await (manager as any).scheduler.tick();
           await new Promise(r => setTimeout(r, 50));
         }
       }

@@ -23,7 +23,7 @@ test('the registry path and the Tasks path store identical JobMeta and prompt fo
       implement: { mode: 'trusted', verify: 'true', timeoutMin: 90, promptPrefix: 'Build it.' },
     }),
   });
-  (manager as any).pump = async () => {}; // Jobs stay queued: only the stored record matters.
+  (manager as any).scheduler.tick = async () => {}; // Jobs stay queued: only the stored record matters.
   registerJobTools(toolRegistry, 'codex', manager);
   const server = { setRequestHandler() {}, async notification() {} };
   const tasks = registerMcpTasks(
@@ -108,7 +108,7 @@ test('a preset model the connector cannot run is invalid_arguments on the regist
     ...f.config,
     ...loadPresets({ foreign: { model: 'gpt-5' } }),
   });
-  (manager as any).pump = async () => {};
+  (manager as any).scheduler.tick = async () => {};
   registerJobTools(toolRegistry, 'claude', manager);
   const server = { setRequestHandler() {}, async notification() {} };
   const tasks = registerMcpTasks(

@@ -28,7 +28,7 @@ async function setup(t: any, verify = false, treeAlive?: typeof processTreeAlive
     sleep: async () => {},
   });
   await manager.initialize();
-  t.mock.method(manager as any, 'pump', async () => {});
+  t.mock.method(manager['scheduler'], 'tick', async () => {});
   const owner = await currentOwner();
   const children = [fakeChild(424250), fakeChild(424251)];
   let spawned = 0;
@@ -263,10 +263,10 @@ test('pump retains a kill-failed reservation until its POSIX group disappears', 
       process: { pid: 424254, startTime: '42' },
     });
     manager.store.create(job, 'p');
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
     assert.equal(manager.store.get(job.id).reserved, true);
     groupAlive = false;
-    await (manager as any).pump();
+    await (manager as any).scheduler.tick();
     assert.equal(manager.store.get(job.id).reserved, false);
     assert.ok(probes >= 2);
   } finally {
@@ -313,7 +313,7 @@ test('onClosed retains a kill-failed reservation while its POSIX group lives', a
     await until(() => probes > probesBeforeClose, 'late close checks the process group again');
     assert.equal(f.manager.store.get(f.job.id).reserved, true);
     groupAlive = false;
-    await (f.manager as any).promote();
+    await (f.manager as any).scheduler.promote();
     assert.equal(f.manager.store.get(f.job.id).reserved, false);
   } finally {
     await f.cleanup();

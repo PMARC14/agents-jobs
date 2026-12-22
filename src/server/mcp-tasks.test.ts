@@ -57,7 +57,7 @@ for (const prefix of ['codex', 'agy']) {
       if (id === ${JSON.stringify(prefix)}) continue;
       Object.assign(sibling, { connector: fakeConnector(${JSON.stringify(f.script)}, id) });
       sibling.config.wakeHold = false;
-      sibling.pump = async () => {};
+      sibling.scheduler.tick = async () => {};
     }
     if (${!!options.slowInitialize}) {
       const initialize = manager.initialize.bind(manager);
