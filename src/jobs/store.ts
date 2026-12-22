@@ -1,6 +1,7 @@
 import {
   mkdirSync,
   writeFileSync,
+  writeSync,
   readFileSync,
   renameSync,
   readdirSync,
@@ -13,6 +14,7 @@ import {
   fstatSync,
   statSync,
 } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { FailureReason, JobMeta, JobState, Owner } from './connector.js';
@@ -129,12 +131,117 @@ export function failureReason(job: JobMeta): FailureReason | undefined {
   return 'cli_error';
 }
 
-function fstatSize(path: string): number {
+export const REASONING_MAX_BYTES = 256 * 1024;
+export const REASONING_COMPACT_BYTES = 512 * 1024;
+const BLANK_CHECK_CHUNK = 4096;
+
+/**
+ * Checks whether a file contains any non-whitespace character without reading the whole file
+ * for non-blank files or allocating the full file size for large whitespace-only files.
+ */
+export function hasNonWhitespace(path: string): boolean {
+  const size = statSync(path).size;
+  if (size === 0) return false;
   const fd = openSync(path, 'r');
   try {
-    return fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.min(size, BLANK_CHECK_CHUNK));
+    const decoder = new StringDecoder('utf8');
+    let offset = 0;
+    while (offset < size) {
+      const length = readSync(fd, buffer, 0, buffer.length, offset);
+      if (length === 0) break;
+      offset += length;
+      if (/\S/.test(decoder.write(buffer.subarray(0, length)))) return true;
+    }
+    return /\S/.test(decoder.end());
   } finally {
     closeSync(fd);
+  }
+}
+
+function statSize(path: string): number {
+  return statSync(path).size;
+}
+
+/**
+ * Appends live reasoning lines to an open fd and compacts atomically to the last `maxBytes`
+ * only when size exceeds `compactAt` (during a run) or `maxBytes` (at settlement).
+ */
+export class ReasoningWriter {
+  private fd: number | undefined;
+  private size: number | undefined;
+
+  constructor(
+    private readonly path: string,
+    private readonly maxBytes = REASONING_MAX_BYTES,
+    private readonly compactAt = REASONING_COMPACT_BYTES
+  ) {}
+
+  append(text: string): void {
+    const data = Buffer.from(text + '\n');
+    if (this.fd === undefined) {
+      const fd = openSync(this.path, 'a', PRIVATE_FILE);
+      this.fd = fd;
+      this.size = fstatSync(fd).size;
+    }
+    let offset = 0;
+    while (offset < data.length) {
+      offset += writeSync(this.fd, data, offset, data.length - offset);
+    }
+    this.size = (this.size ?? 0) + data.length;
+    if (this.size > this.compactAt) this.compact(this.compactAt);
+  }
+
+  settle(): void {
+    this.compact(this.maxBytes);
+  }
+
+  close(): void {
+    if (this.fd === undefined) return;
+    const fd = this.fd;
+    this.fd = undefined;
+    try {
+      closeSync(fd);
+    } catch {
+      /* Already closed. */
+    }
+  }
+
+  private compact(threshold: number): void {
+    const known = this.size;
+    this.close();
+    if (known !== undefined && known <= threshold) return;
+    if (known === undefined) {
+      const s = statSync(this.path, { throwIfNoEntry: false })?.size;
+      if (s === undefined || s <= threshold) {
+        this.size = s;
+        return;
+      }
+    }
+    let size: number;
+    let tail: Buffer;
+    const fd = openSync(this.path, 'r');
+    try {
+      size = fstatSync(fd).size;
+      if (size <= threshold) {
+        this.size = size;
+        return;
+      }
+      const start = size - this.maxBytes;
+      const buf = Buffer.alloc(this.maxBytes);
+      let read = 0;
+      while (read < buf.length) {
+        const n = readSync(fd, buf, read, buf.length - read, start + read);
+        if (n === 0) break;
+        read += n;
+      }
+      tail = buf.subarray(0, read);
+      while (tail.length && (tail[0] & 0xc0) === 0x80) tail = tail.subarray(1);
+    } finally {
+      closeSync(fd);
+    }
+    atomicWrite(this.path, tail);
+    this.size = tail.length;
   }
 }
 
@@ -313,14 +420,14 @@ export class JobStore {
     const current = this.get(meta.id);
     if (!sameOwner(current.owner, owner) || !sameOwner(meta.owner, owner))
       throw new Error('Only the job owner may update this job');
-    this.write(meta);
+    this.write(meta, current);
   }
 
   // Recovery and claiming unowned records must be performed under the machine lock.
-  write(meta: JobMeta): void {
-    let previous: JobState | undefined;
-    let current: JobMeta | undefined;
-    {
+  write(meta: JobMeta, knownCurrent?: JobMeta): void {
+    let current = knownCurrent;
+    let previous: JobState | undefined = current?.state;
+    if (!current) {
       try {
         current = this.get(meta.id);
         previous = current.state;
@@ -335,21 +442,20 @@ export class JobStore {
     }
     meta.failureReason = failureReason(meta);
     if (meta.state === 'queued' || meta.state === 'running') meta.partial = undefined;
-    else {
-      const final = readFileSync(this.path(meta.id, 'final'), 'utf8').trim();
+    else if (
+      meta.reason === 'timeout' ||
+      (meta.state === 'killed' && !!meta.startedAt && meta.reason !== 'superseded')
+    ) {
+      meta.partial = true;
+    } else {
       const output = ['stdout', 'stderr'].some(name => {
         try {
-          return fstatSize(this.path(meta.id, name as 'stdout' | 'stderr')) > 0;
+          return statSize(this.path(meta.id, name as 'stdout' | 'stderr')) > 0;
         } catch {
           return false;
         }
       });
-      meta.partial =
-        (!final && output) ||
-        meta.reason === 'timeout' ||
-        (meta.state === 'killed' && !!meta.startedAt && meta.reason !== 'superseded')
-          ? true
-          : undefined;
+      meta.partial = output && !hasNonWhitespace(this.path(meta.id, 'final')) ? true : undefined;
     }
     meta.updatedAt = Date.now();
     expirePeek(this.home, meta.id);

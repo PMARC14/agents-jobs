@@ -12,7 +12,12 @@ import {
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { atomicWrite } from '../../jobs/store.js';
-import { withSnapshotWrite } from '../../jobs/usage-cache.js';
+import {
+  isRateLimitThrottled,
+  markRateLimitWritten,
+  withSnapshotWrite,
+  type RateLimitThrottleEntry,
+} from '../../jobs/usage-cache.js';
 import type { ChildProcess } from 'node:child_process';
 import { safeSpawn } from '../../jobs/proc.js';
 import { probeEnv } from '../../jobs/worker-env.js';
@@ -252,10 +257,13 @@ function writeCodexLimits(home: string, update: CodexLimitsUpdate): CodexUsage |
   );
 }
 
+const lastCodexRateLimit = new Map<string, RateLimitThrottleEntry>();
+
 /**
  * Merges a sparse `account/rateLimits/updated` notification from a running Codex job into the shared
  * snapshot that `getUsage('codex')` writes, so the band and scheduler stay current without a probe.
  * Windows the update omits keep their last values; buckets other than `codex` are ignored.
+ * Unchanged updates without a reached limit are written at most every 30 seconds.
  */
 export function recordCodexRateLimits(home: string, params: any, nowMs: number): void {
   const rl = params?.rateLimits;
@@ -272,7 +280,20 @@ export function recordCodexRateLimits(home: string, params: any, nowMs: number):
   const primary = live(rl.primary),
     secondary = live(rl.secondary);
   if (!primary && !secondary) return;
-  writeCodexLimits(home, {
+  const hitLimit =
+    rl.rateLimitReachedType != null ||
+    (primary !== undefined && primary.usedPercent >= 100) ||
+    (secondary !== undefined && secondary.usedPercent >= 100);
+  const key = JSON.stringify([
+    rl.planType ?? null,
+    primary?.usedPercent,
+    primary?.resetsAt,
+    secondary?.usedPercent,
+    secondary?.resetsAt,
+    rl.rateLimitReachedType ?? null,
+  ]);
+  if (isRateLimitThrottled(lastCodexRateLimit, home, key, hitLimit, nowMs)) return;
+  const written = writeCodexLimits(home, {
     plan: rl.planType ?? undefined,
     primary,
     secondary,
@@ -281,6 +302,7 @@ export function recordCodexRateLimits(home: string, params: any, nowMs: number):
     takenAt: nowMs,
     nowMs,
   });
+  if (written) markRateLimitWritten(lastCodexRateLimit, home, key, nowMs);
 }
 
 /**

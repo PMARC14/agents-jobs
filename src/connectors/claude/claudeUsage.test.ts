@@ -266,3 +266,32 @@ test('claude usage: live updates and probe writes share a short snapshot write l
     assert.equal(cacheOf(home).parsed.weekly.usedPercent, 40);
     assert.equal(existsSync(lock), false, 'the writer releases the lock');
   }));
+
+test('claude usage: recordRateLimit throttles unchanged non-rejected updates for 30 s', () =>
+  withHome(async home => {
+    const t0 = NOW;
+    recordRateLimit(home, live(0.2, 0.5), t0);
+    assert.equal(cacheOf(home).takenAt, t0);
+    // Identical values within 30 s do not rewrite.
+    recordRateLimit(home, live(0.2, 0.5), t0 + 10_000);
+    assert.equal(cacheOf(home).takenAt, t0);
+    recordRateLimit(home, live(0.2, 0.5), t0 + 29_999);
+    assert.equal(cacheOf(home).takenAt, t0);
+    // At 30 s, identical values write again.
+    recordRateLimit(home, live(0.2, 0.5), t0 + 30_000);
+    assert.equal(cacheOf(home).takenAt, t0 + 30_000);
+    // A changed value writes immediately.
+    recordRateLimit(home, live(0.25, 0.5), t0 + 31_000);
+    assert.equal(cacheOf(home).takenAt, t0 + 31_000);
+    // A rejected limit writes immediately even when values repeat within 30 s.
+    const rejected: RateLimitInfo = {
+      status: 'rejected',
+      unifiedWindows: {
+        five_hour: { utilization: 1, resetsAt: 1795594200, status: 'rejected' },
+      },
+    };
+    recordRateLimit(home, rejected, t0 + 32_000);
+    assert.equal(cacheOf(home).takenAt, t0 + 32_000);
+    recordRateLimit(home, rejected, t0 + 33_000);
+    assert.equal(cacheOf(home).takenAt, t0 + 33_000);
+  }));

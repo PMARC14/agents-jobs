@@ -8,99 +8,126 @@ import { readAnswerFile } from './question-claim.js';
 
 /** Default wait of a question whose claim file is missing (matches the bridge's default timeout). */
 export const LEGACY_QUESTION_MS = 1_800_000;
+/** Safety-net full scan interval when the job folder's mtimeNs appears unchanged. */
+export const BRIDGE_FULL_CHECK_MS = 5000;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 
-/** One sampler per worker. Unchanged files cost only stat calls, never child processes. */
-export function bridgeSampler(store: JobStore, job: JobMeta, recoverExpired = false) {
+/** One sampler per worker. Unchanged folders skip question and expiry reads until the 5 s fallback. */
+export function bridgeSampler(
+  store: JobStore,
+  job: JobMeta,
+  recoverExpired = false,
+  now: () => number = Date.now
+) {
   let questionStamp = '';
   let noteStamp = '';
   let recoveryStamp: bigint | undefined;
+  let lastFullCheck = -Infinity;
   // When the observed question's claim runs out; an abandoned mailbox must not advertise forever.
   let deadline = Infinity;
   return () => {
     let changed = false;
     const dir = store.dir(job.id);
+    const currentNow = now();
     // A question can appear, expire and disappear between samples. Recover on directory
     // changes, including before the first observation, without rescanning idle jobs.
     const stamp = statSync(dir, { bigint: true, throwIfNoEntry: false })?.mtimeNs;
-    const recover = recoverExpired || stamp !== recoveryStamp;
-    const expired = expiredQuestion(dir, recover, job.awaitingInput?.qid);
-    recoveryStamp = stamp;
-    if (expired) {
-      const changed = job.reason !== 'question_expired' || job.awaitingInput?.qid !== expired.qid;
-      job.reason = 'question_expired';
-      job.awaitingInput = expired;
-      job.resetAt = undefined;
-      return changed;
-    }
-    const questionPath = join(store.dir(job.id), 'question.json');
-    try {
-      const info = statSync(questionPath);
-      const stamp = `${info.mtimeMs}:${info.size}`;
-      if (stamp !== questionStamp) {
-        const question = JSON.parse(readFileSync(questionPath, 'utf8'));
-        if (
-          typeof question.id !== 'string' ||
-          !/^[a-zA-Z0-9-]+$/.test(question.id) ||
-          typeof question.question !== 'string' ||
-          !Number.isFinite(question.askedAt)
-        )
-          throw new Error('question.json requires id, question and askedAt');
-        questionStamp = stamp;
-        deadline = question.askedAt + LEGACY_QUESTION_MS;
-        try {
-          const claim = JSON.parse(readFileSync(join(store.dir(job.id), 'question.lock'), 'utf8'));
-          if (
-            claim.id === question.id &&
-            Number.isFinite(claim.ts) &&
-            Number.isFinite(claim.timeoutMs)
-          )
-            deadline = claim.ts + claim.timeoutMs;
-        } catch {
-          /* A mailbox without a claim uses the default timeout. */
-        }
-        if (question.timeoutAction === 'decline') deadline = Infinity;
-        if (readAnswerFile(join(store.dir(job.id), `answer-${question.id}.json`)) === undefined) {
-          job.stalled = false;
-          job.stalledSince = undefined;
-          job.awaitingInput = {
-            qid: question.id,
-            question: question.question.slice(0, 500),
-            options: Array.isArray(question.options)
-              ? question.options
-                  .filter((option: unknown) => typeof option === 'string')
-                  .slice(0, 50)
-                  .map((option: string) => option.slice(0, 500))
-              : undefined,
-            askedAt: question.askedAt,
-          };
-          changed = true;
-        }
+    const dirChanged =
+      recoveryStamp === undefined || stamp === undefined || stamp !== recoveryStamp;
+    const dueFullCheck =
+      recoverExpired || dirChanged || currentNow - lastFullCheck >= BRIDGE_FULL_CHECK_MS;
+    if (dueFullCheck) {
+      const expired = expiredQuestion(dir, true, job.awaitingInput?.qid);
+      if (expired) {
+        recoveryStamp = stamp;
+        lastFullCheck = currentNow;
+        const expiredChanged =
+          job.reason !== 'question_expired' || job.awaitingInput?.qid !== expired.qid;
+        job.reason = 'question_expired';
+        job.awaitingInput = expired;
+        job.resetAt = undefined;
+        return expiredChanged;
       }
-      if (job.awaitingInput) {
-        if (readAnswerFile(join(dir, `answer-${job.awaitingInput.qid}.json`)) !== undefined) {
+      const questionPath = join(dir, 'question.json');
+      try {
+        const info = statSync(questionPath);
+        const qStamp = `${info.mtimeMs}:${info.size}`;
+        if (qStamp !== questionStamp) {
+          const question = JSON.parse(readFileSync(questionPath, 'utf8'));
+          if (
+            typeof question.id !== 'string' ||
+            !/^[a-zA-Z0-9-]+$/.test(question.id) ||
+            typeof question.question !== 'string' ||
+            !Number.isFinite(question.askedAt)
+          )
+            throw new Error('question.json requires id, question and askedAt');
+          questionStamp = qStamp;
+          deadline = question.askedAt + LEGACY_QUESTION_MS;
+          try {
+            const claim = JSON.parse(readFileSync(join(dir, 'question.lock'), 'utf8'));
+            if (
+              claim.id === question.id &&
+              Number.isFinite(claim.ts) &&
+              Number.isFinite(claim.timeoutMs)
+            )
+              deadline = claim.ts + claim.timeoutMs;
+          } catch {
+            /* A mailbox without a claim uses the default timeout. */
+          }
+          if (question.timeoutAction === 'decline') deadline = Infinity;
+          if (readAnswerFile(join(dir, `answer-${question.id}.json`)) === undefined) {
+            job.stalled = false;
+            job.stalledSince = undefined;
+            job.awaitingInput = {
+              qid: question.id,
+              question: question.question.slice(0, 500),
+              options: Array.isArray(question.options)
+                ? question.options
+                    .filter((option: unknown) => typeof option === 'string')
+                    .slice(0, 50)
+                    .map((option: string) => option.slice(0, 500))
+                : undefined,
+              askedAt: question.askedAt,
+            };
+            changed = true;
+          }
+        }
+        if (job.awaitingInput) {
+          if (readAnswerFile(join(dir, `answer-${job.awaitingInput.qid}.json`)) !== undefined) {
+            job.awaitingInput = undefined;
+            changed = true;
+          } else if (currentNow >= deadline && expireQuestion(dir, job.awaitingInput.qid)) {
+            job.awaitingInput = expiredQuestion(dir);
+            job.reason = 'question_expired';
+            job.resetAt = undefined;
+            changed = true;
+          }
+        }
+      } catch (error) {
+        if (!missing(error)) throw error;
+        questionStamp = '';
+        if (job.awaitingInput) {
           job.awaitingInput = undefined;
           changed = true;
-        } else if (Date.now() >= deadline && expireQuestion(dir, job.awaitingInput.qid)) {
-          job.awaitingInput = expiredQuestion(dir);
-          job.reason = 'question_expired';
-          job.resetAt = undefined;
-          changed = true;
         }
       }
-    } catch (error) {
-      if (!missing(error)) throw error;
-      questionStamp = '';
-      if (job.awaitingInput) {
-        job.awaitingInput = undefined;
-        changed = true;
-      }
+      recoveryStamp = stamp;
+      lastFullCheck = currentNow;
+    } else if (
+      job.awaitingInput &&
+      currentNow >= deadline &&
+      expireQuestion(dir, job.awaitingInput.qid)
+    ) {
+      job.awaitingInput = expiredQuestion(dir);
+      job.reason = 'question_expired';
+      job.resetAt = undefined;
+      changed = true;
     }
     try {
       const info = statSync(store.path(job.id, 'notes'));
-      const stamp = `${info.mtimeMs}:${info.size}`;
-      if (stamp !== noteStamp) {
-        noteStamp = stamp;
+      const nStamp = `${info.mtimeMs}:${info.size}`;
+      if (nStamp !== noteStamp) {
+        noteStamp = nStamp;
         const line = store.tail(job.id, 'notes', 2).trim().split('\n').pop();
         if (line) {
           try {

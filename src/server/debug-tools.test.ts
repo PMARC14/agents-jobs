@@ -1,6 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { runSelftest } from './debug-tools.js';
@@ -188,15 +196,89 @@ test('traffic log prune removes only stale per-pid logs from other servers', () 
     const log = new TrafficLog('agents', home);
     log.error('start', new Error('x'));
     const dir = join(home, 'logs');
-    for (const name of ['agents-1.ndjson', 'agents-1.ndjson.1', 'agents-2.ndjson', 'notes.txt'])
+    const live = `other-${process.pid}.ndjson`; // A quiet server that is still running.
+    for (const name of [
+      'agents-99999999.ndjson',
+      'agents-99999999.ndjson.1',
+      'agents-2.ndjson',
+      'notes.txt',
+      live,
+    ])
       writeFileSync(join(dir, name), '{}\n');
     const old = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
-    for (const name of ['agents-1.ndjson', 'agents-1.ndjson.1', 'notes.txt', basename(log.path)])
+    for (const name of [
+      'agents-99999999.ndjson',
+      'agents-99999999.ndjson.1',
+      'notes.txt',
+      live,
+      basename(log.path),
+    ])
       utimesSync(join(dir, name), old, old);
     log.prune();
     const left = readdirSync(dir).sort();
-    assert.deepEqual(left, ['agents-2.ndjson', `agents-${process.pid}.ndjson`, 'notes.txt'].sort());
+    assert.deepEqual(
+      left,
+      ['agents-2.ndjson', `agents-${process.pid}.ndjson`, 'notes.txt', live].sort()
+    );
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('traffic log keeps fd open, rotates cleanly, preserves entries before close, and matches JSON byte size', () => {
+  const home = mkdtempSync(join(tmpdir(), 'traffic-open-'));
+  const log = new TrafficLog('open', home, 1200, false);
+  try {
+    const samples = [
+      { id: 1, method: 'ping', params: { note: 'plain' } },
+      {
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'x', arguments: { label: 'a"b\\c\n\t\x01' } },
+      },
+      {
+        id: 3,
+        method: 'test',
+        params: {
+          emoji: '🚀é中',
+          undef: undefined,
+          fn: () => {},
+          arr: [1, undefined, NaN, Infinity],
+        },
+      },
+      { id: 4, method: 'lone', params: { bad: '\ud800x\udc00', obj: { toJSON: () => 'ok' } } },
+    ];
+    for (const msg of samples) log.message('in', msg);
+    // Readable straight from disk before close().
+    const diskEntries = readFileSync(log.path, 'utf8')
+      .trimEnd()
+      .split('\n')
+      .map(line => JSON.parse(line));
+    assert.equal(diskEntries.length, samples.length);
+    for (let i = 0; i < samples.length; i++) {
+      assert.equal(diskEntries[i].size, Buffer.byteLength(JSON.stringify(samples[i])));
+    }
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(log.path).mode & 0o777, 0o600);
+    }
+    // Force multiple rotations while keeping the fd open.
+    for (let i = 0; i < 40; i++) {
+      log.message('in', { id: 100 + i, method: 'tools/call', params: { name: `tool-${i}` } });
+    }
+    const dir = join(home, 'logs');
+    const files = readdirSync(dir)
+      .filter(name => name.startsWith('open-'))
+      .sort();
+    assert.equal(files.length, 3);
+    const tail = log.tail(200).map(line => JSON.parse(line));
+    assert.ok(tail.length > 0);
+    assert.equal(tail[tail.length - 1].id, 139);
+    // Closing and writing again reopens cleanly.
+    log.close();
+    log.message('in', { id: 999, method: 'after-close' });
+    assert.equal(JSON.parse(log.tail(1)[0]).id, 999);
+  } finally {
+    log.close();
     rmSync(home, { recursive: true, force: true });
   }
 });

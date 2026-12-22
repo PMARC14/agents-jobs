@@ -39,7 +39,7 @@ test('reasoning is bounded and opt-in; progress identifies the agent', async () 
       label: 'check',
     });
     await until(() => statSync(manager.store.path(jobId, 'reasoning')).size > 0, 'reasoning');
-    assert.ok(statSync(manager.store.path(jobId, 'reasoning')).size <= 256 * 1024);
+    assert.ok(statSync(manager.store.path(jobId, 'reasoning')).size <= 512 * 1024);
     assert.equal('reasoningTail' in (await manager.result(jobId)), false);
     assert.ok((await manager.result(jobId, 0, true)).reasoningTail!.endsWith('Last sentence.\n'));
     await until(() => manager.store.get(jobId).state === 'running', 'running');
@@ -56,6 +56,7 @@ test('reasoning is bounded and opt-in; progress identifies the agent', async () 
       onProgress: message => messages.push(message),
     });
     assert.ok(messages.some(message => message.includes('Last sentence.')));
+    assert.ok(statSync(manager.store.path(jobId, 'reasoning')).size <= 256 * 1024);
     assert.equal(existsSync(join(manager.store.dir(jobId), 'collected')), false);
   } finally {
     await manager.dispose();
@@ -285,6 +286,68 @@ test('only explicit result and follow tools collect fully built stopped results'
     await tools.find(t => t.name === 'agent_result')!.execute({ jobId: job.id });
     await tools.find(t => t.name === 'agent_follow')!.execute({ jobId: job.id, maxWaitSec: 0 });
     assert.equal(existsSync(join(manager.store.dir(job.id), 'collected')), false);
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('progressMessage skips tail reads when higher-priority summary overrides them', () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    const job = meta(f.home, { state: 'running', progressNote: 'step 2' });
+    manager.store.create(job, 'p');
+    const calls: string[] = [];
+    const origTail = manager.store.tail.bind(manager.store);
+    manager.store.tail = (id, name, count, complete) => {
+      calls.push(name);
+      return origTail(id, name, count, complete);
+    };
+    assert.match(progressMessage(manager, job, true), /step 2$/);
+    assert.deepEqual(calls, []);
+    assert.match(
+      progressMessage(manager, { ...job, progressNote: undefined, state: 'paused' }, true),
+      /Paused until/
+    );
+    assert.deepEqual(calls, []);
+    assert.match(
+      progressMessage(
+        manager,
+        { ...job, progressNote: undefined, reason: 'superseded', supersededBy: 'next' },
+        true
+      ),
+      /Superseded by next$/
+    );
+    assert.deepEqual(calls, []);
+    writeFileSync(manager.store.path(job.id, 'reasoning'), 'Thinking hard. Ready now.\n');
+    assert.match(
+      progressMessage(manager, { ...job, progressNote: undefined }, true),
+      /Ready now\.$/
+    );
+    assert.deepEqual(calls, ['reasoning']);
+    calls.length = 0;
+    writeFileSync(manager.store.path(job.id, 'reasoning'), '');
+    progressMessage(manager, { ...job, progressNote: undefined }, true);
+    assert.deepEqual(calls, ['reasoning', 'stdout']);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('isNoise connector keeps stall detection without stdout/stderr stat churn', async () => {
+  const f = fixture();
+  const connector = fakeConnector(f.script);
+  connector.isNoise = () => true;
+  const manager = new JobManager(connector, f.config);
+  try {
+    const { jobId } = await manager.start({
+      prompt: JSON.stringify({ waitMs: 10000 }),
+      cwd: f.home,
+      stallTimeoutMin: 0.005,
+    });
+    await until(() => !!manager.store.get(jobId).stalled, 'stall on isNoise connector');
+    await manager.cancel(jobId);
   } finally {
     await manager.dispose();
     f.cleanup();

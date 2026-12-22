@@ -1,10 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { fixture, meta } from './test-helpers.js';
-import { IDLE_PEEK_TTL_MS, JobStore, PEEK_TTL_MS, SETTLED_TTL_MS, atomicWrite } from './store.js';
+import {
+  IDLE_PEEK_TTL_MS,
+  JobStore,
+  PEEK_TTL_MS,
+  REASONING_COMPACT_BYTES,
+  REASONING_MAX_BYTES,
+  ReasoningWriter,
+  SETTLED_TTL_MS,
+  atomicWrite,
+  hasNonWhitespace,
+} from './store.js';
 import { currentOwner, isAlive } from './proc.js';
 import { lockTestHooks, withLock } from './lock.js';
 import { readConfig } from './config.js';
@@ -398,6 +417,119 @@ test('a case-variant job id is unknown even where the filesystem is case-insensi
       reason: 'unknown_job',
     });
     assert.equal(store.get('abcdef12-0000-4000-8000-000000000001').state, 'running');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('ReasoningWriter stays crash-readable across appends and compacts on UTF-8 boundaries', async () => {
+  const f = fixture();
+  try {
+    const path = join(f.home, 'reasoning');
+    writeFileSync(path, '');
+    const writer = new ReasoningWriter(path);
+    // Crash between appends: without close() or settle(), every appended line is already readable.
+    writer.append('first line');
+    writer.append('second line with é and 🚀');
+    assert.equal(readFileSync(path, 'utf8'), 'first line\nsecond line with é and 🚀\n');
+
+    // Stay uncompacted between 256 KiB and 512 KiB.
+    writer.append('a'.repeat(300 * 1024));
+    assert.ok(statSync(path).size > REASONING_MAX_BYTES);
+    assert.ok(statSync(path).size <= REASONING_COMPACT_BYTES);
+
+    // Concurrent reader sees complete, valid UTF-8 across compaction.
+    const reader = new Worker(
+      `
+      const {workerData, parentPort} = require('node:worker_threads');
+      const fs = require('node:fs');
+      parentPort.postMessage('ready');
+      for (let i = 0; i < 500; i++) {
+        const text = fs.readFileSync(workerData, 'utf8');
+        if (text.includes('\\ufffd')) throw new Error('broken UTF-8 sequence');
+      }
+      parentPort.postMessage('done');
+    `,
+      { eval: true, workerData: path }
+    );
+    const done = new Promise<void>((resolve, reject) => {
+      reader.on('error', reject);
+      reader.on('exit', code => (code ? reject(new Error(`reader exit ${code}`)) : resolve()));
+    });
+    void done.catch(() => {});
+    try {
+      await new Promise(resolveReady => reader.once('message', resolveReady));
+      // Straddle multi-byte characters across the 256 KiB cut boundary.
+      const multi = 'é中🚀'.repeat(40 * 1024);
+      writer.append(multi);
+      const afterCompact = readFileSync(path, 'utf8');
+      assert.ok(Buffer.byteLength(afterCompact, 'utf8') <= REASONING_MAX_BYTES);
+      assert.ok(
+        !afterCompact.includes('\ufffd'),
+        'no replacement characters after UTF-8 compaction'
+      );
+      writer.append('tail-end');
+      await done;
+    } finally {
+      await reader.terminate();
+      await done.catch(() => {});
+    }
+    const compacted = readFileSync(path, 'utf8');
+    assert.ok(Buffer.byteLength(compacted, 'utf8') <= REASONING_COMPACT_BYTES);
+    assert.ok(!compacted.includes('\ufffd'), 'no replacement characters after append');
+    assert.ok(compacted.endsWith('tail-end\n'));
+    assert.equal(readdirSync(f.home).filter(name => name.endsWith('.tmp')).length, 0);
+
+    // Between 256 KiB and 512 KiB compacts at settle().
+    writer.append('b'.repeat(200 * 1024) + '\nfinal-marker');
+    assert.ok(statSync(path).size > REASONING_MAX_BYTES);
+    writer.settle();
+    const settled = readFileSync(path, 'utf8');
+    assert.ok(Buffer.byteLength(settled, 'utf8') <= REASONING_MAX_BYTES);
+    assert.ok(settled.endsWith('final-marker\n'));
+    writer.close();
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('hasNonWhitespace matches trim semantics without allocating huge files and save reads meta once', () => {
+  const f = fixture();
+  try {
+    const empty = join(f.home, 'empty.txt');
+    const spaces = join(f.home, 'spaces.txt');
+    const unicodeSpaces = join(f.home, 'unicode-spaces.txt');
+    const lateText = join(f.home, 'late-text.txt');
+    writeFileSync(empty, '');
+    writeFileSync(spaces, ' \t\r\n'.repeat(2500));
+    // Place a 3-byte ideographic space (\u3000) across the 4096-byte chunk boundary.
+    writeFileSync(unicodeSpaces, ' '.repeat(4095) + '\u3000\u00a0\ufeff' + ' \n'.repeat(500));
+    writeFileSync(lateText, ' '.repeat(6000) + 'answer');
+    assert.equal(hasNonWhitespace(empty), false);
+    assert.equal(hasNonWhitespace(spaces), false);
+    assert.equal(hasNonWhitespace(unicodeSpaces), false);
+    assert.equal(hasNonWhitespace(lateText), true);
+
+    const store = new JobStore(f.home);
+    const owner = { pid: process.pid, startTime: 'save-once' };
+    const job = meta(f.home, { id: 'save-once', owner });
+    store.create(job, 'p');
+    let gets = 0;
+    const origGet = store.get.bind(store);
+    store.get = id => {
+      gets++;
+      return origGet(id);
+    };
+    store.save({ ...job, label: 'updated' }, owner);
+    assert.equal(gets, 1, 'store.save reads meta.json only once');
+    store.get = origGet;
+    writeFileSync(store.path(job.id, 'stdout'), 'some output');
+    writeFileSync(store.path(job.id, 'final'), ' '.repeat(5000));
+    store.write({ ...job, state: 'completed' });
+    assert.equal(store.get(job.id).partial, true, 'whitespace-only final counts as blank');
+    writeFileSync(store.path(job.id, 'final'), ' '.repeat(5000) + 'ok');
+    store.write({ ...job, state: 'completed' });
+    assert.equal(store.get(job.id).partial, undefined, 'non-blank final clears partial');
   } finally {
     f.cleanup();
   }

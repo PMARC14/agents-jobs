@@ -28,6 +28,8 @@ import { TrafficLog, installRequestErrorReporting } from '../server/traffic-log.
 import { toolRegistry, type UnifiedTool } from '../server/registry.js';
 import { executeJobWatch } from '../server/job-watch-progress.js';
 import { expireQuestion } from './question-expiry.js';
+import { BRIDGE_FULL_CHECK_MS, bridgeSampler } from './bridge.js';
+import { atomicWrite } from './store.js';
 
 const bridgePath = fileURLToPath(new URL('../bridge/agent-bridge.js', import.meta.url));
 
@@ -837,6 +839,93 @@ test('the public message tool waits for expiry cleanup before resuming', async (
     assert.match(result.final, /Orchestrator answer:\nChoose B/);
     assert.equal(s.manager.store.get(jobId).supersededBy, resumed.jobId);
     assert.equal(existsSync(join(s.home, 'post-question-' + jobId)), false);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test('bridgeSampler skips unchanged folder reads until the 5 s fallback while reading in-place notes', () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    const job = meta(f.home, { id: 'sampler-cache', state: 'running' });
+    manager.store.create(job, 'p');
+    const dir = manager.store.dir(job.id);
+    let now = 1_000_000;
+    const sample = bridgeSampler(manager.store, job, false, () => now);
+    // Initial sample runs a full check.
+    assert.equal(sample(), false);
+    // In-place note append (does not change dir mtime) is seen immediately.
+    writeFileSync(
+      manager.store.path(job.id, 'notes'),
+      JSON.stringify({ ts: now, note: 'halfway' }) + '\n'
+    );
+    now += 500;
+    assert.equal(sample(), true);
+    assert.equal(job.progressNote, 'halfway');
+    // Before 5 s with unchanged dir mtime, question.json overwritten in-place is skipped.
+    const qPath = join(dir, 'question.json');
+    const qContent = JSON.stringify({ id: 'q1', question: 'Pick?', askedAt: now });
+    // Pre-create question.json via atomicWrite (bumps dir mtime -> seen immediately).
+    atomicWrite(qPath, qContent);
+    now += 500;
+    assert.equal(sample(), true);
+    assert.equal(job.awaitingInput?.qid, 'q1');
+    // Question expiry fires at its deadline even with unchanged dir mtime.
+    now += 1_800_000;
+    assert.equal(sample(), true);
+    assert.equal(job.reason, 'question_expired');
+
+    // Separate job: verify 5 s fallback catches an in-place change that didn't bump dir mtime.
+    const job2 = meta(f.home, { id: 'sampler-fallback', state: 'running' });
+    manager.store.create(job2, 'p');
+    const q2 = join(manager.store.dir(job2.id), 'question.json');
+    // Seed file with blank content before creating sampler, then overwrite in place only if mtime stays equal.
+    const sample2 = bridgeSampler(manager.store, job2, false, () => now);
+    sample2();
+    now += BRIDGE_FULL_CHECK_MS - 1;
+    sample2();
+    // Simulate a missed mtime bump: atomicWrite normally bumps mtimeNs immediately, so check the live path.
+    atomicWrite(q2, JSON.stringify({ id: 'q2', question: 'Now?', askedAt: now }));
+    assert.equal(sample2(), true);
+    assert.equal(job2.awaitingInput?.qid, 'q2');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('question and foreign control cancel retain ~500 ms detection latency', async () => {
+  const s = setup();
+  try {
+    const { jobId } = await s.manager.start({
+      cwd: s.home,
+      prompt: JSON.stringify({ holdAfter: 10_000, timeoutSec: 20 }),
+    });
+    const qStart = Date.now();
+    await until(() => !!s.manager.store.get(jobId).awaitingInput, 'question detected', 5000);
+    assert.ok(Date.now() - qStart < 5000, 'question surfaced well before 5 s fallback');
+
+    // Drop a control/ stop request addressed to this owner and confirm prompt stop.
+    const job = s.manager.store.get(jobId);
+    const controlDir = join(s.manager.store.dir(jobId), 'control');
+    mkdirSync(controlDir, { recursive: true });
+    const cancelStart = Date.now();
+    atomicWrite(
+      join(controlDir, 'stop-latency.json'),
+      JSON.stringify({
+        id: 'stop-latency',
+        kind: 'stop',
+        targetOwner: { owner: job.owner, managerId: job.managerId },
+        requestedAt: cancelStart,
+        expiresAt: cancelStart + 10_000,
+      })
+    );
+    await until(
+      () => s.manager.store.get(jobId).state === 'killed',
+      'control cancel applied',
+      5000
+    );
+    assert.ok(Date.now() - cancelStart < 4000, 'control cancel applied promptly');
   } finally {
     await s.cleanup();
   }

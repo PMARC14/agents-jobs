@@ -1,11 +1,14 @@
 import {
-  appendFileSync,
+  closeSync,
   existsSync,
+  fstatSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
+  writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { mkdirPrivate } from '../jobs/private-fs.js';
@@ -124,8 +127,47 @@ function safeSummary(message: any, full: boolean) {
   return summary;
 }
 
+function pidExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+const openLogs = new Set<TrafficLog>();
+let exitHookInstalled = false;
+function trackOpenLog(log: TrafficLog) {
+  openLogs.add(log);
+  if (exitHookInstalled) return;
+  exitHookInstalled = true;
+  process.once('exit', () => {
+    for (const active of [...openLogs]) active.close();
+  });
+}
+
+function unlinkIfExists(path: string) {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+function renameIfExists(from: string, to: string) {
+  try {
+    renameSync(from, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
 export class TrafficLog {
   readonly path: string;
+  private fd: number | undefined;
+  private size = 0;
+  private dirCreated = false;
   constructor(
     connector: string,
     home = process.env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'),
@@ -134,20 +176,53 @@ export class TrafficLog {
   ) {
     this.path = join(home, 'logs', `${connector}-${process.pid}.ndjson`);
   }
+  private open(): number {
+    if (this.fd !== undefined) return this.fd;
+    if (!this.dirCreated) {
+      mkdirPrivate(dirname(this.path));
+      this.dirCreated = true;
+    }
+    const fd = openSync(this.path, 'a', 0o600);
+    this.size = fstatSync(fd).size;
+    this.fd = fd;
+    trackOpenLog(this);
+    return fd;
+  }
+  private rotate() {
+    this.close();
+    unlinkIfExists(this.path + '.2');
+    renameIfExists(this.path + '.1', this.path + '.2');
+    renameIfExists(this.path, this.path + '.1');
+    this.open();
+  }
+  close() {
+    openLogs.delete(this);
+    if (this.fd === undefined) return;
+    const fd = this.fd;
+    this.fd = undefined;
+    this.size = 0;
+    try {
+      closeSync(fd);
+    } catch {
+      /* Already closed. */
+    }
+  }
   private append(entry: object) {
     try {
-      mkdirPrivate(join(this.path, '..'));
-      const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\n';
-      if (
-        existsSync(this.path) &&
-        statSync(this.path).size + Buffer.byteLength(line) > this.maxBytes
-      ) {
-        if (existsSync(this.path + '.2')) unlinkSync(this.path + '.2');
-        if (existsSync(this.path + '.1')) renameSync(this.path + '.1', this.path + '.2');
-        renameSync(this.path, this.path + '.1');
+      const buf = Buffer.from(JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\n');
+      let fd = this.open();
+      if (this.size > 0 && this.size + buf.length > this.maxBytes) {
+        this.rotate();
+        fd = this.fd!;
       }
-      appendFileSync(this.path, line, { mode: 0o600 });
+      let offset = 0;
+      while (offset < buf.length) {
+        offset += writeSync(fd, buf, offset, buf.length - offset);
+      }
+      this.size += buf.length;
     } catch (error) {
+      this.close();
+      this.dirCreated = false;
       // Logging must never break a worker or corrupt the JSON-RPC stdout stream.
       process.stderr.write(`Traffic log write failed: ${(error as Error).message}\n`);
     }
@@ -182,6 +257,9 @@ export class TrafficLog {
     for (const name of names) {
       if (name.startsWith(own) || !/^[\w.-]+-\d+\.ndjson(\.[12])?$/.test(name)) continue;
       try {
+        // A quiet live server still holds its current log open; deleting it would lose later entries.
+        const pid = /-(\d+)\.ndjson$/.exec(name)?.[1];
+        if (pid && pidExists(Number(pid))) continue;
         if (now - statSync(join(dir, name)).mtimeMs > maxAgeMs) unlinkSync(join(dir, name));
       } catch {
         /* Another server pruned or is writing it. */
