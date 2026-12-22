@@ -488,7 +488,8 @@ test('mergeCodexSessionLog checks other open sessions when the most recently wri
     const day = join(codexHome, 'sessions', '2026', '10', '31');
     mkdirSync(join(jobsHome, 'cache'), { recursive: true });
     mkdirSync(day, { recursive: true });
-    const minutesAgo = (min: number) => NOW - min * 60_000;
+    const now = 1793338687_000 - 3_600_000; // an hour before the sample's 5-hour reset
+    const minutesAgo = (min: number) => now - min * 60_000;
     writeFileSync(
       cacheFile,
       JSON.stringify({ takenAt: minutesAgo(10), ok: true, raw: null, parsed: null })
@@ -501,7 +502,7 @@ test('mergeCodexSessionLog checks other open sessions when the most recently wri
     write('quiet.jsonl', 20, 5, 1);
     write('active.jsonl', 3, 40, 3);
     assert.equal(
-      mergeCodexSessionLog(jobsHome, { CODEX_HOME: codexHome }, NOW)?.fiveHour?.usedPercent,
+      mergeCodexSessionLog(jobsHome, { CODEX_HOME: codexHome }, now)?.fiveHour?.usedPercent,
       40
     );
     assert.equal(JSON.parse(readFileSync(cacheFile, 'utf8')).takenAt, minutesAgo(3));
