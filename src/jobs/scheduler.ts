@@ -923,13 +923,18 @@ export class JobScheduler {
     // spawned, detect() is not called and the shared lock is not taken unless a job needs work.
     const peek = this.store.peek();
     if (!peek.some(job => !terminal(job) || job.reserved)) return;
-    // detect() can spawn the CLI; ask only when a job is about to start or retry.
-    const dueProbes = this.duePauseProbes();
+    // detect() can spawn the CLI; ask only when a job is about to start or retry. Quota pauses matter
+    // only to this connector's waiting jobs.
+    const waiting = peek.some(
+      job =>
+        job.connector === this.connector.id && (job.state === 'queued' || job.state === 'paused')
+    );
+    const dueProbes = waiting ? this.duePauseProbes() : [];
     if (dueProbes.length) await this.liftResetPauses(dueProbes);
     const now0 = Date.now();
-    const activePauses = this.store
-      .pauses()
-      .filter(pause => !pause.resetAt || pause.resetAt > now0);
+    const activePauses = (waiting ? this.store.pauses() : []).filter(
+      pause => !pause.resetAt || pause.resetAt > now0
+    );
     const aboutToStart = peek.some(
       job =>
         job.connector === this.connector.id &&

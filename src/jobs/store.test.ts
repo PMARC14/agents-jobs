@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { fixture, meta } from './test-helpers.js';
-import { IDLE_PEEK_TTL_MS, JobStore, PEEK_TTL_MS, atomicWrite } from './store.js';
+import { IDLE_PEEK_TTL_MS, JobStore, PEEK_TTL_MS, SETTLED_TTL_MS, atomicWrite } from './store.js';
 import { currentOwner, isAlive } from './proc.js';
-import { withLock } from './lock.js';
+import { lockTestHooks, withLock } from './lock.js';
 import { readConfig } from './config.js';
 
 test('config defaults, file settings and environment overrides are isolated', () => {
@@ -220,6 +220,7 @@ test('paged reads preserve UTF-8 across stream chunks and bound returned charact
 
 test('exclusive lock serializes contenders and reclaims a dead or reused PID', async () => {
   const f = fixture();
+  lockTestHooks.fileLock = true;
   try {
     const owner = await currentOwner();
     assert.equal(await isAlive(owner), true);
@@ -242,9 +243,50 @@ test('exclusive lock serializes contenders and reclaims a dead or reused PID', a
     assert.equal(peak, 1);
     assert.equal(existsSync(join(f.home, 'lock')), false);
   } finally {
+    lockTestHooks.fileLock = undefined;
     f.cleanup();
   }
 });
+
+test('peek rereads unfinished jobs each scan and finished ones only after a write or the settled TTL', () => {
+  const f = fixture();
+  try {
+    const store = new JobStore(f.home);
+    const put = (id: string, extra: Record<string, unknown>) => {
+      mkdirSync(store.dir(id), { recursive: true });
+      writeFileSync(
+        join(store.dir(id), 'meta.json'),
+        JSON.stringify(meta(f.home, { id, ...extra }))
+      );
+    };
+    store.create(meta(f.home, { id: 'done', state: 'completed' }), 'prompt');
+    store.create(meta(f.home, { id: 'held', state: 'failed', reserved: true }), 'prompt');
+    store.create(meta(f.home, { id: 'live', state: 'running' }), 'prompt');
+    const label = (at: number, id: string) => store.peek(at).find(job => job.id === id)?.label;
+    const start = Date.now();
+    store.peek(start);
+    // Another server changes every record.
+    put('done', { state: 'completed', label: 'new' });
+    put('held', { state: 'failed', reserved: true, label: 'new' });
+    put('live', { state: 'running', label: 'new' });
+    const next = start + PEEK_TTL_MS;
+    assert.equal(label(next, 'live'), 'new');
+    assert.equal(label(next, 'held'), 'new', 'a reserved job is not settled');
+    assert.notEqual(label(next, 'done'), 'new', 'a finished job is reused');
+    assert.equal(store.list().find(job => job.id === 'done')?.label, 'new', 'list always reads');
+    assert.equal(label(start + SETTLED_TTL_MS + PEEK_TTL_MS, 'done'), 'new');
+    put('live', { state: 'completed', label: 'finished' });
+    rmSync(store.dir('done'), { recursive: true });
+    const later = start + SETTLED_TTL_MS + 3 * PEEK_TTL_MS;
+    assert.equal(label(later, 'live'), 'finished');
+    assert.equal(label(later, 'done'), undefined, 'a pruned job disappears');
+    store.write({ ...store.get('live'), label: 'own write' });
+    assert.equal(label(later + 1, 'live'), 'own write', 'own writes show at once');
+  } finally {
+    f.cleanup();
+  }
+});
+
 test('explicit failure reasons outrank auth text and auth fallback matches whole words', async () => {
   const { failureReason } = await import('./store.js');
   const cases = {

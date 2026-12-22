@@ -23,6 +23,9 @@ import {
   withLock,
 } from './lock.js';
 
+// These tests cover the lock file on every system; Windows skips it by default (tested below).
+lockTestHooks.fileLock = true;
+
 const deadLock = JSON.stringify({ pid: 999999, startTime: 'gone', token: 'dead' });
 
 test('withLock excludes a live legacy file-lock holder without overwriting it', async () => {
@@ -71,6 +74,49 @@ test('withLock release preserves a replacement file owned by another holder', as
     f.cleanup();
   }
 });
+
+test(
+  'Windows locks with the pipe alone: exclusive, reusable after an error, and no files',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    const f = fixture();
+    lockTestHooks.fileLock = undefined;
+    const before = readdirSync(f.home).sort();
+    let inside = 0;
+    let max = 0;
+    try {
+      await Promise.all(
+        Array.from({ length: 6 }, () =>
+          withLock(f.home, async () => {
+            max = Math.max(max, ++inside);
+            assert.deepEqual(readdirSync(f.home).sort(), before);
+            await new Promise(resolve => setTimeout(resolve, 10));
+            inside--;
+          })
+        )
+      );
+      assert.equal(max, 1);
+      await withLock(f.home, () =>
+        assert.rejects(
+          withLock(f.home, () => assert.fail('overlapped'), 100),
+          /Timed out/
+        )
+      );
+      await assert.rejects(
+        withLock(f.home, () => {
+          throw new Error('action failed');
+        }),
+        /action failed/
+      );
+      // A leftover lock file no longer blocks.
+      writeFileSync(join(f.home, 'lock'), JSON.stringify(await currentOwner()));
+      assert.equal(await withLock(f.home, () => 'acquired', 1000), 'acquired');
+    } finally {
+      lockTestHooks.fileLock = true;
+      f.cleanup();
+    }
+  }
+);
 
 test('mutex address resolves relative keys before hashing', () => {
   assert.equal(mutexAddress('relative-lock'), mutexAddress(join(process.cwd(), 'relative-lock')));

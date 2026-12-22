@@ -89,7 +89,7 @@ test('pump ticks leave the machine lock alone while another manager runs a job',
     running.owner = await currentOwner();
     manager.store.create(running, 'prompt');
     await (manager as any).scheduler.tick(); // the first pass sweeps other managers' jobs once
-    lockTestHooks.beforeRelease = () => locks++;
+    lockTestHooks.onLock = () => locks++;
     for (let i = 0; i < 20; i++) await (manager as any).scheduler.tick();
     assert.equal(locks, 0, 'nothing in the queue needs this manager');
     const queued = meta(f.home, { id: 'queued', state: 'queued', connector: running.connector });
@@ -98,7 +98,7 @@ test('pump ticks leave the machine lock alone while another manager runs a job',
     await (manager as any).scheduler.tick();
     assert.ok(locks > 0, 'an unowned queued job is still claimed at once');
   } finally {
-    lockTestHooks.beforeRelease = undefined;
+    lockTestHooks.onLock = undefined;
     await manager.dispose();
     f.cleanup();
   }

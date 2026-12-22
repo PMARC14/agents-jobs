@@ -30,6 +30,10 @@ export const lockTestHooks: {
   afterReread?: () => void;
   afterTombstone?: () => void;
   beforeRelease?: () => void;
+  /** Runs once per acquired `withLock`. */
+  onLock?: () => void;
+  /** Overrides whether `withLock` also takes the lock file. */
+  fileLock?: boolean;
 } = {};
 
 /**
@@ -385,22 +389,32 @@ export async function withLock<T>(
   timeoutMs = 60000
 ): Promise<T> {
   const path = join(home, 'lock');
-  sweepStaleTemps(home);
+  // A Windows pipe name is exclusive machine-wide, so the file adds only disk writes (and antivirus
+  // scans) there. Elsewhere the file also covers containers that share a home: a Linux abstract
+  // socket is private to its network namespace.
+  const fileLock = lockTestHooks.fileLock ?? process.platform !== 'win32';
+  if (fileLock) sweepStaleTemps(home);
   const deadline = Date.now() + timeoutMs;
   const mutex = await acquireMutex(path, { timeoutMs, home });
   let content: string | undefined;
   let acquired = false;
   try {
-    content = JSON.stringify({ ...(await currentOwner()), token: randomUUID(), time: Date.now() });
-    // Keep the legacy protocol until no pre-69cdd0a server can run; those servers only take this file lock.
-    let delay = 5;
-    while (!(acquired = tryAcquire(path, content))) {
-      const stale = await staleContent(path);
-      if (stale !== undefined) reclaimStale(path, stale);
-      if (Date.now() >= deadline) throw new Error('Timed out waiting for the agents-jobs lock');
-      await sleep(delay);
-      delay = Math.min(delay * 2, 50);
+    if (fileLock) {
+      content = JSON.stringify({
+        ...(await currentOwner()),
+        token: randomUUID(),
+        time: Date.now(),
+      });
+      let delay = 5;
+      while (!(acquired = tryAcquire(path, content))) {
+        const stale = await staleContent(path);
+        if (stale !== undefined) reclaimStale(path, stale);
+        if (Date.now() >= deadline) throw new Error('Timed out waiting for the agents-jobs lock');
+        await sleep(delay);
+        delay = Math.min(delay * 2, 50);
+      }
     }
+    lockTestHooks.onLock?.();
     return await action();
   } finally {
     try {
