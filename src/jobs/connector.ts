@@ -130,6 +130,10 @@ export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   toolCalls?: number;
   /** Launch preset the job started from; follow-ups and retries keep the name but never reapply it. */
   preset?: string;
+  /** Repo-relative paths this job intends to edit (coordination declaration, not a sandbox). */
+  ownedPaths?: string[];
+  /** Canonical git common directory for `ownedPaths` coordination across worktrees. */
+  ownedPathsRepo?: string;
   /** Set at settle when a worktree job changed the main checkout; a warning, not a failure. */
   worktreeEscape?: { changed: string[]; headMoved: boolean };
 }

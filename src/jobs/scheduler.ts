@@ -32,6 +32,7 @@ import {
   ORCHESTRATOR,
   stripHandoff,
 } from './handoff.js';
+import { assertPathsFree, normalizeOwnedPaths, resolveGitCommonDir } from './owned-paths.js';
 
 export const LAUNCH_WINDOW_MS = 60 * 60 * 1000;
 export const MAX_READABLE_JOBS = 10;
@@ -79,6 +80,8 @@ export interface StartOptions {
   preset?: string;
   /** The preset's prompt prefix: placed after any hand-off and before the prompt. */
   promptPrefix?: string;
+  /** Repo-relative paths this job intends to edit (coordination declaration, not a sandbox). */
+  ownedPaths?: string[];
 }
 
 /** A preset job's resolved launch settings, shown in the launch result and agent_status. */
@@ -378,6 +381,41 @@ export class JobScheduler {
       (options.approvalTimeoutMin ?? 30) <= 0
     )
       throw new JobError('invalid_arguments', 'approvalTimeoutMin must be positive');
+    const explicitOwnedPaths =
+      options.ownedPaths !== undefined ? normalizeOwnedPaths(options.ownedPaths) : undefined;
+    const inheritedOwnedSource =
+      explicitOwnedPaths === undefined
+        ? followUpOf
+          ? this.store.get(followUpOf)
+          : options.handoffFrom
+            ? this.store.get(options.handoffFrom)
+            : resumeSession
+              ? this.store
+                  .list()
+                  .find(
+                    other =>
+                      other.connector === connector &&
+                      (other.sessionId === resumeSession ||
+                        other.resumeSession === resumeSession) &&
+                      other.ownedPaths?.length
+                  )
+              : undefined
+        : undefined;
+    const preResolvedOwnedPaths = explicitOwnedPaths ?? inheritedOwnedSource?.ownedPaths;
+    let resolvedOwnedPathsRepo: string | undefined;
+    if (preResolvedOwnedPaths?.length) {
+      if (followUpOf && explicitOwnedPaths === undefined && inheritedOwnedSource?.ownedPathsRepo) {
+        resolvedOwnedPathsRepo = inheritedOwnedSource.ownedPathsRepo;
+      } else {
+        const repoCwd =
+          followUpOf && inheritedOwnedSource
+            ? (inheritedOwnedSource.originalCwd ??
+              inheritedOwnedSource.worktree?.root ??
+              inheritedOwnedSource.cwd)
+            : options.cwd;
+        resolvedOwnedPathsRepo = await resolveGitCommonDir(repoCwd, this.config.home);
+      }
+    }
     return withLock(this.config.home, async () => {
       if (options.idempotencyKey && !followUpOf) {
         const existing = this.store
@@ -417,6 +455,7 @@ export class JobScheduler {
         approvalTimeoutMin: original?.approvalTimeoutMin ?? options.approvalTimeoutMin ?? 30,
       });
       const handoffSourceId = !followUpOf ? options.handoffFrom : undefined;
+      let handoffFromJob: JobMeta | undefined;
       if (followUpOf) {
         internal.beforeFollowUpCheck?.(original!);
         if (original!.reason === 'superseded' && expiredQuestion(this.store.dir(original!.id)))
@@ -426,10 +465,36 @@ export class JobScheduler {
         if (original!.verifyCommand && !VERIFY_MODES.includes(options.mode ?? original!.mode))
           throw new JobError('invalid_arguments', VERIFY_MODE_ERROR);
       } else if (handoffSourceId) {
-        const from = this.store.get(handoffSourceId);
-        this.assertHandoffSource(from, connector, resumeSession);
-        if (from.state !== initialHandoffState)
+        handoffFromJob = this.store.get(handoffSourceId);
+        this.assertHandoffSource(handoffFromJob, connector, resumeSession);
+        if (handoffFromJob.state !== initialHandoffState)
           throw new Error('handoffFrom job changed state while preparing hand-off');
+      }
+      const effectiveOwnedPaths =
+        explicitOwnedPaths ??
+        (followUpOf
+          ? original!.ownedPaths
+          : handoffFromJob
+            ? handoffFromJob.ownedPaths
+            : inheritedOwnedSource?.ownedPaths);
+      const effectiveOwnedPathsRepo = effectiveOwnedPaths?.length
+        ? (resolvedOwnedPathsRepo ??
+          (followUpOf ? original!.ownedPathsRepo : handoffFromJob?.ownedPathsRepo))
+        : undefined;
+      if (effectiveOwnedPaths?.length && effectiveOwnedPathsRepo) {
+        if (followUpOf) this.assertSessionFree(original!);
+        else if (resumeSession) this.assertSessionFree({ id: '', connector, resumeSession });
+        const jobs = this.store.list();
+        const excludeIds = new Set<string>();
+        if (followUpOf) {
+          excludeIds.add(original!.id);
+          for (const other of jobs)
+            if (other.id !== original!.id && this.replaceable(other, original!))
+              excludeIds.add(other.id);
+        } else if (handoffFromJob) {
+          excludeIds.add(handoffFromJob.id);
+        }
+        assertPathsFree(jobs, effectiveOwnedPathsRepo, effectiveOwnedPaths, excludeIds);
       }
       if (!internal.bypassLaunchCap) this.assertLaunchCap();
       const id = randomUUID();
@@ -477,6 +542,9 @@ export class JobScheduler {
         readableJobs,
         parentJobId,
         ...(options.preset ? { preset: options.preset } : {}),
+        ...(effectiveOwnedPaths?.length
+          ? { ownedPaths: effectiveOwnedPaths, ownedPathsRepo: effectiveOwnedPathsRepo }
+          : {}),
         originalCwd: resolve(options.cwd),
         finalPath: this.store.path(id, 'final'),
         state: 'queued',
@@ -732,6 +800,13 @@ export class JobScheduler {
       }
     }
     const source = this.store.get(jobId);
+    const ownedPathsRepo = source.ownedPaths?.length
+      ? (source.ownedPathsRepo ??
+        (await resolveGitCommonDir(
+          source.originalCwd ?? source.worktree?.root ?? source.cwd,
+          this.config.home
+        )))
+      : undefined;
     const handoff =
       agent !== source.connector && !source.worktree?.removed
         ? await this.callbacks.failoverText(source)
@@ -757,10 +832,26 @@ export class JobScheduler {
       if (resumeSession)
         this.assertSessionFree({ id: original.id, connector: agent, resumeSession });
       if (original.worktree) this.worktrees.assertFreeLocked(original.worktree.path, original);
+      if (original.ownedPaths?.length) {
+        const jobs = this.store.list();
+        const excludeIds = new Set<string>([original.id]);
+        for (const other of jobs)
+          if (other.id !== original.id && this.replaceable(other, original))
+            excludeIds.add(other.id);
+        assertPathsFree(
+          jobs,
+          original.ownedPathsRepo ?? ownedPathsRepo!,
+          original.ownedPaths,
+          excludeIds
+        );
+      }
       this.assertLaunchCap();
       const id = randomUUID();
       const meta: JobMeta = {
         ...original,
+        ...(original.ownedPaths?.length
+          ? { ownedPathsRepo: original.ownedPathsRepo ?? ownedPathsRepo }
+          : {}),
         id,
         seq: 0,
         connector: agent,

@@ -4,7 +4,7 @@ import { DEFAULT_ROUNDS, MAX_ROUNDS } from './pr.js';
 import { exportPatchHtml } from './viewer-page.js';
 
 type ToolSchema = z.ZodType<Record<string, any>>;
-import { JobManager, MAX_READABLE_JOBS, type StartOptions } from './manager.js';
+import { JobManager, MAX_OWNED_PATHS, MAX_READABLE_JOBS, type StartOptions } from './manager.js';
 import { EFFORTS, applyPreset } from './presets.js';
 
 // Structural registry contract keeps this directory independent of either fork.
@@ -212,7 +212,7 @@ export function registerJobTools(
         : 'never preserves headless permissions; on-request is experimental and uses approval hooks, where a missing hook is detected after one tool call runs; prefer a connector with native approvals for approval-dependent work.';
   add(
     'agent',
-    `Launch a background ${label} agent. Returns an MCP task when supported; otherwise returns at once with jobId and state (wait: true blocks until it stops, pauses, or needs input). ${WAIT_HINT} ${SESSION_BUSY_HINT} Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${transports.includes('app-server') ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
+    `Launch a background ${label} agent. Returns an MCP task when supported; otherwise returns at once with jobId and state (wait: true blocks until it stops, pauses, or needs input). ${WAIT_HINT} ${SESSION_BUSY_HINT} ownedPaths is a coordination declaration, not a sandbox; overlapping live jobs in the same repository are refused with path_busy. Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${transports.includes('app-server') ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
     z
       .object({
         prompt: z
@@ -356,6 +356,13 @@ export function registerJobTools(
           .optional()
           .describe(
             `Existing jobs (at most ${MAX_READABLE_JOBS}) this worker may review through its read-only bridge tool read_job: status, stat, patch and final text, never prompts or raw output.`
+          ),
+        ownedPaths: z
+          .array(z.string().min(1, 'ownedPaths entries must not be empty'))
+          .max(MAX_OWNED_PATHS)
+          .optional()
+          .describe(
+            `Files or folders (at most ${MAX_OWNED_PATHS}), relative to the repository root, that this job intends to edit ('.' means the whole repository; no absolute paths, '..' escapes, empty strings or globs). Coordination declaration only, not a sandbox: overlaps with another live job in the same repository are refused with path_busy.`
           ),
       })
       .refine(args => (args.prompt === undefined) !== (args.promptFile === undefined), {
