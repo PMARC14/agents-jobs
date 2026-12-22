@@ -317,7 +317,8 @@ export function mergeCodexSessionLog(
       continue;
     }
     if (!snapshot || snapshot.timestamp === undefined) continue;
-    if (prevTakenAt !== undefined && snapshot.timestamp <= prevTakenAt) return undefined;
+    // Another open session may still hold a newer entry.
+    if (prevTakenAt !== undefined && snapshot.timestamp <= prevTakenAt) continue;
     const primary = parseWindow(snapshot.limits.primary, nowMs);
     const secondary = parseWindow(snapshot.limits.secondary, nowMs);
     if (!primary && !secondary) continue;

@@ -479,3 +479,34 @@ test('readLiveCodexUsage reports app-server timed out on timeout', async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('mergeCodexSessionLog checks other open sessions when the most recently written log has nothing newer', () => {
+  const jobsHome = mkdtempSync(join(tmpdir(), 'codex-merge-home-'));
+  const codexHome = mkdtempSync(join(tmpdir(), 'codex-merge-log-'));
+  try {
+    const cacheFile = join(jobsHome, 'cache', 'codex-usage.json');
+    const day = join(codexHome, 'sessions', '2026', '10', '31');
+    mkdirSync(join(jobsHome, 'cache'), { recursive: true });
+    mkdirSync(day, { recursive: true });
+    const minutesAgo = (min: number) => NOW - min * 60_000;
+    writeFileSync(
+      cacheFile,
+      JSON.stringify({ takenAt: minutesAgo(10), ok: true, raw: null, parsed: null })
+    );
+    const write = (name: string, entryMin: number, percent: number, mtimeMin: number) => {
+      const path = join(day, name);
+      writeFileSync(path, snapshot(new Date(minutesAgo(entryMin)).toISOString(), percent, 50));
+      utimesSync(path, minutesAgo(mtimeMin) / 1000, minutesAgo(mtimeMin) / 1000);
+    };
+    write('quiet.jsonl', 20, 5, 1);
+    write('active.jsonl', 3, 40, 3);
+    assert.equal(
+      mergeCodexSessionLog(jobsHome, { CODEX_HOME: codexHome }, NOW)?.fiveHour?.usedPercent,
+      40
+    );
+    assert.equal(JSON.parse(readFileSync(cacheFile, 'utf8')).takenAt, minutesAgo(3));
+  } finally {
+    rmSync(jobsHome, { recursive: true, force: true });
+    rmSync(codexHome, { recursive: true, force: true });
+  }
+});
