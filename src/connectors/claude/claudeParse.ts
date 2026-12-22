@@ -134,7 +134,30 @@ export function parseClaudeLine(
       .map((block: any) => block.text)
       .join('\n')
       .trim();
-    return text ? { reasoning: text } : null;
+    const toolCalls = content
+      .filter(
+        (block: any) => block?.type === 'tool_use' && typeof block.id === 'string' && block.id
+      )
+      .map((block: any) => block.id as string);
+    if (!text && !toolCalls.length) return null;
+    return {
+      ...(text ? { reasoning: text } : {}),
+      ...(toolCalls.length ? { toolCalls } : {}),
+    };
+  }
+
+  if (data.type === 'user') {
+    const content = data.message?.content;
+    if (!Array.isArray(content)) return null;
+    const toolCalls = content
+      .filter(
+        (block: any) =>
+          block?.type === 'tool_result' &&
+          typeof block.tool_use_id === 'string' &&
+          block.tool_use_id
+      )
+      .map((block: any) => block.tool_use_id as string);
+    return toolCalls.length ? { toolCalls } : null;
   }
 
   if (data.type === 'rate_limit_event') {

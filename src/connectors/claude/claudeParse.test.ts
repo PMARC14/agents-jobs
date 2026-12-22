@@ -44,7 +44,7 @@ test('claude parse: result is_error is an error, not a final', () => {
   assert.deepEqual(empty, { error: 'claude error_max_turns' });
 });
 
-test('claude parse: assistant text is progress; tool-only messages are not', () => {
+test('claude parse: assistant text is progress; tool_use and tool_result report toolCalls', () => {
   assert.deepEqual(parseClaudeLine(assistantLine, 'stdout'), { reasoning: 'ok' });
   const toolOnly = line({
     type: 'assistant',
@@ -53,7 +53,30 @@ test('claude parse: assistant text is progress; tool-only messages are not', () 
       content: [{ type: 'tool_use', id: 't', name: 'Read', input: {} }],
     },
   });
-  assert.equal(parseClaudeLine(toolOnly, 'stdout'), null);
+  assert.deepEqual(parseClaudeLine(toolOnly, 'stdout'), { toolCalls: ['t'] });
+  const both = line({
+    type: 'assistant',
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: 'checking' },
+        { type: 'tool_use', id: 't1', name: 'Read', input: {} },
+        { type: 'tool_use', id: 't2', name: 'Bash', input: {} },
+      ],
+    },
+  });
+  assert.deepEqual(parseClaudeLine(both, 'stdout'), {
+    reasoning: 'checking',
+    toolCalls: ['t1', 't2'],
+  });
+  const result = line({
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }],
+    },
+  });
+  assert.deepEqual(parseClaudeLine(result, 'stdout'), { toolCalls: ['t1'] });
 });
 
 test('claude parse: unknown JSON and non-JSON give null', () => {

@@ -1003,6 +1003,8 @@ export class JobSupervisor {
     let timer: NodeJS.Timeout | undefined;
     let killFailed = false;
     let stalledKill = false;
+    let limitReached = false;
+    const seenToolCalls = new Set<string>();
     let workerDone = false;
     let questionStopping = false;
     let sizes = [0, 0];
@@ -1077,6 +1079,7 @@ export class JobSupervisor {
       job.approvalReason = undefined;
       job.exitCode = undefined;
       job.worktreeEscape = undefined;
+      job.toolCalls = job.maxToolCalls !== undefined ? 0 : undefined;
       const command = this.connector.build({
         ...job,
         prompt:
@@ -1087,14 +1090,39 @@ export class JobSupervisor {
       const sampleBridge = bridgeSampler(this.store, job);
       const receive = (parsed: JobEvent | null) => {
         if (!parsed) return;
+        const toolIds: string[] = [];
         if (parsed.toolStep) {
+          const stepKey = `${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`;
           if (job.connector === 'agy' && job.approvals === 'on-request' && !agyReadOnly(job))
-            watchHook(
-              `${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`,
-              parsed.toolStep.state
-            );
-          return;
+            watchHook(stepKey, parsed.toolStep.state);
+          if (parsed.toolStep.stepIdx >= 0) toolIds.push(stepKey);
         }
+        if (parsed.toolCalls?.length) toolIds.push(...parsed.toolCalls);
+        if (toolIds.length && job.maxToolCalls !== undefined && !limitReached && !workerDone) {
+          for (const id of toolIds) {
+            if (!id || seenToolCalls.has(id)) continue;
+            seenToolCalls.add(id);
+            job.toolCalls = seenToolCalls.size;
+            if (seenToolCalls.size > job.maxToolCalls) {
+              limitReached = true;
+              if (entry) entry.cancelled = true;
+              void workerProcess?.stop();
+              break;
+            }
+          }
+        }
+        if (parsed.toolStep) return;
+        if (
+          parsed.toolCalls &&
+          !parsed.reasoning &&
+          !parsed.sessionId &&
+          !parsed.final &&
+          !parsed.error &&
+          !parsed.usageLimit &&
+          !('pendingApproval' in parsed) &&
+          !parsed.approvalReason
+        )
+          return;
         if (parsed.reasoning) {
           const path = this.store.path(job.id, 'reasoning');
           const previous = readFileSync(path);
@@ -1263,6 +1291,7 @@ export class JobSupervisor {
             !event.error &&
             !event.usageLimit &&
             !hookInactive &&
+            !limitReached &&
             job.verifyCommand &&
             !verifyForbidden &&
             !(this.connector.requiresResult && event.final === undefined)
@@ -1340,7 +1369,15 @@ export class JobSupervisor {
               return;
             }
           }
-          await this.settle(job, outcome, event, stalledKill, hookInactive, sampleFailed);
+          await this.settle(
+            job,
+            outcome,
+            event,
+            stalledKill,
+            hookInactive,
+            sampleFailed,
+            limitReached
+          );
         })
         .catch(error => {
           this.logger.warn(`Failed saving job ${job.id}`, error);
@@ -1430,6 +1467,10 @@ export class JobSupervisor {
         },
       };
       this.active.set(job.id, entry);
+      if (limitReached) {
+        entry.cancelled = true;
+        void process.stop();
+      }
     } catch (error) {
       this.store.save(
         {
@@ -1451,7 +1492,8 @@ export class JobSupervisor {
     event: JobEvent,
     stalledKill = false,
     hookInactive = false,
-    sampleFailed = false
+    sampleFailed = false,
+    limitReached = false
   ): Promise<void> {
     this.sweepControl(job.id);
     job.reserved = outcome.killFailed ?? false;
@@ -1480,6 +1522,10 @@ export class JobSupervisor {
       job.reason = 'approval_hook_inactive';
       job.error =
         'The agy approval hook did not run for this approvals: on-request job, so the job was stopped after a tool call may already have run. Run bash scripts/install-agy-hooks.sh, then retry.';
+    } else if (limitReached) {
+      job.state = 'killed';
+      job.reason = 'limit_reached';
+      job.error = `Tool call limit reached: ${job.toolCalls ?? 0} exceeded limit of ${job.maxToolCalls}`;
     } else if (outcome.kind === 'cancel') {
       job.state = 'killed';
       job.reason = stalledKill ? 'stalled' : 'cancelled';
@@ -1509,7 +1555,9 @@ export class JobSupervisor {
     // instead of publishing a pause that would retry.
     if (job.state === 'paused' && this.active.get(job.id)?.cancelled) {
       job.state = 'killed';
-      job.reason = 'cancelled';
+      job.reason = limitReached ? 'limit_reached' : 'cancelled';
+      if (limitReached)
+        job.error = `Tool call limit reached: ${job.toolCalls ?? 0} exceeded limit of ${job.maxToolCalls}`;
       job.awaitingInput = undefined; // The expired question died with the pause it belonged to.
       job.resetAt = undefined;
       job.pauseModel = undefined;
