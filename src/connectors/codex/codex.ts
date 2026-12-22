@@ -18,6 +18,7 @@ import { executeCommand, executeCommandDetailed } from '../../server/commandExec
 import {
   isCodexUnauthenticated,
   codexUsageEnv,
+  mergeCodexSessionLog,
   readCodexUsage,
   readLiveCodexUsage,
   type CodexUsage,
@@ -318,8 +319,17 @@ export class CodexConnector implements Connector {
   }
 
   /** All live usage consumers, including auth detection, share the disk snapshot. */
-  async usage(options: { explicit?: boolean } = {}): Promise<CodexUsage> {
-    const snapshot = await this.usageSnapshot(undefined, { explicit: options.explicit });
+  async usage(options: { explicit?: boolean; force?: boolean } = {}): Promise<CodexUsage> {
+    const home = resolve(
+      this.usageOptions.home ?? process.env.AGENTS_JOBS_HOME ?? join(homedir(), '.agents-jobs')
+    );
+    if (!this.usageOptions.local) {
+      mergeCodexSessionLog(home, process.env, this.now());
+    }
+    const snapshot = await this.usageSnapshot(undefined, {
+      explicit: options.explicit,
+      force: options.force,
+    });
     if (snapshot?.ok && snapshot.parsed) return snapshot.parsed;
     const local = (this.usageOptions.local ?? readCodexUsage)();
     return local.available ? local : (snapshot?.parsed ?? local);

@@ -21,10 +21,10 @@ import {
 import { runCommand, systemBinary } from './proc.js';
 import { startupUsageIntervals } from './config.js';
 
-export const USAGE_TTL_MS = 15 * 60 * 1000;
+export const USAGE_TTL_MS = 5 * 60 * 1000;
 export const USAGE_BATTERY_TTL_MS = 30 * 60 * 1000;
 /** A failed probe is not retried sooner than this (or the interval, whichever is longer). */
-export const USAGE_BACKOFF_MS = 15 * 60 * 1000;
+export const USAGE_BACKOFF_MS = 5 * 60 * 1000;
 /** Never more than one probe per connector in this window, even for forced job-edge refreshes. */
 export const MIN_PROBE_GAP_MS = 60 * 1000;
 /** Power status is read at most this often (Windows needs a PowerShell start for it). */
@@ -43,7 +43,7 @@ export interface UsageCacheOptions {
   home?: string;
   now?: () => number;
   onBattery?: boolean | (() => boolean | Promise<boolean>);
-  /** Probe interval on AC / on battery; default from config (15 / 30 minutes). */
+  /** Probe interval on AC / on battery; default from config (5 / 30 minutes). */
   ttlMs?: number;
   batteryTtlMs?: number;
   backoffMs?: number;
@@ -68,6 +68,24 @@ function readSnapshot<T>(path: string): UsageSnapshot<T> | undefined {
     /* Missing, partial or invalid cache is a miss. */
   }
   return undefined;
+}
+
+/**
+ * Reads the effective snapshot for a connector: the failure record wins when it is at least as
+ * recent as the last good snapshot, so failed probes never overwrite usable cached data.
+ */
+export function readCurrentUsageSnapshot<T>(
+  connector: string,
+  home?: string
+): UsageSnapshot<T> | undefined {
+  if (!/^[a-zA-Z0-9_-]+$/.test(connector)) throw new Error('Invalid usage cache connector');
+  const dir = join(
+    resolve(home ?? process.env.AGENTS_JOBS_HOME ?? join(homedir(), '.agents-jobs')),
+    'cache'
+  );
+  const value = readSnapshot<T>(join(dir, `${connector}-usage.json`));
+  const failure = readSnapshot<T>(join(dir, `${connector}-usage.failure.json`));
+  return failure?.ok === false && (!value || failure.takenAt >= value.takenAt) ? failure : value;
 }
 
 async function systemOnBattery(): Promise<boolean> {
@@ -187,11 +205,7 @@ export async function getUsage<T>(
     value && now() >= value.takenAt && now() - value.takenAt < limit;
   // Keep the last successful disk snapshot intact. Failure/backoff state is separate so a
   // failed overlapping CLI probe cannot replace a usable snapshot with { ok: false, raw: null }.
-  const readCurrent = () => {
-    const value = readSnapshot<T>(path);
-    const failure = readSnapshot<T>(failurePath);
-    return failure?.ok === false && (!value || failure.takenAt >= value.takenAt) ? failure : value;
-  };
+  const readCurrent = () => readCurrentUsageSnapshot<T>(connector, home);
   let saved = readCurrent();
   const cachedBattery = () => {
     if (typeof opts.onBattery === 'boolean') return opts.onBattery;

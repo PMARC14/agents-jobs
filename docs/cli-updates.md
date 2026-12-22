@@ -18,7 +18,7 @@ agents-jobs drives three fast-moving CLIs (Codex, agy and Claude Code) and talks
 
 ## Codex orchestrator smoke
 
-Use a signed-in Codex CLI session and the [Codex registration and polling recipe](agents-jobs.md#codex-as-orchestrator). Use a temporary `CODEX_HOME` for the registration (sign in there with `codex login`; it shares nothing with your usual home) and a temporary `AGENTS_JOBS_HOME` in the server environment. Record the Codex version and the MCP dialect from `debug_log`.
+Use a signed-in Codex CLI session and the [Codex registration and polling recipe](agents-jobs.md#codex-as-orchestrator). To keep your Codex config unchanged, attach the server for one session with `codex -c 'mcp_servers.agents.command="node"' -c 'mcp_servers.agents.args=["/absolute/path/to/agents-jobs/dist/index.js"]'`. Add `-c 'mcp_servers.agents.env={AGENTS_JOBS_SHOW_SELF_CONNECTOR="1"}'` for the opt-in check. Record the Codex version and the MCP dialect from `debug_log`.
 
 - **Default visibility.** Check that `health.client` identifies Codex and lists `codex_agent` and `codex_usage` as hidden. Check that those tools are absent and the other connectors and shared tools are listed.
 - **Question.** From Codex, launch a `read` job on a signed-in Claude or agy connector with its worker bridge available. Ask it to call `ask_orchestrator` with “Which colour?” and reply with the answer it receives. Check that launch returns a `jobId` and a follow surfaces the question.

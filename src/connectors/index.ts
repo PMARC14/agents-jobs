@@ -4,16 +4,25 @@ import { startupConfig } from '../jobs/config.js';
 import type { Connector, UsagePoolLookup } from '../jobs/connector.js';
 import { Logger } from '../server/logger.js';
 import { CodexConnector } from './codex/codex.js';
+import { isCodexUnauthenticated } from './codex/codexUsage.js';
+import { resolveCodexBinary } from './codex/versionDetection.js';
 import { AgyConnector } from './agy/agy.js';
-import { ClaudeConnector } from './claude/claude.js';
-import { fetchAgyQuota, computeAgyUsage } from './agy/agyUsage.js';
+import { ClaudeConnector, isClaudeUnauthenticated } from './claude/claude.js';
+import { fetchAgyQuota, computeAgyUsage, isUnauthenticated } from './agy/agyUsage.js';
 
 export interface ConnectorEntry {
   id: string;
   prefix: string;
   connector: Connector;
   unsupported: Record<string, readonly unknown[]>;
-  usage(args: { refresh: boolean; tallies: boolean; automatic?: boolean }): Promise<unknown>;
+  usage(args: {
+    refresh: boolean;
+    tallies: boolean;
+    automatic?: boolean;
+    force?: boolean;
+  }): Promise<unknown>;
+  isInstalled?: () => boolean;
+  isSignedOut?: (text: string) => boolean;
 }
 const codex = new CodexConnector();
 const agy = new AgyConnector();
@@ -24,7 +33,9 @@ export const connectors: ConnectorEntry[] = [
     prefix: 'codex',
     connector: codex,
     unsupported: {},
-    usage: args => codex.usage({ explicit: !args.automatic }),
+    usage: args => codex.usage({ explicit: !args.automatic, force: args.force }),
+    isInstalled: () => resolveCodexBinary().resolved,
+    isSignedOut: isCodexUnauthenticated,
   },
   {
     id: 'agy',
@@ -36,9 +47,11 @@ export const connectors: ConnectorEntry[] = [
         refresh: args.refresh,
         explicit: !args.automatic,
         automatic: args.automatic,
+        ...(args.force ? { usageCache: { force: true } } : {}),
       });
       return args.tallies ? { ...quota, tallies: computeAgyUsage() } : quota;
     },
+    isSignedOut: isUnauthenticated,
   },
   // `refresh` is a compatibility flag: the shared cache and failure backoff always apply.
   {
@@ -46,7 +59,8 @@ export const connectors: ConnectorEntry[] = [
     prefix: 'claude',
     connector: claude,
     unsupported: claude.unsupportedOptions,
-    usage: args => claude.usage({ explicit: !args.automatic }),
+    usage: args => claude.usage({ explicit: !args.automatic, force: args.force }),
+    isSignedOut: isClaudeUnauthenticated,
   },
 ];
 export function createUsagePoolLookup(entries: readonly ConnectorEntry[]): UsagePoolLookup {

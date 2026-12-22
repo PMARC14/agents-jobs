@@ -207,13 +207,13 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): JobsConfig {
   };
 }
 
-export const DEFAULT_USAGE_INTERVAL_MIN = 15;
+export const DEFAULT_USAGE_INTERVAL_MIN = 5;
 export const DEFAULT_USAGE_BATTERY_INTERVAL_MIN = 30;
 
 /**
  * Cadence of version/sign-in checks and usage probes, in milliseconds. Order: environment
  * (AGENTS_JOBS_USAGE_INTERVAL_MIN, AGENTS_JOBS_USAGE_BATTERY_INTERVAL_MIN), then
- * config.json usage.{intervalMin,batteryIntervalMin}, then 15 and 30 minutes. Tolerant: a bad
+ * config.json usage.{intervalMin,batteryIntervalMin}, then 5 and 30 minutes. Tolerant: a bad
  * value falls back to the next source, and the battery interval is never shorter than the AC one.
  */
 export function usageIntervals(env: NodeJS.ProcessEnv = process.env): {

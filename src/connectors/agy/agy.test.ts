@@ -364,7 +364,7 @@ test('detect, quota guard and usage tool share the machine cache and failure bac
   const quota = await fetchAgyQuota({ usageCache, now, run: options.runUsage });
   assert.equal(quota.available, true);
   assert.equal(calls, 1);
-  now += 899999;
+  now += 299999;
   assert.equal((await new AgyConnector(options).detect()).available, true);
   assert.equal(calls, 1);
   now++;
@@ -481,15 +481,15 @@ test('detect caches --version across invocations within the usage interval', asy
   assert.equal(res1.version, 'agy 2.0.0');
   assert.equal(versionCalls, 1);
 
-  // Calling detect again within the 15-minute usage interval does not spawn agy --version
-  now += 300000; // 5 minutes
+  // Calling detect again within the 5-minute usage interval does not spawn agy --version
+  now += 240000; // 4 minutes
   const res2 = await c.detect();
   assert.equal(res2.available, true);
   assert.equal(res2.version, 'agy 2.0.0');
   assert.equal(versionCalls, 1);
 
-  // Advancing past the 15-minute interval (900,000 ms) refreshes version
-  now += 600001; // total 900,001 ms
+  // Advancing past the 5-minute interval (300,000 ms) refreshes version
+  now += 60001; // total 300,001 ms
   const res3 = await c.detect();
   assert.equal(res3.available, true);
   assert.equal(res3.version, 'agy 2.0.0');

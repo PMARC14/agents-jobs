@@ -326,17 +326,17 @@ test('a job without an explicit transport uses the connector default, exec stays
   }
 });
 
-// ---- Usage cadence (15 min AC / 30 min battery), anchored to job edges ----
+// ---- Usage cadence (5 min AC / 30 min battery), anchored to job edges ----
 import { usageIntervals } from './config.js';
 import { runCommand } from './proc.js';
 
 const MIN = 60_000;
 
-test('usage intervals default to 15/30 minutes; config.json then env override them', () => {
+test('usage intervals default to 5/30 minutes; config.json then env override them', () => {
   const f = fixture();
   try {
     const env = { AGENTS_JOBS_HOME: f.home };
-    assert.deepEqual(usageIntervals(env), { intervalMs: 15 * MIN, batteryIntervalMs: 30 * MIN });
+    assert.deepEqual(usageIntervals(env), { intervalMs: 5 * MIN, batteryIntervalMs: 30 * MIN });
     writeFileSync(
       join(f.home, 'config.json'),
       JSON.stringify({ usage: { intervalMin: 20, batteryIntervalMin: 45 } })
@@ -359,7 +359,7 @@ test('usage intervals default to 15/30 minutes; config.json then env override th
   }
 });
 
-test('usage probes: job edges probe, 14 idle minutes do not, a reader at 16 minutes probes once, battery waits 30', async () => {
+test('usage probes: job edges probe, 4 idle minutes do not, a reader at 6 minutes probes once, battery waits 30', async () => {
   const f = fixture();
   let time = 10_000_000,
     probes = 0,
@@ -378,15 +378,15 @@ test('usage probes: job edges probe, 14 idle minutes do not, a reader at 16 minu
     time += 2 * MIN;
     await getUsage('c', probe, { ...opts(), force: true }); // job stopped
     assert.equal(probes, 2);
-    time += 14 * MIN;
+    time += 4 * MIN;
     await getUsage('c', probe, opts()); // idle readers
     assert.equal(
       probes,
       2,
-      'no probe within the 15 minute interval, which the last refresh restarted'
+      'no probe within the 5 minute interval, which the last refresh restarted'
     );
     time += 2 * MIN;
-    await getUsage('c', probe, opts()); // 16 minutes after the last refresh
+    await getUsage('c', probe, opts()); // 6 minutes after the last refresh
     assert.equal(probes, 3);
     await getUsage('c', probe, opts());
     assert.equal(probes, 3, 'a single probe serves every later reader');
@@ -440,10 +440,10 @@ test('a failed probe waits the longer of the interval and the backoff', async ()
     probes++;
     return { ok: false, raw: 'down', parsed: null };
   };
-  const opts = { home: f.home, now: () => time, onBattery: false, ttlMs: 5 * MIN };
+  const opts = { home: f.home, now: () => time, onBattery: false, ttlMs: 1 * MIN };
   try {
     await getUsage('b', probe, opts);
-    time += 14 * MIN;
+    time += 4 * MIN;
     await getUsage('b', probe, opts);
     assert.equal(probes, 1);
     time += 2 * MIN;

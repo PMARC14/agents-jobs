@@ -1362,7 +1362,7 @@ export class JobSupervisor {
           // Only this attempt's own entry: a replacement worker may already be registered.
           if (!killFailed && this.active.get(job.id) === entry) this.active.delete(job.id);
           if (!this.active.size) this.hold.stop();
-          void this.callbacks.refreshUsage(); // what the job spent; resets the interval timer
+          void this.callbacks.refreshUsage(); // what the job spent; updates the cached snapshot timestamp
           void this.callbacks.pump().catch(error => this.logger.warn('Job queue error', error));
         });
       entry = {
