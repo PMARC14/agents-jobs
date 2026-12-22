@@ -32,6 +32,7 @@ import {
   ORCHESTRATOR,
   stripHandoff,
 } from './handoff.js';
+import { assertPathsFree, normalizeOwnedPaths, resolveGitCommonDir } from './owned-paths.js';
 
 export const LAUNCH_WINDOW_MS = 60 * 60 * 1000;
 export const MAX_READABLE_JOBS = 10;
@@ -59,6 +60,7 @@ export interface StartOptions {
   approvalTimeoutMin?: number;
   approvals?: 'never' | 'on-request';
   timeoutMin?: number;
+  maxToolCalls?: number;
   stallTimeoutMin?: number;
   onStall?: 'report' | 'kill';
   verify?: string;
@@ -78,6 +80,8 @@ export interface StartOptions {
   preset?: string;
   /** The preset's prompt prefix: placed after any hand-off and before the prompt. */
   promptPrefix?: string;
+  /** Repo-relative paths this job intends to edit (coordination declaration, not a sandbox). */
+  ownedPaths?: string[];
 }
 
 /** A preset job's resolved launch settings, shown in the launch result and agent_status. */
@@ -94,6 +98,7 @@ export const presetView = (job: JobMeta) =>
           approvals: job.approvals,
           approvalTimeoutMin: job.approvalTimeoutMin,
           timeoutMin: job.timeoutMin,
+          maxToolCalls: job.maxToolCalls,
           stallTimeoutMin: job.stallTimeoutMin,
           onStall: job.onStall,
           verify: job.verifyCommand,
@@ -336,15 +341,35 @@ export class JobScheduler {
     )
       throw new JobError('invalid_arguments', 'verifyTimeoutMin must be positive');
     if (
+      options.maxToolCalls !== undefined &&
+      (!Number.isInteger(options.maxToolCalls) || options.maxToolCalls <= 0)
+    )
+      throw new JobError('invalid_arguments', 'maxToolCalls must be a positive integer');
+    if (
       !Number.isFinite(options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) ||
       (options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) < 0
     )
       throw new JobError('invalid_arguments', 'stallTimeoutMin must be non-negative');
-    for (const [option, values] of Object.entries(this.connector.unsupportedOptions ?? {})) {
-      if (values.includes((options as any)[option]))
+    const transport = followUpOf
+      ? (this.store.get(followUpOf).transport ?? 'exec')
+      : (options.transport ??
+        this.config.connectors[this.connector.id]?.defaultTransport ??
+        this.connector.defaultTransport ??
+        'exec');
+    const checkTarget = this.callbacks.connectorFor(connector) ?? this.connector;
+    const unsupportedByTransport = checkTarget.unsupportedOptionsFor?.({ transport }) ?? {};
+    const unsupported = { ...checkTarget.unsupportedOptions, ...unsupportedByTransport };
+    for (const [option, values] of Object.entries(unsupported)) {
+      const value = (options as any)[option];
+      if (value !== undefined && values.includes('*'))
         throw new JobError(
           'invalid_arguments',
-          `${this.connector.id} does not support ${option}: ${String((options as any)[option])}`
+          `${checkTarget.id} does not support ${option}${unsupportedByTransport[option]?.includes('*') ? ` with transport ${transport}` : ''}`
+        );
+      if (values.includes(value))
+        throw new JobError(
+          'invalid_arguments',
+          `${checkTarget.id} does not support ${option}: ${String(value)}`
         );
     }
     if (options.transport !== undefined && !['exec', 'app-server'].includes(options.transport))
@@ -356,6 +381,41 @@ export class JobScheduler {
       (options.approvalTimeoutMin ?? 30) <= 0
     )
       throw new JobError('invalid_arguments', 'approvalTimeoutMin must be positive');
+    const explicitOwnedPaths =
+      options.ownedPaths !== undefined ? normalizeOwnedPaths(options.ownedPaths) : undefined;
+    const inheritedOwnedSource =
+      explicitOwnedPaths === undefined
+        ? followUpOf
+          ? this.store.get(followUpOf)
+          : options.handoffFrom
+            ? this.store.get(options.handoffFrom)
+            : resumeSession
+              ? this.store
+                  .list()
+                  .find(
+                    other =>
+                      other.connector === connector &&
+                      (other.sessionId === resumeSession ||
+                        other.resumeSession === resumeSession) &&
+                      other.ownedPaths?.length
+                  )
+              : undefined
+        : undefined;
+    const preResolvedOwnedPaths = explicitOwnedPaths ?? inheritedOwnedSource?.ownedPaths;
+    let resolvedOwnedPathsRepo: string | undefined;
+    if (preResolvedOwnedPaths?.length) {
+      if (followUpOf && explicitOwnedPaths === undefined && inheritedOwnedSource?.ownedPathsRepo) {
+        resolvedOwnedPathsRepo = inheritedOwnedSource.ownedPathsRepo;
+      } else {
+        const repoCwd =
+          followUpOf && inheritedOwnedSource
+            ? (inheritedOwnedSource.originalCwd ??
+              inheritedOwnedSource.worktree?.root ??
+              inheritedOwnedSource.cwd)
+            : options.cwd;
+        resolvedOwnedPathsRepo = await resolveGitCommonDir(repoCwd, this.config.home);
+      }
+    }
     return withLock(this.config.home, async () => {
       if (options.idempotencyKey && !followUpOf) {
         const existing = this.store
@@ -395,6 +455,7 @@ export class JobScheduler {
         approvalTimeoutMin: original?.approvalTimeoutMin ?? options.approvalTimeoutMin ?? 30,
       });
       const handoffSourceId = !followUpOf ? options.handoffFrom : undefined;
+      let handoffFromJob: JobMeta | undefined;
       if (followUpOf) {
         internal.beforeFollowUpCheck?.(original!);
         if (original!.reason === 'superseded' && expiredQuestion(this.store.dir(original!.id)))
@@ -404,10 +465,36 @@ export class JobScheduler {
         if (original!.verifyCommand && !VERIFY_MODES.includes(options.mode ?? original!.mode))
           throw new JobError('invalid_arguments', VERIFY_MODE_ERROR);
       } else if (handoffSourceId) {
-        const from = this.store.get(handoffSourceId);
-        this.assertHandoffSource(from, connector, resumeSession);
-        if (from.state !== initialHandoffState)
+        handoffFromJob = this.store.get(handoffSourceId);
+        this.assertHandoffSource(handoffFromJob, connector, resumeSession);
+        if (handoffFromJob.state !== initialHandoffState)
           throw new Error('handoffFrom job changed state while preparing hand-off');
+      }
+      const effectiveOwnedPaths =
+        explicitOwnedPaths ??
+        (followUpOf
+          ? original!.ownedPaths
+          : handoffFromJob
+            ? handoffFromJob.ownedPaths
+            : inheritedOwnedSource?.ownedPaths);
+      const effectiveOwnedPathsRepo = effectiveOwnedPaths?.length
+        ? (resolvedOwnedPathsRepo ??
+          (followUpOf ? original!.ownedPathsRepo : handoffFromJob?.ownedPathsRepo))
+        : undefined;
+      if (effectiveOwnedPaths?.length && effectiveOwnedPathsRepo) {
+        if (followUpOf) this.assertSessionFree(original!);
+        else if (resumeSession) this.assertSessionFree({ id: '', connector, resumeSession });
+        const jobs = this.store.list();
+        const excludeIds = new Set<string>();
+        if (followUpOf) {
+          excludeIds.add(original!.id);
+          for (const other of jobs)
+            if (other.id !== original!.id && this.replaceable(other, original!))
+              excludeIds.add(other.id);
+        } else if (handoffFromJob) {
+          excludeIds.add(handoffFromJob.id);
+        }
+        assertPathsFree(jobs, effectiveOwnedPathsRepo, effectiveOwnedPaths, excludeIds);
       }
       if (!internal.bypassLaunchCap) this.assertLaunchCap();
       const id = randomUUID();
@@ -444,6 +531,7 @@ export class JobScheduler {
         approvals: effectiveApprovals(connector, options.mode ?? 'read', options.approvals),
         steers: 0,
         timeoutMin,
+        ...(options.maxToolCalls !== undefined ? { maxToolCalls: options.maxToolCalls } : {}),
         stallTimeoutMin: options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN,
         onStall: options.onStall ?? 'report',
         idempotencyKey: options.idempotencyKey,
@@ -454,6 +542,9 @@ export class JobScheduler {
         readableJobs,
         parentJobId,
         ...(options.preset ? { preset: options.preset } : {}),
+        ...(effectiveOwnedPaths?.length
+          ? { ownedPaths: effectiveOwnedPaths, ownedPathsRepo: effectiveOwnedPathsRepo }
+          : {}),
         originalCwd: resolve(options.cwd),
         finalPath: this.store.path(id, 'final'),
         state: 'queued',
@@ -499,6 +590,8 @@ export class JobScheduler {
             effort,
             label: options.label ?? original.label,
             timeoutMin: options.timeoutMin ?? original.timeoutMin,
+            maxToolCalls: options.maxToolCalls ?? original.maxToolCalls,
+            toolCalls: undefined,
             stallTimeoutMin:
               options.stallTimeoutMin ?? original.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN,
             onStall: options.onStall ?? original.onStall ?? 'report',
@@ -707,6 +800,13 @@ export class JobScheduler {
       }
     }
     const source = this.store.get(jobId);
+    const ownedPathsRepo = source.ownedPaths?.length
+      ? (source.ownedPathsRepo ??
+        (await resolveGitCommonDir(
+          source.originalCwd ?? source.worktree?.root ?? source.cwd,
+          this.config.home
+        )))
+      : undefined;
     const handoff =
       agent !== source.connector && !source.worktree?.removed
         ? await this.callbacks.failoverText(source)
@@ -716,9 +816,10 @@ export class JobScheduler {
       if (
         !['paused', 'lost', 'failed'].includes(original.state) &&
         !(original.state === 'killed' && original.reason === 'stalled') &&
+        !(original.state === 'killed' && original.reason === 'limit_reached') &&
         !(original.state === 'completed' && original.verify?.passed === false)
       )
-        throw new Error('Only paused, lost, failed or stalled jobs can be requeued');
+        throw new Error('Only paused, lost, failed, stalled or limit_reached jobs can be requeued');
       if (original.reserved)
         throw new Error(
           'The process is still alive after kill-failed or owner loss; wait until cleanup is confirmed before requeueing'
@@ -731,10 +832,26 @@ export class JobScheduler {
       if (resumeSession)
         this.assertSessionFree({ id: original.id, connector: agent, resumeSession });
       if (original.worktree) this.worktrees.assertFreeLocked(original.worktree.path, original);
+      if (original.ownedPaths?.length) {
+        const jobs = this.store.list();
+        const excludeIds = new Set<string>([original.id]);
+        for (const other of jobs)
+          if (other.id !== original.id && this.replaceable(other, original))
+            excludeIds.add(other.id);
+        assertPathsFree(
+          jobs,
+          original.ownedPathsRepo ?? ownedPathsRepo!,
+          original.ownedPaths,
+          excludeIds
+        );
+      }
       this.assertLaunchCap();
       const id = randomUUID();
       const meta: JobMeta = {
         ...original,
+        ...(original.ownedPaths?.length
+          ? { ownedPathsRepo: original.ownedPathsRepo ?? ownedPathsRepo }
+          : {}),
         id,
         seq: 0,
         connector: agent,
@@ -765,6 +882,7 @@ export class JobScheduler {
         progressNote: undefined,
         approvalReason: undefined,
         steers: 0,
+        toolCalls: undefined,
         reason: undefined,
         failureReason: undefined,
         partial: undefined,
@@ -795,6 +913,18 @@ export class JobScheduler {
       );
       // Stamp after normalization so the usage key carries the target connector's model and effort.
       meta.usage = stampUsage(this.config.home, this.usagePools, meta, original.usage?.category);
+      const targetTransport = meta.transport ?? 'exec';
+      const targetUnsupportedByTransport =
+        targetConnector?.unsupportedOptionsFor?.({ transport: targetTransport }) ?? {};
+      const targetUnsupported = {
+        ...targetConnector?.unsupportedOptions,
+        ...targetUnsupportedByTransport,
+      };
+      if (meta.maxToolCalls !== undefined && targetUnsupported.maxToolCalls?.includes('*'))
+        throw new JobError(
+          'invalid_arguments',
+          `${agent} does not support maxToolCalls${targetUnsupportedByTransport.maxToolCalls?.includes('*') ? ` with transport ${targetTransport}` : ''}`
+        );
       targetConnector?.validateLaunch?.(meta);
       meta.manualRequeue = true;
       meta.requeuedFrom = original.id;

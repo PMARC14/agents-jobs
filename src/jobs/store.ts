@@ -112,6 +112,7 @@ export function failureReason(job: JobMeta): FailureReason | undefined {
     timeout: 'timeout',
     cancelled: 'cancelled',
     stalled: 'stalled',
+    limit_reached: 'limit_reached',
     'kill-failed': 'kill_failed',
     owner_gone: 'lost',
     no_result: 'cli_error',

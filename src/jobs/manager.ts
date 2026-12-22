@@ -41,6 +41,7 @@ import {
 import { PrFeedbackService, type PrFeedbackOptions } from './pr-feedback.js';
 
 export { JobError, type JobErrorReason } from './errors.js';
+export { MAX_OWNED_PATHS } from './owned-paths.js';
 export { DEFAULT_STALL_TIMEOUT_MIN } from './supervisor.js';
 export {
   FOREIGN_SWEEP_MS,
@@ -510,6 +511,9 @@ export class JobManager {
       worktree: job.worktree?.path,
       ...(job.parentJobId ? { parentJobId: job.parentJobId } : {}),
       ...(job.readableJobs?.length ? { readableJobs: job.readableJobs } : {}),
+      ...(job.maxToolCalls !== undefined
+        ? { toolCalls: job.toolCalls ?? 0, maxToolCalls: job.maxToolCalls }
+        : {}),
       ...presetView(job),
       ...(children.length
         ? {

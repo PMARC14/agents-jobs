@@ -226,6 +226,10 @@ export class CodexConnector implements Connector {
       ? ({ steering: 'none', approvals: 'none', resume: true } as const)
       : this.capabilities;
   }
+  unsupportedOptionsFor(job: Pick<JobSpec, 'transport'>): Record<string, readonly unknown[]> {
+    // codex exec tool-call events are not parsed or verified against live logs.
+    return job.transport === 'exec' ? { maxToolCalls: ['*'] } : {};
+  }
   /** Fallback; health reports the registry's frontier-review model when there is one. */
   readonly reviewModel = MODELS.GPT6_3_ASTRA;
   readonly defaultTransport = 'app-server' as const;

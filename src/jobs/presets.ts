@@ -17,6 +17,7 @@ export const presetSchema = z
     approvals: z.enum(['never', 'on-request']),
     approvalTimeoutMin: z.number().positive(),
     timeoutMin: z.number().positive(),
+    maxToolCalls: z.number().int().positive(),
     stallTimeoutMin: z.number().min(0),
     onStall: z.enum(['report', 'kill']),
     verify: z.string().min(1),

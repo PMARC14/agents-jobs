@@ -196,14 +196,30 @@ test('traffic log prune removes only stale per-pid logs from other servers', () 
     const log = new TrafficLog('agents', home);
     log.error('start', new Error('x'));
     const dir = join(home, 'logs');
-    for (const name of ['agents-1.ndjson', 'agents-1.ndjson.1', 'agents-2.ndjson', 'notes.txt'])
+    const live = `other-${process.pid}.ndjson`; // A quiet server that is still running.
+    for (const name of [
+      'agents-99999999.ndjson',
+      'agents-99999999.ndjson.1',
+      'agents-2.ndjson',
+      'notes.txt',
+      live,
+    ])
       writeFileSync(join(dir, name), '{}\n');
     const old = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
-    for (const name of ['agents-1.ndjson', 'agents-1.ndjson.1', 'notes.txt', basename(log.path)])
+    for (const name of [
+      'agents-99999999.ndjson',
+      'agents-99999999.ndjson.1',
+      'notes.txt',
+      live,
+      basename(log.path),
+    ])
       utimesSync(join(dir, name), old, old);
     log.prune();
     const left = readdirSync(dir).sort();
-    assert.deepEqual(left, ['agents-2.ndjson', `agents-${process.pid}.ndjson`, 'notes.txt'].sort());
+    assert.deepEqual(
+      left,
+      ['agents-2.ndjson', `agents-${process.pid}.ndjson`, 'notes.txt', live].sort()
+    );
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

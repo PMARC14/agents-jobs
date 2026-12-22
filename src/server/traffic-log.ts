@@ -127,81 +127,12 @@ function safeSummary(message: any, full: boolean) {
   return summary;
 }
 
-/** Exact UTF-8 JSON byte length without allocating a serialized copy of the whole message. */
-function jsonStringByteLength(text: string): number {
-  let bytes = 2; // quotes
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code === 0x22 || code === 0x5c) bytes += 2;
-    else if (code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d)
-      bytes += 2;
-    else if (code < 0x20) bytes += 6;
-    else if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i++;
-      } else bytes += 6; // lone high surrogate becomes \uXXXX
-    } else if (code >= 0xdc00 && code <= 0xdfff)
-      bytes += 6; // lone low surrogate becomes \uXXXX
-    else bytes += 3;
-  }
-  return bytes;
-}
-
-function jsonByteLength(value: unknown, seen = new Set<unknown>()): number {
-  if (value === null || value === undefined) return 4;
-  switch (typeof value) {
-    case 'boolean':
-      return value ? 4 : 5;
-    case 'number':
-      return Number.isFinite(value) ? String(value).length : 4;
-    case 'string':
-      return jsonStringByteLength(value);
-    case 'object': {
-      if (seen.has(value)) return 4;
-      const toJSON = (value as { toJSON?: unknown }).toJSON;
-      if (typeof toJSON === 'function') {
-        seen.add(value);
-        try {
-          return jsonByteLength(toJSON.call(value), seen);
-        } finally {
-          seen.delete(value);
-        }
-      }
-      seen.add(value);
-      try {
-        if (Array.isArray(value)) {
-          let bytes = 2;
-          for (let i = 0; i < value.length; i++) {
-            if (i > 0) bytes += 1;
-            const item = value[i];
-            const kind = typeof item;
-            bytes +=
-              item === undefined || kind === 'function' || kind === 'symbol'
-                ? 4
-                : jsonByteLength(item, seen);
-          }
-          return bytes;
-        }
-        let bytes = 2;
-        let first = true;
-        for (const [key, entry] of Object.entries(value)) {
-          const kind = typeof entry;
-          if (entry === undefined || kind === 'function' || kind === 'symbol') continue;
-          if (!first) bytes += 1;
-          first = false;
-          bytes += jsonStringByteLength(key) + 1 + jsonByteLength(entry, seen);
-        }
-        return bytes;
-      } finally {
-        seen.delete(value);
-      }
-    }
-    default:
-      return 4;
+function pidExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 
@@ -296,12 +227,12 @@ export class TrafficLog {
       process.stderr.write(`Traffic log write failed: ${(error as Error).message}\n`);
     }
   }
-  message(dir: 'in' | 'out', message: any, size?: number) {
+  message(dir: 'in' | 'out', message: any) {
     this.append({
       dir,
       method: message.method,
       id: message.id,
-      size: size ?? jsonByteLength(message),
+      size: Buffer.byteLength(JSON.stringify(message)),
       summary: bounded(JSON.stringify(safeSummary(message, this.full)), this.full ? 16384 : 2048),
     });
   }
@@ -326,6 +257,9 @@ export class TrafficLog {
     for (const name of names) {
       if (name.startsWith(own) || !/^[\w.-]+-\d+\.ndjson(\.[12])?$/.test(name)) continue;
       try {
+        // A quiet live server still holds its current log open; deleting it would lose later entries.
+        const pid = /-(\d+)\.ndjson$/.exec(name)?.[1];
+        if (pid && pidExists(Number(pid))) continue;
         if (now - statSync(join(dir, name)).mtimeMs > maxAgeMs) unlinkSync(join(dir, name));
       } catch {
         /* Another server pruned or is writing it. */
