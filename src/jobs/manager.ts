@@ -510,6 +510,9 @@ export class JobManager {
       worktree: job.worktree?.path,
       ...(job.parentJobId ? { parentJobId: job.parentJobId } : {}),
       ...(job.readableJobs?.length ? { readableJobs: job.readableJobs } : {}),
+      ...(job.maxToolCalls !== undefined
+        ? { toolCalls: job.toolCalls ?? 0, maxToolCalls: job.maxToolCalls }
+        : {}),
       ...presetView(job),
       ...(children.length
         ? {

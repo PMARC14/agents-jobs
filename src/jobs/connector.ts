@@ -47,6 +47,8 @@ export interface JobSpec {
   worktree?: Worktree;
   /** Worktree job whose brief asks it to commit: the server omits its do-not-commit line. */
   commits?: boolean;
+  /** Maximum distinct tool calls per attempt; exceeding it stops the job with reason `limit_reached`. */
+  maxToolCalls?: number;
   /** Jobs this worker may read through the bridge's `read_job` (at most 10); none means no `read_job`. */
   readableJobs?: string[];
 }
@@ -56,6 +58,7 @@ export type FailureReason =
   | 'timeout'
   | 'cancelled'
   | 'stalled'
+  | 'limit_reached'
   | 'auth'
   | 'cli_error'
   | 'kill_failed'
@@ -123,6 +126,8 @@ export interface JobMeta extends Omit<JobSpec, 'prompt'> {
   handoffFrom?: string;
   /** The worker job whose nested `agents` server launched this one. */
   parentJobId?: string;
+  /** Distinct tool calls counted in this attempt when `maxToolCalls` is set. */
+  toolCalls?: number;
   /** Launch preset the job started from; follow-ups and retries keep the name but never reapply it. */
   preset?: string;
   /** Set at settle when a worktree job changed the main checkout; a warning, not a failure. */
@@ -139,6 +144,8 @@ export interface JobEvent {
   usageLimit?: { resetAt?: number; model?: string };
   /** A tool step began; the manager checks that the approval hook acknowledged this exact step. */
   toolStep?: { conversationId: string; stepIdx: number; state?: string };
+  /** Distinct tool call IDs seen in this event (deduplicated per attempt by the supervisor). */
+  toolCalls?: string[];
 }
 
 export type ConnectorDetectState = 'cli_missing' | 'cli_unusable' | 'needs_login';
@@ -175,6 +182,8 @@ export interface Connector {
     job: Pick<JobSpec, 'approvals' | 'approvalTimeoutMin'> & Partial<Pick<JobSpec, 'mode'>>
   ): void;
   readonly unsupportedOptions?: Record<string, readonly unknown[]>;
+  /** Options unsupported for a specific transport; `['*']` rejects the option regardless of value. */
+  unsupportedOptionsFor?(job: Pick<JobSpec, 'transport'>): Record<string, readonly unknown[]>;
   /** The connector has no OS sandbox, so `write` runs shell commands unsandboxed (like `trusted`). */
   readonly unsandboxedWrite?: boolean;
   /** Transport used when neither the call, the environment nor config.json names one. */
