@@ -1019,8 +1019,8 @@ export class JobScheduler {
     }
   }
 
-  // detect() can spawn the CLI (agy runs `agy --version`), and the pump ticks every 500 ms in
-  // every server instance, so the queue reuses the answer for DETECT_TTL_MS.
+  // detect() uses the shared usage cache (5 min AC, 30 min battery) without forcing a probe,
+  // and the pump reuses its answer for DETECT_TTL_MS so blocked queued jobs never force probes.
   private detected?: { available: boolean; at: number };
   private lastForeignSweep = 0;
   private readonly pauseProbes = new Map<string, number>();
@@ -1028,12 +1028,7 @@ export class JobScheduler {
     const now = Date.now();
     if (!this.detected || now - this.detected.at >= DETECT_TTL_MS)
       this.detected = {
-        available: (
-          await (async () => {
-            await this.refreshUsage();
-            return this.connector.detect();
-          })()
-        ).available,
+        available: (await this.connector.detect()).available,
         at: now,
       };
     return this.detected.available;

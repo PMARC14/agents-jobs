@@ -32,12 +32,13 @@ import {
   ownerAlive,
   processTreeAlive,
   killTree,
+  sameOwnerSet,
   startProcess,
   type ProcessOutcome,
   type RunningProcess,
   runCommand,
 } from './proc.js';
-import { WakeHold } from './wakehold.js';
+import { sharedWakeHold, type WakeHoldHandle } from './wakehold.js';
 import type { ApprovalDecision, SteerResult } from './stdin.js';
 import { finishUsage } from './scheduling.js';
 import { expiredQuestion } from './question-expiry.js';
@@ -140,6 +141,7 @@ export interface SupervisorProcessOverrides {
   verifyShell?: typeof verifyShell;
   processTreeAlive?: typeof processTreeAlive;
   sleep?: (ms: number) => Promise<void>;
+  wakeHold?: WakeHoldHandle;
 }
 
 type InputResponse = { responded: boolean; qid?: string; expired?: boolean; resumedJobId?: string };
@@ -172,7 +174,7 @@ interface SupervisorCallbacks {
 
 export class JobSupervisor {
   private readonly active = new Map<string, ActiveJob>();
-  private readonly hold: WakeHold;
+  private readonly hold: WakeHoldHandle;
   private readonly cleanupTried = new Map<string, number>();
   private readonly kill: typeof killTree;
   private readonly treeAlive: typeof processTreeAlive;
@@ -191,7 +193,7 @@ export class JobSupervisor {
     this.kill = deps.killTree ?? killTree;
     this.treeAlive = deps.processTreeAlive ?? processTreeAlive;
     this.resolveVerifyShell = deps.verifyShell ?? verifyShell;
-    this.hold = new WakeHold(config.home, logger);
+    this.hold = deps.wakeHold ?? sharedWakeHold(config.home, logger);
   }
 
   private get owner(): Owner {
@@ -1072,6 +1074,7 @@ export class JobSupervisor {
     };
     let workerProcess: RunningProcess | undefined;
     let sampleFailed = false;
+    let usageRefreshed = false;
     let entry: ActiveJob | undefined;
     try {
       this.sweepControl(job.id);
@@ -1112,7 +1115,7 @@ export class JobSupervisor {
       const reasoning = new ReasoningWriter(this.store.path(job.id, 'reasoning'));
       let approvalStamp: bigint | undefined;
       let approvalCheckedAt = -Infinity;
-      const settleWithReasoning = (
+      const settleWithReasoning = async (
         outcome: ProcessOutcome,
         settledEvent: JobEvent,
         ...flags: [
@@ -1127,7 +1130,7 @@ export class JobSupervisor {
         } catch (error) {
           this.logger.warn(`Job ${job.id} reasoning compaction failed`, error);
         }
-        return this.settle(job, outcome, settledEvent, ...flags);
+        usageRefreshed = await this.settle(job, outcome, settledEvent, ...flags);
       };
       const receive = (parsed: JobEvent | null) => {
         if (!parsed) return;
@@ -1262,7 +1265,7 @@ export class JobSupervisor {
           timer = setTimeout(() => void process.stop('timeout'), job.timeoutMin * 60000);
         },
         onSnapshot: identities => {
-          if (!terminal(job)) {
+          if (!terminal(job) && !sameOwnerSet(job.descendants, identities)) {
             job.descendants = identities;
             this.store.save(job, this.owner);
           }
@@ -1366,8 +1369,10 @@ export class JobSupervisor {
                 this.store.save(job, this.owner);
               },
               onSnapshot: identities => {
-                job.descendants = identities;
-                this.store.save(job, this.owner);
+                if (!terminal(job) && !sameOwnerSet(job.descendants, identities)) {
+                  job.descendants = identities;
+                  this.store.save(job, this.owner);
+                }
               },
               onClosed,
               onLine: () => {},
@@ -1435,7 +1440,7 @@ export class JobSupervisor {
           // Only this attempt's own entry: a replacement worker may already be registered.
           if (!killFailed && this.active.get(job.id) === entry) this.active.delete(job.id);
           if (!this.active.size) this.hold.stop();
-          void this.callbacks.refreshUsage(); // what the job spent; updates the cached snapshot timestamp
+          if (!usageRefreshed) void this.callbacks.refreshUsage(); // what the job spent; updates the cached snapshot timestamp
           void this.callbacks.pump().catch(error => this.logger.warn('Job queue error', error));
         });
       entry = {
@@ -1553,7 +1558,7 @@ export class JobSupervisor {
     hookInactive = false,
     sampleFailed = false,
     limitReached = false
-  ): Promise<void> {
+  ): Promise<boolean> {
     this.sweepControl(job.id);
     job.reserved = outcome.killFailed ?? false;
     job.exitCode = outcome.code;
@@ -1639,13 +1644,15 @@ export class JobSupervisor {
       });
     this.store.save(job, this.owner);
     this.sweepControl(job.id, true);
-    await this.releaseUsage(job);
+    return this.releaseUsage(job);
   }
 
   /** Release the job from advisory active counts; failures are logged only. */
-  private async releaseUsage(job: JobMeta): Promise<void> {
-    if (!job.usage) return;
+  private async releaseUsage(job: JobMeta): Promise<boolean> {
+    if (!job.usage) return false;
+    let refreshed = false;
     try {
+      refreshed = true;
       await this.callbacks.refreshUsage();
       await withLock(this.config.home, () => {
         // A different server can resume a pause while the edge probe is in flight.
@@ -1662,6 +1669,7 @@ export class JobSupervisor {
     } catch (error) {
       this.logger.warn(`Job ${job.id} usage release failed`, error);
     }
+    return refreshed;
   }
 
   withSteers(id: string, prompt: string, consume = false): string {
@@ -1848,6 +1856,6 @@ export class JobSupervisor {
         await active.finished;
       })
     );
-    this.hold.stop();
+    this.hold.dispose();
   }
 }

@@ -25,6 +25,10 @@ import {
   terminateHelper,
   KILL_TIMEOUT_MS,
   liveIn,
+  sameOwnerSet,
+  SNAPSHOT_INTERVAL_CONTAINED_MS,
+  SNAPSHOT_INTERVAL_UNCONTAINED_MS,
+  JOB_OBJECT_ASSIGN_FAILED,
   type GroupKillDeps,
 } from './proc.js';
 import type { Owner } from './connector.js';
@@ -867,6 +871,199 @@ test(
           /* Already gone. */
         }
       }
+      f.cleanup();
+    }
+  }
+);
+
+test('sameOwnerSet compares descendant lists as sets of (pid, startTime)', () => {
+  const a = { pid: 10, startTime: '100' };
+  const b = { pid: 20, startTime: '200' };
+  assert.equal(sameOwnerSet(undefined, []), true);
+  assert.equal(sameOwnerSet([], []), true);
+  assert.equal(sameOwnerSet([a, b], [b, a]), true);
+  assert.equal(sameOwnerSet([a, a], [a]), true);
+  assert.equal(sameOwnerSet([a], [a, b]), false);
+  assert.equal(sameOwnerSet([a], [{ pid: 10, startTime: '101' }]), false);
+  assert.equal(sameOwnerSet([a], [{ pid: 11, startTime: '100' }]), false);
+});
+
+test('Windows snapshot interval uses 5 min when contained, 30 s when uncontained, and downgrades on assignment failure', async t => {
+  const f = fixture();
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    const startFake = async (wrapped: boolean, name: string) => {
+      let snapshots = 0;
+      let spawned!: () => void;
+      const onSpawned = new Promise<void>(resolve => {
+        spawned = resolve;
+      });
+      const proc = startProcess({
+        exe: process.execPath,
+        args: ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));'],
+        stdin: '',
+        stdinPlan: () => () => undefined,
+        cwd: f.home,
+        stdout: join(f.home, `${name}.out`),
+        stderr: join(f.home, `${name}.err`),
+        async onSpawn() {
+          spawned();
+        },
+        onSnapshot() {
+          snapshots++;
+        },
+        onLine() {},
+        snapshotDeps: {
+          platform: 'win32',
+          wrapped,
+          startTime: async () => '',
+          descendants: async () => [],
+        },
+      });
+      await onSpawned;
+      await until(() => snapshots === 1, `${name} initial snapshot taken`);
+      return { proc, count: () => snapshots };
+    };
+
+    // Contained: 5 min interval
+    const contained = await startFake(true, 'contained');
+    t.mock.timers.tick(SNAPSHOT_INTERVAL_CONTAINED_MS - 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(contained.count(), 1, 'no second snapshot before 5 minutes when contained');
+    t.mock.timers.tick(1);
+    await until(() => contained.count() === 2, 'second contained snapshot at 5 minutes');
+    await contained.proc.stop();
+
+    // Uncontained: 30 s interval
+    const uncontained = await startFake(false, 'uncontained');
+    t.mock.timers.tick(SNAPSHOT_INTERVAL_UNCONTAINED_MS - 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(uncontained.count(), 1, 'no second snapshot before 30 s when uncontained');
+    t.mock.timers.tick(1);
+    await until(() => uncontained.count() === 2, 'second uncontained snapshot at 30 s');
+    await uncontained.proc.stop();
+
+    // Contained -> assignment failure on stderr -> downgrades to 30 s
+    let failCount = 0;
+    let failSeen!: () => void;
+    const onFailLine = new Promise<void>(resolve => {
+      failSeen = resolve;
+    });
+    let failSpawned!: () => void;
+    const onFailSpawned = new Promise<void>(resolve => {
+      failSpawned = resolve;
+    });
+    const downgraded = startProcess({
+      exe: process.execPath,
+      args: [
+        '-e',
+        `process.stdin.resume(); process.stdin.on("end", () => process.exit(0)); setTimeout(() => console.error(${JSON.stringify(`${JOB_OBJECT_ASSIGN_FAILED}; using process-tree cleanup`)}), 50);`,
+      ],
+      stdin: '',
+      stdinPlan: () => () => undefined,
+      cwd: f.home,
+      stdout: join(f.home, 'downgrade.out'),
+      stderr: join(f.home, 'downgrade.err'),
+      async onSpawn() {
+        failSpawned();
+      },
+      onSnapshot() {
+        failCount++;
+      },
+      onLine(line, stream) {
+        if (stream === 'stderr' && line.includes(JOB_OBJECT_ASSIGN_FAILED)) failSeen();
+      },
+      snapshotDeps: {
+        platform: 'win32',
+        wrapped: true,
+        startTime: async () => '',
+        descendants: async () => [],
+      },
+    });
+    await onFailSpawned;
+    await until(() => failCount === 1, 'initial snapshot on downgraded worker');
+    await onFailLine;
+    t.mock.timers.tick(SNAPSHOT_INTERVAL_UNCONTAINED_MS - 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(failCount, 1, 'no snapshot before 30 s after downgrade');
+    t.mock.timers.tick(1);
+    await until(() => failCount === 2, 'downgraded worker snapshots at 30 s');
+    await downgraded.stop();
+  } finally {
+    t.mock.timers.reset();
+    f.cleanup();
+  }
+});
+
+test(
+  'Windows uncontained cancel, timeout and orphan recovery still kill the whole process tree',
+  { skip: process.platform !== 'win32', timeout: 60000 },
+  async () => {
+    const f = fixture();
+    const savedNoJob = process.env.AGENTS_JOBS_NO_JOBOBJECT;
+    process.env.AGENTS_JOBS_NO_JOBOBJECT = '1';
+    const spawnTreeScript = (pidFile: string) =>
+      `const { spawn } = require('node:child_process'); const fs = require('node:fs');
+       const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+       fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+       setTimeout(() => {}, 60000);`;
+    const liveToClean: Owner[] = [];
+    try {
+      for (const mode of ['cancel', 'timeout'] as const) {
+        const pidFile = join(f.home, `${mode}-child.pid`);
+        let root: Owner | undefined;
+        const proc = startProcess({
+          exe: process.execPath,
+          args: ['-e', spawnTreeScript(pidFile)],
+          cwd: f.home,
+          stdout: join(f.home, `${mode}.out`),
+          stderr: join(f.home, `${mode}.err`),
+          async onSpawn(identity) {
+            root = identity;
+          },
+          onSnapshot() {},
+          onLine() {},
+        });
+        await until(() => existsSync(pidFile) && !!root?.startTime, `${mode} child spawned`);
+        const childPid = Number(readFileSync(pidFile, 'utf8').trim());
+        const childStart = await processStartTime(childPid);
+        assert.ok(childStart, `${mode} child alive before stop`);
+        const childId = { pid: childPid, startTime: childStart };
+        liveToClean.push(root!, childId);
+        const outcome = await proc.stop(mode);
+        assert.equal(outcome.kind, mode);
+        assert.equal(outcome.killFailed, undefined);
+        assert.equal(await isAlive(root!), false, `${mode} root dead`);
+        assert.equal(await isAlive(childId), false, `${mode} descendant dead`);
+      }
+
+      // Orphan recovery path: killTree(root, []) with no prior recorded descendants kills root + child.
+      const orphanPidFile = join(f.home, 'orphan-child.pid');
+      const orphanChild = safeSpawn(
+        process.execPath,
+        ['-e', spawnTreeScript(orphanPidFile)],
+        { cwd: f.home, stdio: 'ignore' },
+        false
+      );
+      await new Promise<void>(resolve => orphanChild.once('spawn', resolve));
+      const rootStart = await processStartTime(orphanChild.pid!);
+      assert.ok(rootStart);
+      const orphanRoot = { pid: orphanChild.pid!, startTime: rootStart };
+      await until(() => existsSync(orphanPidFile), 'orphan descendant spawned');
+      const descPid = Number(readFileSync(orphanPidFile, 'utf8').trim());
+      const descStart = await processStartTime(descPid);
+      assert.ok(descStart);
+      const descId = { pid: descPid, startTime: descStart };
+      liveToClean.push(orphanRoot, descId);
+      await killTree(orphanRoot, []);
+      assert.equal(await isAlive(orphanRoot), false, 'orphan root dead');
+      assert.equal(await isAlive(descId), false, 'orphan descendant dead');
+    } finally {
+      for (const id of liveToClean) {
+        if (await isAlive(id)) await killTree(id).catch(() => {});
+      }
+      if (savedNoJob === undefined) delete process.env.AGENTS_JOBS_NO_JOBOBJECT;
+      else process.env.AGENTS_JOBS_NO_JOBOBJECT = savedNoJob;
       f.cleanup();
     }
   }

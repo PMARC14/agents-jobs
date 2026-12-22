@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { fixture, until } from './test-helpers.js';
 
-import { getUsage } from './usage-cache.js';
+import { getUsage, systemOnBattery, WINDOWS_POWER_SCRIPT } from './usage-cache.js';
 
 test('concurrent usage calls keep the last good disk snapshot when the active probe fails', async () => {
   const f = fixture();
@@ -374,4 +374,13 @@ test('a live update written while a probe runs is not overwritten by the probe',
   assert.equal((result?.parsed as { percent: number }).percent, 70);
   assert.equal(JSON.parse(readFileSync(cache, 'utf8')).parsed.percent, 70);
   f.cleanup();
+});
+
+test('Windows power check loads SystemInformation without C# Add-Type compilation', async () => {
+  assert.doesNotMatch(WINDOWS_POWER_SCRIPT, /Add-Type|-TypeDefinition|DllImport/i);
+  assert.match(WINDOWS_POWER_SCRIPT, /PowerStatus\.PowerLineStatus\s+-eq\s+'Offline'/);
+  if (process.platform === 'win32') {
+    const battery = await systemOnBattery();
+    assert.equal(typeof battery, 'boolean');
+  }
 });
