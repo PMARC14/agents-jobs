@@ -1,14 +1,14 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import cp, { type SpawnOptions } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, fakeConnector, meta, until } from './test-helpers.js';
 import { withLock } from './lock.js';
 import { JobManager } from './manager.js';
 import { processStartTime, runCommand, runCommandBuffer } from './proc.js';
 import { fakeChild } from './review-fakes.js';
-import { createWorktree, collectWorktree, sanitizeLabel } from './worktree.js';
+import { createWorktree, collectWorktree, discardWorktree, sanitizeLabel } from './worktree.js';
 
 test('worktree labels are safe, bounded and never empty', () => {
   assert.equal(sanitizeLabel('../../Feature / Hello_WORLD!'), 'feature-hello-world');
@@ -356,6 +356,56 @@ test('a sibling manager in the same process does not reap a live collect marker'
   } finally {
     await collector.dispose();
     await sibling.dispose();
+    f.cleanup();
+  }
+});
+
+test('collectWorktree and discardWorktree remove worktrees with node_modules junctions without touching targets', async () => {
+  const f = fixture();
+  const target = join(f.home, 'shared-deps');
+  mkdirSync(target);
+  writeFileSync(join(target, 'keep.txt'), 'untouched');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  try {
+    const { root } = await repo(f.home);
+    const worktree = await createWorktree(
+      root,
+      'junction-collect',
+      'junction-collect',
+      'codex',
+      f.home
+    );
+    symlinkSync(target, join(worktree.path, 'node_modules'), linkType);
+    mkdirSync(join(worktree.path, 'sub'));
+    symlinkSync(target, join(worktree.path, 'sub', 'node_modules'), linkType);
+
+    const result = await collectWorktree(
+      worktree,
+      join(f.home, 'junction.patch'),
+      'worktree+branch',
+      f.home
+    );
+    assert.equal(result.removalError, undefined);
+    assert.equal(result.removed, true);
+    assert.equal(existsSync(worktree.path), false);
+    assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'untouched');
+
+    // Simulate a leftover folder after raw `git worktree remove` unregistered the worktree.
+    const leftover = await createWorktree(
+      root,
+      'junction-leftover',
+      'junction-leftover',
+      'codex',
+      f.home
+    );
+    symlinkSync(target, join(leftover.path, 'node_modules'), linkType);
+    await runCommand('git', ['worktree', 'remove', '--force', leftover.path], root);
+    if (process.platform === 'win32')
+      assert.equal(existsSync(join(leftover.path, 'node_modules')), true);
+    await discardWorktree(leftover, f.home);
+    assert.equal(existsSync(leftover.path), false);
+    assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'untouched');
+  } finally {
     f.cleanup();
   }
 });

@@ -72,7 +72,7 @@ Keep the current launcher and all temporary compiler files. See [Windows applica
 
 ## Test and review folders
 
-The test runner removes its own `.test-tmp/run-*` directory on normal exit unless `AGENTS_JOBS_KEEP_TEST_TMP=1`. Inspect leftovers from interrupted tests, review folders and scratch scripts. Remove only directories you created and have verified are inactive and free of junctions. Move useful research to `~/Documents/Research` and design rationale to [agents-jobs.reasoning.md](agents-jobs.reasoning.md).
+The test runner removes its own `aj-*` directory under `os.tmpdir()` on normal exit unless `AGENTS_JOBS_KEEP_TEST_TMP=1`. Inspect leftovers from interrupted tests, review folders and scratch scripts. Remove only directories you created and have verified are inactive and free of junctions. Move useful research to `~/Documents/Research` and design rationale to [agents-jobs.reasoning.md](agents-jobs.reasoning.md).
 
 ## Old jobs and wake holds
 

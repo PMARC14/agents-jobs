@@ -62,6 +62,8 @@ test('an empty run variable creates and cleans up an owned run folder', () => {
       new URL('../../scripts/test-env.mjs', import.meta.url),
       join(f.home, 'scripts/test-env.mjs')
     );
+    const tempRoot = join(f.home, 't');
+    mkdirSync(tempRoot);
     const run = runCommandSync(
       process.execPath,
       ['--import', './scripts/test-env.mjs', '-e', 'console.log(process.env.AGENTS_JOBS_TEST_RUN)'],
@@ -69,13 +71,17 @@ test('an empty run variable creates and cleans up an owned run folder', () => {
         cwd: f.home,
         env: {
           ...process.env,
+          TEMP: tempRoot,
+          TMP: tempRoot,
+          TMPDIR: tempRoot,
           AGENTS_JOBS_TEST_RUN: '',
           AGENTS_JOBS_KEEP_TEST_TMP: '0',
           AGENTS_JOBS_NO_JOBOBJECT: '1',
         },
       }
     )?.trim();
-    assert.ok(run?.startsWith(join(f.home, '.test-tmp', 'run-')));
+    assert.ok(run?.startsWith(join(tempRoot, 'aj-')));
+    assert.ok(!existsSync(join(f.home, '.test-tmp')));
     assert.ok(!existsSync(run!));
   } finally {
     f.cleanup();
