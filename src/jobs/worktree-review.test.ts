@@ -261,3 +261,43 @@ test('removal unlinks junctions without touching outside targets and retries wit
     f.cleanup();
   }
 });
+
+test('removal cleans a leftover junction folder after Git reports it is not a working tree, but keeps real files', async t => {
+  const outside = { path: '' };
+  const f = setup(t, args => {
+    if (args.includes('remove'))
+      return { error: `fatal: '${f.worktree.path}' is not a working tree` };
+    return { out: args.includes('diff') ? 'saved patch\n' : '' };
+  });
+  outside.path = join(f.home, 'outside');
+  mkdirSync(outside.path);
+  writeFileSync(join(outside.path, 'keep.txt'), 'untouched');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  mkdirSync(join(f.worktree.path, 'sub'));
+  symlinkSync(outside.path, join(f.worktree.path, 'node_modules'), linkType);
+  symlinkSync(outside.path, join(f.worktree.path, 'sub', 'deps'), linkType);
+  try {
+    const cleaned = await collectWorktree(f.worktree, f.patch, 'worktree', f.home);
+    assert.equal(cleaned.removalError, undefined);
+    assert.equal(cleaned.removed, true);
+    assert.equal(existsSync(f.worktree.path), false);
+    assert.equal(readFileSync(join(outside.path, 'keep.txt'), 'utf8'), 'untouched');
+
+    // A non-empty leftover folder with a real file must still fail removal and keep the file.
+    mkdirSync(f.worktree.path);
+    writeFileSync(join(f.worktree.path, 'real.txt'), 'keep me');
+    const kept = await collectWorktree(
+      { ...f.worktree, removed: false },
+      f.patch,
+      'worktree',
+      f.home
+    );
+    assert.equal(kept.removed, false);
+    assert.match(kept.removalError ?? '', /is not a working tree/i);
+    assert.equal(readFileSync(join(f.worktree.path, 'real.txt'), 'utf8'), 'keep me');
+  } finally {
+    rmSync(join(f.worktree.path, 'node_modules'), { force: true, recursive: false });
+    rmSync(join(f.worktree.path, 'sub', 'deps'), { force: true, recursive: false });
+    f.cleanup();
+  }
+});

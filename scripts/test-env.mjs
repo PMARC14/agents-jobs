@@ -1,17 +1,16 @@
-// Keep test processes, stores and native helper artifacts inside this worktree.
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-const directory = fileURLToPath(new URL('../.test-tmp/', import.meta.url));
-mkdirSync(directory, { recursive: true });
+// Keep test processes, stores and native helper artifacts under os.tmpdir() with short names
+// so long checkout paths never exceed Windows Git path limits, and never touch ~/.agents-jobs.
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 // The process that creates the run folder owns it: scripts/test-run.mjs for `npm test`, or the test
 // file itself in a direct `node --import ... --test <file>` run. Each test file under an owner gets
 // its own subfolder (store, TEMP, CLI stubs), as before; only the launcher folder is shared.
 const inherited = process.env.AGENTS_JOBS_TEST_RUN || undefined;
 const owner = inherited === undefined;
-const runDirectory = inherited ?? mkdtempSync(join(directory, 'run-'));
+const runDirectory = inherited ?? mkdtempSync(join(tmpdir(), 'aj-'));
 process.env.AGENTS_JOBS_TEST_RUN = runDirectory;
-const home = owner ? runDirectory : mkdtempSync(join(runDirectory, 'file-'));
+const home = owner ? runDirectory : mkdtempSync(join(runDirectory, 'f-'));
 process.env.AGENTS_JOBS_TEST_HOME = home;
 // Every store in the run shares one Job Object launcher, so a run compiles (and an
 // application-control policy evaluates) at most one new helper.
@@ -25,8 +24,6 @@ process.env.AGENTS_JOBS_CLAUDE_USAGE_DIR = join(home, 'claude-usage');
 // Stub CLIs first on PATH, so no test reaches the real agy, codex or claude (spending quota or
 // running agy's updater). On Windows the resolver refuses a non-npm `.cmd`, so the CLI reads as not runnable
 // (as on CI); elsewhere each call is logged. Tests that need a CLI pass their own fake.
-import { delimiter } from 'node:path';
-import { writeFileSync, chmodSync } from 'node:fs';
 const stubs = join(home, 'cli-stubs');
 mkdirSync(stubs, { recursive: true });
 const log = join(home, 'cli-stub-calls.log');
