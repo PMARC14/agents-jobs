@@ -8,6 +8,7 @@ export type JobErrorReason =
   | 'still_reserved'
   | 'not_resumable'
   | 'session_busy'
+  | 'path_busy'
   | 'gh_unavailable';
 
 /** Reasons caused by the caller's input map to JSON-RPC Invalid params; the rest to Internal error. */

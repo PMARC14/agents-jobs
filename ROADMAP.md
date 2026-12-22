@@ -25,7 +25,6 @@ Planned and open work for `agents-jobs`. Behavior lives in the [server reference
 
 ## Later
 
-- Refuse a launch whose owned paths overlap a live job's owned paths.
 - Report merge readiness without changing the repository.
 - Capture per-turn snapshots with a temporary Git index. Even with `--no-optional-locks`, `git diff` can rewrite the job's index.
 - Provide an event feed for clients without Tasks.
