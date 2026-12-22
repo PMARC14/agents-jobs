@@ -76,6 +76,17 @@ Call `health` to check which connectors are ready. For agy worker questions, [in
 
 4. Call `agent_follow` with the `jobId` to wait for the job to stop, then `agent_result` to read its final text.
 
+## Quota band for Claude Code
+
+An optional Claude Code mod shows Codex and agy quota and active jobs in one line above the prompt, from this server's usage cache:
+
+```sh
+claude plugin marketplace add PMARC14/agents-jobs
+claude plugin install quota-band@agents-jobs
+```
+
+See [plugins/quota-band](plugins/quota-band/README.md).
+
 ## Modes and safety
 
 - `mode` defaults to `read` and `approvals` to `never`. Request more access explicitly.
@@ -96,6 +107,7 @@ See [Execution modes](docs/agents-jobs.md#execution-modes) for what each mode al
 ## Documentation
 
 - [Tools, routing and configuration](docs/agents-jobs.md)
+- [Quota band plugin](plugins/quota-band/README.md)
 - [Contribution and CI rules](CONTRIBUTING.md)
 - [Development cleanup](docs/development-cleanup.md)
 - [Security policy](SECURITY.md)
