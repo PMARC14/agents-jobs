@@ -156,9 +156,27 @@ function startsEvent(job: JobMeta, previous?: JobMeta): boolean {
 
 /** How long the idle scan (`JobStore.peek`) is shared. Writes in this process clear it at once. */
 export const PEEK_TTL_MS = 2000;
+/** Longer while every job is finished: only another server's new, unowned job could need this one. */
+export const IDLE_PEEK_TTL_MS = 10_000;
 /** Marker staging files this old were abandoned by a dead server. */
 const STALE_TASK_TMP_MS = 5 * 60_000;
-const peekCache = new Map<string, { at: number; jobs: JobMeta[] }>();
+/** How long `peek` trusts a finished record it has read; finished jobs never become unfinished. */
+export const SETTLED_TTL_MS = 60_000;
+interface PeekCache {
+  at: number;
+  ttl: number;
+  jobs: JobMeta[];
+  settled: Map<string, JobMeta>;
+  settledAt: number;
+}
+const peekCache = new Map<string, PeekCache>();
+/** Makes the next `peek` rescan, rereading this job even if it was finished. */
+function expirePeek(home: string, id: string): void {
+  const hit = peekCache.get(home);
+  if (!hit) return;
+  hit.at = -Infinity;
+  hit.settled.delete(id);
+}
 /** Write listeners are per home, so a write through any connector's store reaches every watcher. */
 const listenersByHome = new Map<string, Set<TransitionListener>>();
 
@@ -204,24 +222,37 @@ export class JobStore {
 
   /**
    * `list()` for the queue's idle check, shared by every store on this home in this process.
-   * Another server's writes show up within PEEK_TTL_MS; it pumps its own jobs, so that only delays
-   * the rare claim of an unowned queued job.
+   * Another server's writes show up within the TTL; it pumps its own jobs, so that only delays
+   * the rare claim of an unowned queued job. Finished records are reread once per SETTLED_TTL_MS, so
+   * the cost follows unfinished jobs, not retained ones. Decisions under the lock use `list()`.
    */
   peek(now = Date.now()): JobMeta[] {
     const hit = peekCache.get(this.home);
-    if (hit && now - hit.at >= 0 && now - hit.at < PEEK_TTL_MS) return hit.jobs;
-    const jobs = this.list();
-    peekCache.set(this.home, { at: now, jobs });
+    if (hit && now - hit.at >= 0 && now - hit.at < hit.ttl) return hit.jobs;
+    const reuse = hit && now - hit.settledAt >= 0 && now - hit.settledAt < SETTLED_TTL_MS;
+    const jobs = this.scan(id => (reuse ? hit.settled.get(id) : undefined));
+    const settled = jobs.filter(job => terminal(job) && !job.reserved && !job.orphanPreserved);
+    peekCache.set(this.home, {
+      at: now,
+      ttl: settled.length === jobs.length ? IDLE_PEEK_TTL_MS : PEEK_TTL_MS,
+      jobs,
+      settled: new Map(settled.map(job => [job.id, job])),
+      settledAt: reuse ? hit.settledAt : now,
+    });
     return jobs;
   }
 
   create(meta: JobMeta, prompt: string): void {
-    peekCache.delete(this.home);
+    expirePeek(this.home, meta.id);
     meta.seq = startsEvent(meta) ? 1 : 0;
     mkdirSync(this.dir(meta.id), { mode: PRIVATE_DIR });
     try {
+      // Nobody reads a new folder before meta.json exists, so only that file needs a temp and rename.
       for (const name of Object.keys(files) as JobFile[])
-        atomicWrite(this.path(meta.id, name), name === 'prompt' ? prompt : '');
+        writeFileSync(this.path(meta.id, name), name === 'prompt' ? prompt : '', {
+          flag: 'wx',
+          mode: PRIVATE_FILE,
+        });
       atomicWrite(join(this.dir(meta.id), 'meta.json'), JSON.stringify(meta));
     } catch (error) {
       rmSync(this.dir(meta.id), { recursive: true, force: true });
@@ -243,11 +274,14 @@ export class JobStore {
   }
 
   list(): JobMeta[] {
+    return this.scan();
+  }
+
+  private scan(known?: (id: string) => JobMeta | undefined): JobMeta[] {
     return readdirSync(join(this.home, 'jobs'))
       .flatMap(id => {
         if (!/^[a-zA-Z0-9-]+$/.test(id)) return [];
-        if (!existsSync(join(this.dir(id), 'meta.json'))) return [];
-        const job = this.readForList(id);
+        const job = known?.(id) ?? this.readForList(id);
         return job ? [job] : [];
       })
       .sort((a, b) => b.createdAt - a.createdAt);
@@ -317,7 +351,7 @@ export class JobStore {
           : undefined;
     }
     meta.updatedAt = Date.now();
-    peekCache.delete(this.home);
+    expirePeek(this.home, meta.id);
     atomicWrite(join(this.dir(meta.id), 'meta.json'), JSON.stringify(meta));
     for (const listener of [...this.listeners]) {
       try {
@@ -408,7 +442,6 @@ export class JobStore {
 
   /** Removes expired finished records and their tasks; returns the removed records. */
   prune(now = Date.now(), retentionDays = 7): JobMeta[] {
-    peekCache.delete(this.home);
     const pruned = new Set<string>();
     const removed: JobMeta[] = [];
     for (const job of this.list()) {
@@ -417,6 +450,7 @@ export class JobStore {
         !job.reserved &&
         now - (job.finishedAt ?? job.updatedAt) > retentionDays * 86400000
       ) {
+        expirePeek(this.home, job.id);
         rmSync(this.dir(job.id), { recursive: true, force: true });
         pruned.add(job.id);
         removed.push(job);

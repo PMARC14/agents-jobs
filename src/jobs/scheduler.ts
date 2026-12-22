@@ -909,19 +909,32 @@ export class JobScheduler {
     return this.detected.available;
   }
 
+  /** True when a pump pass can change this job now, rather than at the next foreign sweep. */
+  private needsQueue(job: JobMeta): boolean {
+    if (job.orphanPreserved) return true;
+    if (!job.owner) return job.state === 'queued' && job.connector === this.connector.id;
+    if (!this.callbacks.owns(job)) return false;
+    return terminal(job) ? !!job.reserved : job.state !== 'running';
+  }
+
   private async promote(): Promise<void> {
     if (this.config.connectors[this.connector.id]?.enabled === false) return;
     // Idle servers (the common case in every orchestrator session) only scan metadata: nothing is
     // spawned, detect() is not called and the shared lock is not taken unless a job needs work.
     const peek = this.store.peek();
     if (!peek.some(job => !terminal(job) || job.reserved)) return;
-    // detect() can spawn the CLI; ask only when a job is about to start or retry.
-    const dueProbes = this.duePauseProbes();
+    // detect() can spawn the CLI; ask only when a job is about to start or retry. Quota pauses matter
+    // only to this connector's waiting jobs.
+    const waiting = peek.some(
+      job =>
+        job.connector === this.connector.id && (job.state === 'queued' || job.state === 'paused')
+    );
+    const dueProbes = waiting ? this.duePauseProbes() : [];
     if (dueProbes.length) await this.liftResetPauses(dueProbes);
     const now0 = Date.now();
-    const activePauses = this.store
-      .pauses()
-      .filter(pause => !pause.resetAt || pause.resetAt > now0);
+    const activePauses = (waiting ? this.store.pauses() : []).filter(
+      pause => !pause.resetAt || pause.resetAt > now0
+    );
     const aboutToStart = peek.some(
       job =>
         job.connector === this.connector.id &&
@@ -933,6 +946,10 @@ export class JobScheduler {
             !activePauses.some(pause => this.quotaMatches(pause, job, true))))
     );
     if (aboutToStart && !(await this.pumpAvailable())) return;
+    // A running job needs nothing from the queue, and other servers' jobs only the sweep. Taking the
+    // lock anyway made every manager in every server write lock files twice a second during any job.
+    const sweepDue = Date.now() - this.lastForeignSweep >= FOREIGN_SWEEP_MS;
+    if (!sweepDue && !peek.some(job => this.needsQueue(job))) return;
     const ready: JobMeta[] = [];
     try {
       await withLock(this.config.home, async () => {
