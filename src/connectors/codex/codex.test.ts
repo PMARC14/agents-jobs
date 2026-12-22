@@ -2,9 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CodexConnector as RealCodexConnector,
+  MCP_LIST_MAX_ENTRIES,
   MCP_LIST_TTL_MS,
   clearMcpListCache,
   disableServerArgs,
+  mcpListCacheSize,
+  mcpListKey,
   orchestratorServers,
   usageReset,
 } from './codex.js';
@@ -14,7 +17,7 @@ import { JobManager } from '../../jobs/manager.js';
 import { withLock } from '../../jobs/lock.js';
 import { createUsageTool } from '../../server/usage.js';
 import { usageWindow } from '../../jobs/usage.js';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, utimesSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 
@@ -538,7 +541,10 @@ test('promotion runs Codex MCP listing outside the machine lock and services con
   const dir2 = join(f.home, 'cwd-2');
   const dir3 = join(f.home, 'cwd-3');
   const dir4 = join(f.home, 'cwd-4');
-  for (const dir of [dir1, dir2, dir3, dir4]) mkdirSync(dir, { recursive: true });
+  for (const dir of [dir1, dir2, dir3, dir4]) {
+    mkdirSync(join(dir, '.codex'), { recursive: true });
+    writeFileSync(join(dir, '.codex', 'config.toml'), '');
+  }
   const codexScript = join(f.home, 'fake-codex.cjs');
   const spawnLog = join(f.home, 'spawns.log');
   writeFileSync(
@@ -770,6 +776,74 @@ test('aborting prepare stops waiting for the MCP listing and kills the listing p
   } finally {
     clearMcpListCache();
     server.close();
+    f.cleanup();
+  }
+});
+
+test('mcpListKey shares one cache entry across worktrees without project config, scopes project configs, and bounds the map', () => {
+  const f = fixture();
+  clearMcpListCache();
+  const codexHome = join(f.home, 'codex-home');
+  mkdirSync(codexHome, { recursive: true });
+  writeFileSync(join(codexHome, 'config.toml'), 'model = "gpt-6-astra"\n');
+  const env = { CODEX_HOME: codexHome };
+  const wt1 = join(f.home, 'repo.worktrees', 'task-a-111');
+  const wt2 = join(f.home, 'repo.worktrees', 'task-b-222');
+  const repo = join(f.home, 'repo');
+  const scopedRepo = join(f.home, 'scoped-repo');
+  const scopedSub = join(scopedRepo, 'packages', 'app');
+  const wtWithConfig = join(f.home, 'repo.worktrees', 'task-c-333');
+  for (const dir of [wt1, wt2, repo, scopedSub, wtWithConfig]) mkdirSync(dir, { recursive: true });
+  mkdirSync(join(scopedRepo, '.codex'), { recursive: true });
+  const ancestorConfig = join(scopedRepo, '.codex', 'config.toml');
+  writeFileSync(ancestorConfig, '# ancestor project config\n');
+  mkdirSync(join(wtWithConfig, '.codex'), { recursive: true });
+  writeFileSync(join(wtWithConfig, '.codex', 'config.toml'), '# worktree project config\n');
+
+  const listed = JSON.stringify([
+    { name: 'agents', enabled: true, transport: { type: 'stdio', command: 'node', args: [] } },
+  ]);
+  const calls: string[] = [];
+  const run = (_exe: string, cwd: string) => {
+    calls.push(cwd);
+    return listed;
+  };
+  try {
+    // Worktrees and repos with no project config produce the same key and share one listing.
+    assert.equal(mcpListKey('codex', wt1, env), mcpListKey('codex', wt2, env));
+    assert.equal(mcpListKey('codex', wt1, env), mcpListKey('codex', repo, env));
+    assert.deepEqual(orchestratorServers('codex', wt1, env, run, 10_000), ['agents']);
+    assert.deepEqual(orchestratorServers('codex', wt2, env, run, 11_000), ['agents']);
+    assert.deepEqual(orchestratorServers('codex', repo, env, run, 12_000), ['agents']);
+    assert.equal(calls.length, 1, 'worktrees without project config share one mcp list call');
+
+    // A worktree or directory with a local or ancestor project config gets its own scoped entry.
+    assert.notEqual(mcpListKey('codex', wt1, env), mcpListKey('codex', wtWithConfig, env));
+    assert.notEqual(mcpListKey('codex', wt1, env), mcpListKey('codex', scopedRepo, env));
+    assert.notEqual(mcpListKey('codex', wt1, env), mcpListKey('codex', scopedSub, env));
+    assert.deepEqual(orchestratorServers('codex', wtWithConfig, env, run, 13_000), ['agents']);
+    assert.deepEqual(orchestratorServers('codex', scopedSub, env, run, 14_000), ['agents']);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(orchestratorServers('codex', scopedSub, env, run, 15_000), ['agents']);
+    assert.equal(calls.length, 3, 'scoped directory reuses its own cached entry');
+
+    // Editing an ancestor project config invalidates the subdir entry at once.
+    const future = new Date(Date.now() + 10_000);
+    utimesSync(ancestorConfig, future, future);
+    assert.deepEqual(orchestratorServers('codex', scopedSub, env, run, 16_000), ['agents']);
+    assert.equal(calls.length, 4, 'edited ancestor .codex/config.toml invalidates cache');
+
+    // Bounding: inserting more than MCP_LIST_MAX_ENTRIES distinct entries caps the map size.
+    clearMcpListCache();
+    for (let i = 0; i < MCP_LIST_MAX_ENTRIES + 12; i++) {
+      const dir = join(f.home, `bounded-${i}`);
+      mkdirSync(join(dir, '.codex'), { recursive: true });
+      writeFileSync(join(dir, '.codex', 'config.toml'), `# ${i}\n`);
+      orchestratorServers('codex', dir, env, run, 20_000 + i);
+    }
+    assert.equal(mcpListCacheSize(), MCP_LIST_MAX_ENTRIES, 'mcp list cache is bounded');
+  } finally {
+    clearMcpListCache();
     f.cleanup();
   }
 });

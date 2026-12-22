@@ -88,14 +88,20 @@ export function readCurrentUsageSnapshot<T>(
   return failure?.ok === false && (!value || failure.takenAt >= value.takenAt) ? failure : value;
 }
 
-async function systemOnBattery(): Promise<boolean> {
+/**
+ * Reads AC power state via the precompiled .NET GAC assembly (no `Add-Type` C# compilation or
+ * temp files). `PowerLineStatus` maps Win32 `GetSystemPowerStatus().ACLineStatus`: `Offline` is
+ * battery; `Online` (including desktops without a battery) and `Unknown` read as AC (`False`).
+ */
+export const WINDOWS_POWER_SCRIPT = `[void][Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'); [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq 'Offline'`;
+
+export async function systemOnBattery(): Promise<boolean> {
   if (process.platform === 'win32') {
-    const script = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class UsagePower { [DllImport("kernel32.dll")] public static extern bool GetSystemPowerStatus(out Status status); [StructLayout(LayoutKind.Sequential)] public struct Status { public byte AC, Flag, Percent, Saver; public uint Life, Full; } }'; $s = New-Object UsagePower+Status; if ([UsagePower]::GetSystemPowerStatus([ref]$s)) { $s.AC -eq 0 }`;
     return /^true$/i.test(
       (
         await runCommand(
           systemBinary('powershell.exe'),
-          ['-NoProfile', '-NonInteractive', '-Command', script],
+          ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_POWER_SCRIPT],
           undefined,
           5000
         )

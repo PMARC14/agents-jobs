@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixture, fakeConnector, meta, until, jobObjectSkip } from './test-helpers.js';
 import { JobManager } from './manager.js';
+import { usagePools as defaultUsagePools } from '../connectors/index.js';
 import { lockTestHooks } from './lock.js';
 import { spawnStats } from './spawn-stats.js';
 import { currentOwner, finalSpawnOptions, safeSpawn, spawnOptions } from './proc.js';
@@ -496,3 +497,170 @@ test(
     );
   }
 );
+
+test('blocked queued jobs (full slot, busy session, busy worktree) do not force usage probes in pumpAvailable', async () => {
+  const f = fixture();
+  f.config.maxJobs = 1;
+  let refreshes = 0;
+  let detects = 0;
+  let available = true;
+  const base = fakeConnector(f.script);
+  const manager = new JobManager(
+    {
+      ...base,
+      async detect() {
+        detects++;
+        return available
+          ? base.detect()
+          : { available: false, state: 'needs_login' as const, reason: 'signed out' };
+      },
+      async refreshUsage() {
+        refreshes++;
+      },
+    },
+    f.config
+  );
+  try {
+    await manager.initialize();
+    const owner = await currentOwner();
+    // 1. Full slot: one running job occupies maxJobs=1, another is queued behind it.
+    const running = meta(f.home, {
+      id: 'slot-holder',
+      state: 'running',
+      owner,
+      managerId: 'other-manager',
+      sessionId: 'sess-1',
+      worktree: {
+        root: f.home,
+        path: join(f.home, 'wt-1'),
+        gitDir: f.home,
+        branch: 'b1',
+        baseSha: '0000000',
+      },
+    });
+    const queuedSlot = meta(f.home, {
+      id: 'queued-slot',
+      state: 'queued',
+      owner,
+      managerId: (manager as any).id,
+    });
+    const queuedSession = meta(f.home, {
+      id: 'queued-session',
+      state: 'queued',
+      owner,
+      managerId: (manager as any).id,
+      resumeSession: 'sess-1',
+    });
+    const queuedWorktree = meta(f.home, {
+      id: 'queued-wt',
+      state: 'queued',
+      owner,
+      managerId: (manager as any).id,
+      worktree: running.worktree,
+    });
+    for (const j of [running, queuedSlot, queuedSession, queuedWorktree])
+      manager.store.create(j, '{}');
+
+    // Simulate multiple 60 s DETECT_TTL_MS expiries while queued jobs remain blocked.
+    for (let i = 0; i < 4; i++) {
+      if ((manager as any).scheduler.detected)
+        (manager as any).scheduler.detected.at = Date.now() - 120_000;
+      await (manager as any).scheduler.tick();
+    }
+    assert.ok(detects >= 4, 'detect() still checks availability on TTL expiry');
+    assert.equal(refreshes, 0, 'pumpAvailable() never forces refreshUsage() for blocked jobs');
+
+    // 2. Waiting for sign-in: while detect() says unavailable, an unblocked job stays queued;
+    // once sign-in completes (next cache window), it starts and completes.
+    f.config.maxJobs = 4;
+    for (const id of ['slot-holder', 'queued-slot', 'queued-session', 'queued-wt']) {
+      const record = manager.store.get(id);
+      record.state = 'killed';
+      record.reserved = false;
+      manager.store.write(record);
+    }
+    available = false;
+    (manager as any).scheduler.detected = undefined;
+    const waiting = meta(f.home, {
+      id: 'wait-signin',
+      state: 'queued',
+      owner,
+      managerId: (manager as any).id,
+    });
+    manager.store.create(waiting, '{}');
+    await (manager as any).scheduler.tick();
+    assert.equal(
+      manager.store.get('wait-signin').state,
+      'queued',
+      'job stays queued while signed out'
+    );
+    assert.equal(refreshes, 0);
+
+    // User signs in; after DETECT_TTL_MS, pumpAvailable() sees available: true and starts it.
+    available = true;
+    (manager as any).scheduler.detected.at = Date.now() - 120_000;
+    await (manager as any).scheduler.tick();
+    await until(
+      () => manager.store.get('wait-signin').state === 'completed',
+      'job starts after sign-in'
+    );
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('a job with usage pools refreshes usage once at settlement, not twice', async () => {
+  const f = fixture();
+  writeFileSync(
+    join(f.home, 'models.json'),
+    JSON.stringify({ pools: { codex: { models: ['gpt-6-*'], windows: ['5h', 'weekly'] } } })
+  );
+  mkdirSync(join(f.home, 'cache'), { recursive: true });
+  const win = { usedPercent: 10, resetsAt: Math.floor(Date.now() / 1000) + 86400 };
+  writeFileSync(
+    join(f.home, 'cache', 'codex-usage.json'),
+    JSON.stringify({ takenAt: Date.now(), ok: true, parsed: { fiveHour: win, weekly: win } })
+  );
+  let postStartRefreshes = 0;
+  let launched = false;
+  const connector = fakeConnector(f.script, 'codex');
+  connector.refreshUsage = async () => {
+    if (launched) postStartRefreshes++;
+  };
+  const manager = new JobManager(connector, f.config, undefined, {
+    usagePools: defaultUsagePools,
+  });
+  try {
+    const { jobId } = await manager.start({ cwd: f.home, model: 'gpt-6-astra', prompt: '{}' });
+    launched = true;
+    await until(() => manager.store.get(jobId).state === 'completed');
+    await until(() => (manager as any).supervisor.active.size === 0, 'settlement finished');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(postStartRefreshes, 1, 'refreshUsage runs once at job end, not twice');
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});
+
+test('onSnapshot skips store.save() when the descendant (pid, startTime) set is unchanged', async () => {
+  const f = fixture();
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    let descendantSaves = 0;
+    const origSave = manager.store.save.bind(manager.store);
+    manager.store.save = (job, owner) => {
+      if (job.state === 'running' && Array.isArray(job.descendants)) descendantSaves++;
+      return origSave(job, owner);
+    };
+    const { jobId } = await manager.start({ cwd: f.home, prompt: JSON.stringify({ holdMs: 250 }) });
+    await until(() => manager.store.get(jobId).state === 'completed');
+    // A fake worker with no children produces an empty snapshot [], matching undefined -> 0 saves.
+    assert.equal(descendantSaves, 0, 'empty initial snapshot must not save meta.json');
+  } finally {
+    await manager.dispose();
+    f.cleanup();
+  }
+});

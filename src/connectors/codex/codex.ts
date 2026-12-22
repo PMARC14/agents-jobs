@@ -60,6 +60,8 @@ const runMcpListAsync: AsyncMcpListRunner = async (exe, cwd, env, signal) => {
 };
 /** build() is synchronous on the server's thread, so a listing is reused for a few minutes. */
 export const MCP_LIST_TTL_MS = 5 * 60_000;
+/** Upper bound on cached MCP listings; expired entries are swept before oldest entries are evicted. */
+export const MCP_LIST_MAX_ENTRIES = 64;
 type ListedServer = {
   name: string;
   enabled?: boolean;
@@ -71,20 +73,72 @@ export const clearMcpListCache = () => {
   listed.clear();
   inflight.clear();
 };
+export const mcpListCacheSize = () => listed.size;
 
-function mcpListKey(exe: string, cwd: string, env: NodeJS.ProcessEnv): string {
-  // An edited user or project config invalidates the listing at once.
-  const stamp = [
-    join(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml'),
-    join(cwd, '.codex', 'config.toml'),
-  ].map(file => {
-    try {
-      return String(statSync(file).mtimeMs);
-    } catch {
-      return '-';
+const normalizeConfigPath = (file: string) =>
+  process.platform === 'win32' ? file.toLowerCase() : file;
+
+function getMcpListCache(key: string, now: number): ListedServer[] | undefined {
+  const hit = listed.get(key);
+  if (!hit) return undefined;
+  if (now - hit.at < 0 || now - hit.at >= MCP_LIST_TTL_MS) {
+    listed.delete(key);
+    return undefined;
+  }
+  listed.delete(key);
+  listed.set(key, hit);
+  return hit.servers;
+}
+
+function setMcpListCache(key: string, at: number, servers: ListedServer[]): void {
+  for (const [existingKey, entry] of listed) {
+    if (at - entry.at < 0 || at - entry.at >= MCP_LIST_TTL_MS) listed.delete(existingKey);
+  }
+  listed.delete(key);
+  listed.set(key, { at, servers });
+  while (listed.size > MCP_LIST_MAX_ENTRIES) {
+    const oldest = listed.keys().next().value;
+    if (oldest === undefined) break;
+    listed.delete(oldest);
+  }
+}
+
+export function mcpListKey(exe: string, cwd: string, env: NodeJS.ProcessEnv): string {
+  // An edited user or project config invalidates the listing at once. Worktrees and directories
+  // with no project `.codex/config.toml` anywhere in their ancestor chain share one cache entry;
+  // when a project config exists, keep `cwd` and every ancestor config mtime so project trust and
+  // layered config scoping stay exact.
+  const userConfig = resolve(env.CODEX_HOME ?? join(homedir(), '.codex'), 'config.toml');
+  const defaultUserConfig = resolve(homedir(), '.codex', 'config.toml');
+  let userStamp = '-';
+  try {
+    userStamp = String(statSync(userConfig).mtimeMs);
+  } catch {
+    /* Absent user config. */
+  }
+  const ignored = new Set([
+    normalizeConfigPath(userConfig),
+    normalizeConfigPath(defaultUserConfig),
+  ]);
+  const projectConfigs: string[] = [];
+  const resolvedCwd = resolve(cwd);
+  let dir = resolvedCwd;
+  for (;;) {
+    const candidate = join(dir, '.codex', 'config.toml');
+    if (!ignored.has(normalizeConfigPath(candidate))) {
+      try {
+        const stat = statSync(candidate);
+        if (stat.isFile()) projectConfigs.push(`${candidate}=${stat.mtimeMs}`);
+      } catch {
+        /* No project config at this level. */
+      }
     }
-  });
-  return [exe, cwd, env.CODEX_HOME ?? '', ...stamp].join('\u0000');
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  const scope = projectConfigs.length ? resolvedCwd : '';
+  return [exe, scope, env.CODEX_HOME ?? '', userStamp, ...projectConfigs].join('\u0000');
 }
 
 function parseMcpList(output: string | null | undefined): ListedServer[] | null {
@@ -143,14 +197,12 @@ export function orchestratorServers(
   all = false
 ): string[] {
   const key = mcpListKey(exe, cwd, env);
-  const hit = listed.get(key);
-  let servers: ListedServer[];
-  if (hit && now - hit.at >= 0 && now - hit.at < MCP_LIST_TTL_MS) servers = hit.servers;
-  else {
+  let servers = getMcpListCache(key, now);
+  if (!servers) {
     const parsed = parseMcpList(run(exe, cwd, env));
     if (parsed === null) return [];
     servers = parsed;
-    listed.set(key, { at: now, servers });
+    setMcpListCache(key, now, servers);
   }
   return filterMcpServers(servers, all);
 }
@@ -166,13 +218,12 @@ async function warmOrchestratorServers(
   signal?: AbortSignal
 ): Promise<void> {
   const key = mcpListKey(exe, cwd, env);
-  const hit = listed.get(key);
-  if (hit && now - hit.at >= 0 && now - hit.at < MCP_LIST_TTL_MS) return;
+  if (getMcpListCache(key, now)) return;
   let pending = inflight.get(key);
   if (!pending) {
     pending = (async () => {
       const parsed = parseMcpList(await run(exe, cwd, env, signal));
-      if (parsed !== null || cacheNull) listed.set(key, { at: now, servers: parsed ?? [] });
+      if (parsed !== null || cacheNull) setMcpListCache(key, now, parsed ?? []);
       return parsed;
     })().finally(() => {
       if (inflight.get(key) === pending) inflight.delete(key);

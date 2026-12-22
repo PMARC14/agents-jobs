@@ -29,6 +29,26 @@ const CLOSED_PIPE_CODES = new Set(['EPIPE', 'EOF', 'ECONNRESET']);
 export const closeGrace = { ms: 15_000 };
 // Windows identity checks and tree snapshots start PowerShell processes; allow loaded hosts to finish.
 export const KILL_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 10_000;
+/** Snapshot cadence for Windows workers contained in a kill-on-close Job Object. */
+export const SNAPSHOT_INTERVAL_CONTAINED_MS = 5 * 60_000;
+/** Snapshot cadence for Windows workers without Job Object containment. */
+export const SNAPSHOT_INTERVAL_UNCONTAINED_MS = 30_000;
+/** Prefix jobwrap writes to stderr when AssignProcessToJobObject fails. */
+export const JOB_OBJECT_ASSIGN_FAILED = 'agents-jobs: Job Object assignment failed';
+
+/** Compares two descendant lists as sets of `(pid, startTime)`. */
+export function sameOwnerSet(
+  a: readonly Owner[] | undefined,
+  b: readonly Owner[] | undefined
+): boolean {
+  const left = new Set((a ?? []).map(owner => `${owner.pid}:${owner.startTime}`));
+  const right = new Set((b ?? []).map(owner => `${owner.pid}:${owner.startTime}`));
+  if (left.size !== right.size) return false;
+  for (const key of left) if (!right.has(key)) return false;
+  return true;
+}
+
+const jobWrapped = new WeakSet<ChildProcess>();
 
 export function resolveCommand(exe: string, args: string[]): { exe: string; args: string[] } {
   if (/\.(cmd|bat)$/i.test(exe)) {
@@ -143,7 +163,9 @@ export function safeSpawn(
   if (!wrapper) return direct();
   const wrapped = [cmd.exe, ...cmd.args];
   try {
-    return spawn(wrapper, wrapped, cmd.options);
+    const child = spawn(wrapper, wrapped, cmd.options);
+    jobWrapped.add(child);
+    return child;
   } catch (error) {
     // Windows refuses an executable synchronously, before any process exists, so this cannot run the
     // command twice. A direct launch that starts proves the launcher itself was refused.
@@ -661,6 +683,13 @@ export interface RunningProcess {
   stop(reason?: 'cancel' | 'timeout'): Promise<ProcessOutcome>;
 }
 
+export interface SnapshotTestDeps {
+  platform?: NodeJS.Platform;
+  wrapped?: boolean;
+  descendants?: (root: Owner, known: Owner[]) => Promise<Owner[]>;
+  startTime?: (pid: number) => Promise<string | undefined>;
+}
+
 export function startProcess(options: {
   exe: string;
   args: string[];
@@ -682,13 +711,21 @@ export function startProcess(options: {
   onEvent?(event: JobEvent): void;
   onClosed?(): void;
   onData?(data: string, stream: 'stdout' | 'stderr'): void;
+  /** Test hook for snapshot scheduling without Windows WMI spawns. */
+  snapshotDeps?: SnapshotTestDeps;
 }): RunningProcess {
+  const platform = options.snapshotDeps?.platform ?? process.platform;
+  const startTimeFn = options.snapshotDeps?.startTime ?? processStartTime;
+  const descendantsFn = options.snapshotDeps?.descendants ?? descendants;
   let child!: ChildProcess;
   let root: Owner | undefined;
   let children: Owner[] = [];
   let outcome: ProcessOutcome | undefined;
   let closed = false;
+  let contained = false;
   let snapshot: NodeJS.Timeout | undefined;
+  let snapshotIntervalMs = 0;
+  let takeSnapshot: (() => Promise<void>) | undefined;
   let killTimer: NodeJS.Timeout | undefined;
   let spawnReady: Promise<void> = Promise.resolve();
   let setupError: string | undefined;
@@ -710,6 +747,15 @@ export function startProcess(options: {
   });
   const fds: number[] = [];
   const buffers = { stdout: '', stderr: '' };
+  const scheduleSnapshots = () => {
+    if (closed || !takeSnapshot) return;
+    const nextMs = contained ? SNAPSHOT_INTERVAL_CONTAINED_MS : SNAPSHOT_INTERVAL_UNCONTAINED_MS;
+    if (snapshot && snapshotIntervalMs === nextMs) return;
+    clearInterval(snapshot);
+    snapshotIntervalMs = nextMs;
+    snapshot = setInterval(() => void takeSnapshot!(), nextMs);
+    snapshot.unref();
+  };
   const applyInput = (action: StdinAction) => {
     updateStdin(child?.stdin, action);
     if (action.done) armGrace();
@@ -719,6 +765,10 @@ export function startProcess(options: {
     emit: event => options.onEvent?.(event),
   });
   const onLine = (line: string, stream: 'stdout' | 'stderr') => {
+    if (stream === 'stderr' && contained && line.includes(JOB_OBJECT_ASSIGN_FAILED)) {
+      contained = false;
+      scheduleSnapshots();
+    }
     const action = inputHandler?.(line, stream);
     if (action) applyInput(action);
     options.onLine(line, stream);
@@ -826,6 +876,7 @@ export function startProcess(options: {
       },
       true
     );
+    contained = options.snapshotDeps?.wrapped ?? jobWrapped.has(child);
     child.once('close', () => {
       // A bounded finalizer may precede real process closure. Recheck its reservation.
       if (finalized) {
@@ -893,20 +944,25 @@ export function startProcess(options: {
         // Cleanup sees the provisional identity even if recording it fails.
         root = { pid: child.pid!, startTime: '' };
         options.onProvisional?.(root);
-        let startTime = await processStartTime(child.pid!);
+        let startTime = await startTimeFn(child.pid!);
         if (!startTime && child.exitCode === null && child.signalCode === null)
-          startTime = await processStartTime(child.pid!);
+          startTime = await startTimeFn(child.pid!);
         // A slow lookup can outlast the cleanup deadline; a job already reported done must not be
         // revived by a late spawn registration.
         if (finalized || outcome?.killFailed) return;
         root = { pid: child.pid!, startTime: startTime ?? '' };
         await options.onSpawn(root);
-        if (process.platform === 'win32' && !closed) {
-          const takeSnapshot = async () => {
+        if (platform === 'win32' && !closed) {
+          let snapshotting = false;
+          takeSnapshot = async () => {
+            if (snapshotting || closed) return;
+            snapshotting = true;
             try {
-              children = await descendants(root!, children);
+              children = await descendantsFn(root!, children);
             } catch {
               return;
+            } finally {
+              snapshotting = false;
             }
             if (!closed) {
               try {
@@ -919,8 +975,7 @@ export function startProcess(options: {
             }
           };
           void takeSnapshot();
-          snapshot = setInterval(() => void takeSnapshot(), 10000);
-          snapshot.unref();
+          scheduleSnapshots();
         }
       })().catch(async error => {
         setupError = String(error);
