@@ -156,9 +156,11 @@ function startsEvent(job: JobMeta, previous?: JobMeta): boolean {
 
 /** How long the idle scan (`JobStore.peek`) is shared. Writes in this process clear it at once. */
 export const PEEK_TTL_MS = 2000;
+/** Longer while every job is finished: only another server's new, unowned job could need this one. */
+export const IDLE_PEEK_TTL_MS = 10_000;
 /** Marker staging files this old were abandoned by a dead server. */
 const STALE_TASK_TMP_MS = 5 * 60_000;
-const peekCache = new Map<string, { at: number; jobs: JobMeta[] }>();
+const peekCache = new Map<string, { at: number; ttl: number; jobs: JobMeta[] }>();
 /** Write listeners are per home, so a write through any connector's store reaches every watcher. */
 const listenersByHome = new Map<string, Set<TransitionListener>>();
 
@@ -204,14 +206,15 @@ export class JobStore {
 
   /**
    * `list()` for the queue's idle check, shared by every store on this home in this process.
-   * Another server's writes show up within PEEK_TTL_MS; it pumps its own jobs, so that only delays
+   * Another server's writes show up within the TTL; it pumps its own jobs, so that only delays
    * the rare claim of an unowned queued job.
    */
   peek(now = Date.now()): JobMeta[] {
     const hit = peekCache.get(this.home);
-    if (hit && now - hit.at >= 0 && now - hit.at < PEEK_TTL_MS) return hit.jobs;
+    if (hit && now - hit.at >= 0 && now - hit.at < hit.ttl) return hit.jobs;
     const jobs = this.list();
-    peekCache.set(this.home, { at: now, jobs });
+    const idle = jobs.every(job => terminal(job) && !job.reserved);
+    peekCache.set(this.home, { at: now, ttl: idle ? IDLE_PEEK_TTL_MS : PEEK_TTL_MS, jobs });
     return jobs;
   }
 

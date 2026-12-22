@@ -15,8 +15,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixture, fakeConnector, meta, until, jobObjectSkip } from './test-helpers.js';
 import { JobManager } from './manager.js';
+import { lockTestHooks } from './lock.js';
 import { spawnStats } from './spawn-stats.js';
-import { finalSpawnOptions, safeSpawn, spawnOptions } from './proc.js';
+import { currentOwner, finalSpawnOptions, safeSpawn, spawnOptions } from './proc.js';
 import {
   COMPILER_SPAWN_OPTIONS,
   CREATE_NO_WINDOW,
@@ -74,6 +75,31 @@ test('30 seconds of idle pump ticks call detect() and refreshUsage() and spawn z
   } finally {
     await manager.dispose();
     mock.restoreAll();
+    f.cleanup();
+  }
+});
+
+test('pump ticks leave the machine lock alone while another manager runs a job', async () => {
+  const f = fixture();
+  let locks = 0;
+  const manager = new JobManager(fakeConnector(f.script), f.config);
+  try {
+    await manager.initialize();
+    const running = meta(f.home, { id: 'running', state: 'running', managerId: 'other-manager' });
+    running.owner = await currentOwner();
+    manager.store.create(running, 'prompt');
+    await (manager as any).scheduler.tick(); // the first pass sweeps other managers' jobs once
+    lockTestHooks.beforeRelease = () => locks++;
+    for (let i = 0; i < 20; i++) await (manager as any).scheduler.tick();
+    assert.equal(locks, 0, 'nothing in the queue needs this manager');
+    const queued = meta(f.home, { id: 'queued', state: 'queued', connector: running.connector });
+    queued.owner = undefined;
+    manager.store.create(queued, 'prompt');
+    await (manager as any).scheduler.tick();
+    assert.ok(locks > 0, 'an unowned queued job is still claimed at once');
+  } finally {
+    lockTestHooks.beforeRelease = undefined;
+    await manager.dispose();
     f.cleanup();
   }
 });

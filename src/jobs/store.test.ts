@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { fixture, meta } from './test-helpers.js';
-import { JobStore, PEEK_TTL_MS, atomicWrite } from './store.js';
+import { IDLE_PEEK_TTL_MS, JobStore, PEEK_TTL_MS, atomicWrite } from './store.js';
 import { currentOwner, isAlive } from './proc.js';
 import { withLock } from './lock.js';
 import { readConfig } from './config.js';
@@ -322,10 +322,20 @@ test('peek shares one idle scan per home and in-process writes clear it', () => 
   mkdirSync(a.dir('foreign'), { recursive: true });
   writeFileSync(join(a.dir('foreign'), 'meta.json'), JSON.stringify(foreign));
   assert.deepEqual(b.peek(), [], 'shared with the other store on this home');
-  const later = Date.now() + PEEK_TTL_MS;
+  assert.deepEqual(b.peek(Date.now() + PEEK_TTL_MS), [], 'an idle home is scanned less often');
+  const later = Date.now() + IDLE_PEEK_TTL_MS;
   assert.equal(b.peek(later).length, 1, 'refreshed after the TTL');
+  writeFileSync(
+    join(a.dir('foreign'), 'meta.json'),
+    JSON.stringify({ ...foreign, state: 'running' })
+  );
+  assert.equal(
+    b.peek(later + PEEK_TTL_MS)[0].state,
+    'running',
+    'unfinished jobs keep the short TTL'
+  );
   b.create(meta(f.home, { id: 'own', state: 'queued' }), 'prompt');
-  assert.equal(a.peek(later + 1).length, 2, 'create clears the shared scan');
+  assert.equal(a.peek(later + PEEK_TTL_MS + 1).length, 2, 'create clears the shared scan');
   const seen: string[] = [];
   const stop = a.onWrite(job => seen.push(job.id));
   b.write({ ...b.get('own'), state: 'running' });
