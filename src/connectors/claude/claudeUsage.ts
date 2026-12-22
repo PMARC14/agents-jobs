@@ -3,7 +3,14 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnCommand } from '../../server/processSpawner.js';
 import { atomicWrite } from '../../jobs/store.js';
-import { getUsage, withSnapshotWrite, type UsageCacheOptions } from '../../jobs/usage-cache.js';
+import {
+  getUsage,
+  isRateLimitThrottled,
+  markRateLimitWritten,
+  withSnapshotWrite,
+  type RateLimitThrottleEntry,
+  type UsageCacheOptions,
+} from '../../jobs/usage-cache.js';
 import { probeEnv } from '../../jobs/worker-env.js';
 import { CLAUDE_ENV_PASSTHROUGH, CLAUDE_EXE } from './constants.js';
 import {
@@ -114,19 +121,35 @@ export async function getClaudeUsage(options: ClaudeUsageOptions) {
   );
 }
 
+const lastClaudeRateLimit = new Map<string, RateLimitThrottleEntry>();
+
 /**
  * Merges the windows of a live `rate_limit_event` into the shared snapshot, in the shape `getUsage`
  * writes, so the scheduler and quota band read one file. Windows the event omits keep their old values.
+ * Unchanged non-rejected updates are written at most every 30 seconds.
  */
 export function recordRateLimit(home: string, info: RateLimitInfo, nowMs: number): void {
   const windows = rateLimitToParsed(info, nowMs);
   if (!windows.fiveHour && !windows.weekly) return;
+  const hitLimit =
+    info.status === 'rejected' ||
+    Object.values(info.unifiedWindows ?? {}).some(window => window.status === 'rejected');
+  const key = JSON.stringify([
+    info.status,
+    windows.fiveHour?.usedPercent,
+    windows.fiveHour?.resetsAt,
+    info.unifiedWindows?.five_hour?.status,
+    windows.weekly?.usedPercent,
+    windows.weekly?.resetsAt,
+    info.unifiedWindows?.seven_day?.status,
+  ]);
+  if (isRateLimitThrottled(lastClaudeRateLimit, home, key, hitLimit, nowMs)) return;
   const dir = join(resolve(home), 'cache');
   const path = join(dir, `${SOURCE}-usage.json`);
   // Merge under the snapshot write lock: another server's live update or a finishing probe
   // would otherwise read the same old file and drop this event's windows. A busy lock skips
   // this event; the next one carries current windows again.
-  withSnapshotWrite(
+  const wrote = withSnapshotWrite(
     path,
     () => {
       const previous = existsSync(path) ? readCache(path) : undefined;
@@ -145,7 +168,9 @@ export function recordRateLimit(home: string, info: RateLimitInfo, nowMs: number
       } catch {
         /* Advisory cache. */
       }
+      return true;
     },
-    () => undefined
+    () => false
   );
+  if (wrote) markRateLimitWritten(lastClaudeRateLimit, home, key, nowMs);
 }

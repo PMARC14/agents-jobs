@@ -253,7 +253,9 @@ async function main() {
     input,
     process.stdout
   );
+  let pruneTimer: NodeJS.Timeout | undefined;
   server.onclose = () => {
+    clearInterval(pruneTimer);
     mcpTasks.close();
     early?.release(); // Stop reading stdin, as the SDK does when it owns stdin.
     // The SDK aborts in-flight requests. Job processes and their queue keep running;
@@ -273,6 +275,8 @@ async function main() {
   await server.connect(transport);
   Logger.debug('agents-jobs listening on stdio');
   trafficLog.prune();
+  pruneTimer = setInterval(() => trafficLog.prune(), 24 * 60 * 60 * 1000);
+  pruneTimer.unref();
   // Discovery must be served before recovery/lock/process inspection can delay startup.
   // Job tools and task handlers await the same idempotent initialization promise.
   // A locked job record must not take the server down; each manager's start can be retried.

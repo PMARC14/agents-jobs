@@ -4,7 +4,7 @@ import { DEFAULT_ROUNDS, MAX_ROUNDS } from './pr.js';
 import { exportPatchHtml } from './viewer-page.js';
 
 type ToolSchema = z.ZodType<Record<string, any>>;
-import { JobManager, MAX_READABLE_JOBS, type StartOptions } from './manager.js';
+import { JobManager, MAX_OWNED_PATHS, MAX_READABLE_JOBS, type StartOptions } from './manager.js';
 import { EFFORTS, applyPreset } from './presets.js';
 
 // Structural registry contract keeps this directory independent of either fork.
@@ -83,6 +83,25 @@ export function registerJobTools(
       error.message = `preset ${String(preset)}: ${error.message}`;
     return error;
   };
+  const checkUnsupported = (args: unknown) => {
+    if (!args || typeof args !== 'object') return;
+    const raw = args as Record<string, unknown>;
+    const transport =
+      raw.transport === 'exec' || raw.transport === 'app-server'
+        ? raw.transport
+        : (manager.config?.connectors?.[connector.id]?.defaultTransport ??
+          connector.defaultTransport ??
+          'exec');
+    const byTransport = connector.unsupportedOptionsFor?.({ transport }) ?? {};
+    const all = { ...connector.unsupportedOptions, ...byTransport };
+    for (const [option, values] of Object.entries(all)) {
+      if (raw[option] !== undefined && values.includes('*'))
+        throw new JobError(
+          'invalid_arguments',
+          `${connector.id} does not support ${option}${byTransport[option]?.includes('*') ? ` with transport ${transport}` : ''}`
+        );
+    }
+  };
   /**
    * Runs before parsing on every server path. Without a preset it only checks transport. With one, the
    * preset fills the options left unset, then the merged launch is checked (schema, transport,
@@ -92,6 +111,7 @@ export function registerJobTools(
     const raw = args && typeof args === 'object' ? (args as Record<string, unknown>) : undefined;
     if (raw?.preset === undefined) {
       checkTransport(args);
+      checkUnsupported(args);
       return args;
     }
     const name = raw.preset;
@@ -111,6 +131,7 @@ export function registerJobTools(
             .join(', ')
         );
       checkTransport(merged);
+      checkUnsupported(merged);
       options.validate?.(parsed.data);
     } catch (error) {
       throw blame(name, error);
@@ -158,6 +179,7 @@ export function registerJobTools(
         // A preset launch was checked by prepareArgs, which every server path calls before parsing.
         if (name === 'agent' && parsed.preset === undefined) {
           checkTransport(args);
+          checkUnsupported(args);
           options.validate?.(parsed);
         }
         let selected =
@@ -190,7 +212,7 @@ export function registerJobTools(
         : 'never preserves headless permissions; on-request is experimental and uses approval hooks, where a missing hook is detected after one tool call runs; prefer a connector with native approvals for approval-dependent work.';
   add(
     'agent',
-    `Launch a background ${label} agent. Returns an MCP task when supported; otherwise returns at once with jobId and state (wait: true blocks until it stops, pauses, or needs input). ${WAIT_HINT} ${SESSION_BUSY_HINT} Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${transports.includes('app-server') ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
+    `Launch a background ${label} agent. Returns an MCP task when supported; otherwise returns at once with jobId and state (wait: true blocks until it stops, pauses, or needs input). ${WAIT_HINT} ${SESSION_BUSY_HINT} ownedPaths is a coordination declaration, not a sandbox; overlapping live jobs in the same repository are refused with path_busy. Default mode is read; full mode bypasses approvals and sandboxing and must be explicitly requested. Use agent_status or agent_result to check completion.${transports.includes('app-server') ? ` Use transport: app-server to message it mid-work with agent_message; exec agents can answer pending questions but cannot otherwise be steered.` : ''}`,
     z
       .object({
         prompt: z
@@ -306,6 +328,18 @@ export function registerJobTools(
           .positive()
           .default(120)
           .describe('Wall-clock limit in minutes; timeout kills the whole process tree.'),
+        ...(!unsupported.maxToolCalls?.includes('*')
+          ? {
+              maxToolCalls: z
+                .number()
+                .int()
+                .positive()
+                .optional()
+                .describe(
+                  `Stop the job once distinct tool calls exceed this count (reason: limit_reached). Keeps partial output and the worktree; resume with agent_message.${transports.includes('exec') && connector.unsupportedOptionsFor?.({ transport: 'exec' }).maxToolCalls?.includes('*') ? ' Supported on app-server only.' : ''}`
+                ),
+            }
+          : {}),
         ...(presetNames.length
           ? {
               preset: z
@@ -322,6 +356,13 @@ export function registerJobTools(
           .optional()
           .describe(
             `Existing jobs (at most ${MAX_READABLE_JOBS}) this worker may review through its read-only bridge tool read_job: status, stat, patch and final text, never prompts or raw output.`
+          ),
+        ownedPaths: z
+          .array(z.string().min(1, 'ownedPaths entries must not be empty'))
+          .max(MAX_OWNED_PATHS)
+          .optional()
+          .describe(
+            `Files or folders (at most ${MAX_OWNED_PATHS}), relative to the repository root, that this job intends to edit ('.' means the whole repository; no absolute paths, '..' escapes, empty strings or globs). Coordination declaration only, not a sandbox: overlaps with another live job in the same repository are refused with path_busy.`
           ),
       })
       .refine(args => (args.prompt === undefined) !== (args.promptFile === undefined), {

@@ -23,7 +23,7 @@ import type {
 import type { JobsConfig } from './config.js';
 import { workerEnv } from './worker-env.js';
 import { JobError } from './errors.js';
-import { atomicWrite, sameOwner, terminal, type JobStore } from './store.js';
+import { atomicWrite, ReasoningWriter, sameOwner, terminal, type JobStore } from './store.js';
 import { withLock } from './lock.js';
 import { mkdirPrivate, PRIVATE_FILE } from './private-fs.js';
 import {
@@ -129,6 +129,8 @@ const CONTROL_STOP_WAIT_MS = KILL_TIMEOUT_MS + 5000;
 const ACK_GRACE_MS = 60_000;
 const CONTROL_APPROVAL_WAIT_MS = 15000;
 const CONTROL_STEER_WAIT_MS = 15000;
+/** Safety-net full scan interval when a folder's mtimeNs appears unchanged. */
+const CONTROL_FULL_CHECK_MS = 5000;
 const STEER_CHECK =
   'check agent_status (verbose: true, for the steer count), agent_read or the job folder steer.log before resending';
 /** A foreign answer returns once the owner's sampler (500 ms) cleared the input, so a follow cannot re-deliver it. */
@@ -625,6 +627,8 @@ export class JobSupervisor {
   }
   /** Request ids this manager took, per job; a later tick must not apply one twice even if its file lingers. */
   private readonly handledControl = new Map<string, Set<string>>();
+  /** Last observed control/ mtimeNs per job so idle ticks skip readdirSync. */
+  private readonly controlStamps = new Map<string, { mtimeNs: bigint; checkedAt: number }>();
   private handled(jobId: string): Set<string> {
     let ids = this.handledControl.get(jobId);
     if (!ids) this.handledControl.set(jobId, (ids = new Set()));
@@ -834,12 +838,23 @@ export class JobSupervisor {
    */
   private applyControl(jobId: string): void {
     const dir = this.controlDir(jobId);
+    const stat = statSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (!stat) {
+      this.controlStamps.delete(jobId);
+      return;
+    }
+    const now = Date.now();
+    const cached = this.controlStamps.get(jobId);
+    if (cached && cached.mtimeNs === stat.mtimeNs && now - cached.checkedAt < CONTROL_FULL_CHECK_MS)
+      return;
     let names: string[];
     try {
       names = readdirSync(dir);
     } catch {
+      this.controlStamps.delete(jobId);
       return;
     }
+    let retry = false;
     for (const name of names) {
       if (!name.endsWith('.json') || name.endsWith('.ack.json')) continue;
       const id = name.slice(0, -'.json'.length),
@@ -858,6 +873,7 @@ export class JobSupervisor {
       try {
         request = JSON.parse(readFileSync(file, 'utf8'));
       } catch {
+        retry = true;
         continue;
       } // Half-written: the next tick reads it again.
       if (!this.addressedHere(request)) continue;
@@ -918,6 +934,8 @@ export class JobSupervisor {
           }
         });
     }
+    if (retry) this.controlStamps.delete(jobId);
+    else this.controlStamps.set(jobId, { mtimeNs: stat.mtimeNs, checkedAt: now });
   }
 
   /**
@@ -954,7 +972,10 @@ export class JobSupervisor {
     } catch {
       /* No control folder. */
     }
-    if (all) this.handledControl.delete(jobId);
+    if (all) {
+      this.handledControl.delete(jobId);
+      this.controlStamps.delete(jobId);
+    }
   }
 
   /**
@@ -1005,6 +1026,8 @@ export class JobSupervisor {
     let timer: NodeJS.Timeout | undefined;
     let killFailed = false;
     let stalledKill = false;
+    let limitReached = false;
+    const seenToolCalls = new Set<string>();
     let workerDone = false;
     let questionStopping = false;
     let sizes = [0, 0];
@@ -1080,6 +1103,7 @@ export class JobSupervisor {
       job.approvalReason = undefined;
       job.exitCode = undefined;
       job.worktreeEscape = undefined;
+      job.toolCalls = job.maxToolCalls !== undefined ? 0 : undefined;
       const command = this.connector.build({
         ...job,
         prompt:
@@ -1088,24 +1112,62 @@ export class JobSupervisor {
             : prompt,
       });
       const sampleBridge = bridgeSampler(this.store, job);
+      const reasoning = new ReasoningWriter(this.store.path(job.id, 'reasoning'));
+      let approvalStamp: bigint | undefined;
+      let approvalCheckedAt = -Infinity;
+      const settleWithReasoning = async (
+        outcome: ProcessOutcome,
+        settledEvent: JobEvent,
+        ...flags: [
+          stalledKill?: boolean,
+          hookInactive?: boolean,
+          sampleFailed?: boolean,
+          limitReached?: boolean,
+        ]
+      ) => {
+        try {
+          reasoning.settle();
+        } catch (error) {
+          this.logger.warn(`Job ${job.id} reasoning compaction failed`, error);
+        }
+        usageRefreshed = await this.settle(job, outcome, settledEvent, ...flags);
+      };
       const receive = (parsed: JobEvent | null) => {
         if (!parsed) return;
+        const toolIds: string[] = [];
         if (parsed.toolStep) {
+          const stepKey = `${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`;
           if (job.connector === 'agy' && job.approvals === 'on-request' && !agyReadOnly(job))
-            watchHook(
-              `${parsed.toolStep.conversationId}:${parsed.toolStep.stepIdx}`,
-              parsed.toolStep.state
-            );
+            watchHook(stepKey, parsed.toolStep.state);
+          if (parsed.toolStep.stepIdx >= 0) toolIds.push(stepKey);
+        }
+        if (parsed.toolCalls?.length) toolIds.push(...parsed.toolCalls);
+        if (toolIds.length && job.maxToolCalls !== undefined && !limitReached && !workerDone) {
+          for (const id of toolIds) {
+            if (!id || seenToolCalls.has(id)) continue;
+            seenToolCalls.add(id);
+            job.toolCalls = seenToolCalls.size;
+            if (seenToolCalls.size > job.maxToolCalls) {
+              limitReached = true;
+              if (entry) entry.cancelled = true;
+              void workerProcess?.stop();
+              break;
+            }
+          }
+        }
+        if (parsed.toolStep) return;
+        if (
+          parsed.toolCalls &&
+          !parsed.reasoning &&
+          !parsed.sessionId &&
+          !parsed.final &&
+          !parsed.error &&
+          !parsed.usageLimit &&
+          !('pendingApproval' in parsed) &&
+          !parsed.approvalReason
+        )
           return;
-        }
-        if (parsed.reasoning) {
-          const path = this.store.path(job.id, 'reasoning');
-          const previous = readFileSync(path);
-          const combined = Buffer.concat([previous, Buffer.from(parsed.reasoning + '\n')]);
-          let tail = combined.subarray(Math.max(0, combined.length - 256 * 1024));
-          while (tail.length && (tail[0] & 0xc0) === 0x80) tail = tail.subarray(1);
-          atomicWrite(path, tail);
-        }
+        if (parsed.reasoning) reasoning.append(parsed.reasoning);
         event = { ...event, ...parsed, usageLimit: parsed.usageLimit ?? event.usageLimit };
         if (parsed.final && !parsed.error && !parsed.usageLimit) {
           event.error = undefined;
@@ -1192,10 +1254,12 @@ export class JobSupervisor {
           job.process = identity;
           job.startedAt = Date.now();
           lastGrowth = job.startedAt;
-          sizes = [
-            statSync(this.store.path(job.id, 'stdout')).size,
-            statSync(this.store.path(job.id, 'stderr')).size,
-          ];
+          if (!this.connector.isNoise) {
+            sizes = [
+              statSync(this.store.path(job.id, 'stdout')).size,
+              statSync(this.store.path(job.id, 'stderr')).size,
+            ];
+          }
           this.store.save(job, this.owner);
           if (this.config.wakeHold) void this.hold.start();
           timer = setTimeout(() => void process.stop('timeout'), job.timeoutMin * 60000);
@@ -1266,6 +1330,7 @@ export class JobSupervisor {
             !event.error &&
             !event.usageLimit &&
             !hookInactive &&
+            !limitReached &&
             job.verifyCommand &&
             !verifyForbidden &&
             !(this.connector.requiresResult && event.final === undefined)
@@ -1275,13 +1340,13 @@ export class JobSupervisor {
               shell = await this.resolveVerifyShell();
             } catch (error) {
               if (this.active.get(job.id)?.cancelled) {
-                usageRefreshed = await this.settle(job, { kind: 'cancel', code: null }, event);
+                await settleWithReasoning({ kind: 'cancel', code: null }, event);
                 return;
               }
               throw error;
             }
             if (this.active.get(job.id)?.cancelled) {
-              usageRefreshed = await this.settle(job, { kind: 'cancel', code: null }, event);
+              await settleWithReasoning({ kind: 'cancel', code: null }, event);
               return;
             }
             const started = Date.now();
@@ -1337,21 +1402,21 @@ export class JobSupervisor {
               timedOut: checked.kind === 'timeout',
             };
             if (checked.kind === 'cancel') {
-              usageRefreshed = await this.settle(job, checked, event);
+              await settleWithReasoning(checked, event);
               return;
             }
             if (checked.killFailed) {
-              usageRefreshed = await this.settle(job, checked, event);
+              await settleWithReasoning(checked, event);
               return;
             }
           }
-          usageRefreshed = await this.settle(
-            job,
+          await settleWithReasoning(
             outcome,
             event,
             stalledKill,
             hookInactive,
-            sampleFailed
+            sampleFailed,
+            limitReached
           );
         })
         .catch(error => {
@@ -1371,6 +1436,7 @@ export class JobSupervisor {
           }
         })
         .finally(() => {
+          reasoning.close();
           // Only this attempt's own entry: a replacement worker may already be registered.
           if (!killFailed && this.active.get(job.id) === entry) this.active.delete(job.id);
           if (!this.active.size) this.hold.stop();
@@ -1390,8 +1456,29 @@ export class JobSupervisor {
                 questionStopping = true;
                 void process.stop();
               }
-              const approvalChanged =
-                this.mailbox(job) && sampleApproval(this.store.dir(job.id), job);
+              const now = Date.now();
+              let approvalChanged = false;
+              if (this.mailbox(job)) {
+                const dir = this.store.dir(job.id);
+                const dirStamp = job.pendingApproval
+                  ? undefined
+                  : statSync(dir, { bigint: true, throwIfNoEntry: false })?.mtimeNs;
+                const dueApproval =
+                  !!job.pendingApproval ||
+                  dirStamp === undefined ||
+                  approvalStamp === undefined ||
+                  dirStamp !== approvalStamp ||
+                  now - approvalCheckedAt >= CONTROL_FULL_CHECK_MS;
+                if (dueApproval) {
+                  approvalChanged = sampleApproval(dir, job);
+                  if (!job.pendingApproval && !approvalChanged) {
+                    approvalStamp = dirStamp;
+                    approvalCheckedAt = now;
+                  } else {
+                    approvalStamp = undefined;
+                  }
+                }
+              }
               if (bridgeChanged || approvalChanged) this.store.save(job, this.owner);
             } catch (error) {
               this.logger.warn(`Job ${job.id} bridge sample failed`, error);
@@ -1408,21 +1495,23 @@ export class JobSupervisor {
             stalledKill
           )
             return;
-          const current = [
-            statSync(this.store.path(job.id, 'stdout')).size,
-            statSync(this.store.path(job.id, 'stderr')).size,
-          ];
           const now = Date.now();
           // Connectors that classify notifications track progress on complete, non-noise lines.
-          if (!this.connector.isNoise && (current[0] > sizes[0] || current[1] > sizes[1])) {
-            lastGrowth = now;
-            if (job.stalled) {
-              job.stalled = false;
-              job.stalledSince = undefined;
-              this.store.save(job, this.owner);
+          if (!this.connector.isNoise) {
+            const current = [
+              statSync(this.store.path(job.id, 'stdout')).size,
+              statSync(this.store.path(job.id, 'stderr')).size,
+            ];
+            if (current[0] > sizes[0] || current[1] > sizes[1]) {
+              lastGrowth = now;
+              if (job.stalled) {
+                job.stalled = false;
+                job.stalledSince = undefined;
+                this.store.save(job, this.owner);
+              }
             }
+            sizes = current;
           }
-          sizes = current;
           if (
             !job.stalled &&
             now - lastGrowth >= (job.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) * 60000
@@ -1442,6 +1531,10 @@ export class JobSupervisor {
         },
       };
       this.active.set(job.id, entry);
+      if (limitReached) {
+        entry.cancelled = true;
+        void process.stop();
+      }
     } catch (error) {
       this.store.save(
         {
@@ -1463,7 +1556,8 @@ export class JobSupervisor {
     event: JobEvent,
     stalledKill = false,
     hookInactive = false,
-    sampleFailed = false
+    sampleFailed = false,
+    limitReached = false
   ): Promise<boolean> {
     this.sweepControl(job.id);
     job.reserved = outcome.killFailed ?? false;
@@ -1492,6 +1586,10 @@ export class JobSupervisor {
       job.reason = 'approval_hook_inactive';
       job.error =
         'The agy approval hook did not run for this approvals: on-request job, so the job was stopped after a tool call may already have run. Run bash scripts/install-agy-hooks.sh, then retry.';
+    } else if (limitReached) {
+      job.state = 'killed';
+      job.reason = 'limit_reached';
+      job.error = `Tool call limit reached: ${job.toolCalls ?? 0} exceeded limit of ${job.maxToolCalls}`;
     } else if (outcome.kind === 'cancel') {
       job.state = 'killed';
       job.reason = stalledKill ? 'stalled' : 'cancelled';
@@ -1521,7 +1619,9 @@ export class JobSupervisor {
     // instead of publishing a pause that would retry.
     if (job.state === 'paused' && this.active.get(job.id)?.cancelled) {
       job.state = 'killed';
-      job.reason = 'cancelled';
+      job.reason = limitReached ? 'limit_reached' : 'cancelled';
+      if (limitReached)
+        job.error = `Tool call limit reached: ${job.toolCalls ?? 0} exceeded limit of ${job.maxToolCalls}`;
       job.awaitingInput = undefined; // The expired question died with the pause it belonged to.
       job.resetAt = undefined;
       job.pauseModel = undefined;

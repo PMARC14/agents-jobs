@@ -1156,3 +1156,34 @@ test('steer waits for pending initial turn/start and concurrent fallbacks serial
     }
   }
 });
+
+test('parseAppServer reports tool call IDs for started and completed tool items only', () => {
+  for (const type of ['commandExecution', 'webSearch', 'mcpToolCall', 'fileChange']) {
+    const start = JSON.stringify({
+      method: 'item/started',
+      params: { threadId: 't1', item: { id: `id-${type}`, type } },
+    });
+    const done = JSON.stringify({
+      method: 'item/completed',
+      params: { threadId: 't1', item: { id: `id-${type}`, type } },
+    });
+    assert.deepEqual(parseAppServer(start, 'stdout'), { toolCalls: [`t1:id-${type}`] });
+    assert.deepEqual(parseAppServer(done, 'stdout'), { toolCalls: [`t1:id-${type}`] });
+  }
+  const noThread = JSON.stringify({
+    method: 'item/started',
+    params: { item: { id: 'cmd-1', type: 'commandExecution' } },
+  });
+  assert.deepEqual(parseAppServer(noThread, 'stdout'), { toolCalls: ['cmd-1'] });
+  for (const type of ['userMessage', 'agentMessage', 'reasoning', 'sleep', 'contextCompaction']) {
+    const start = JSON.stringify({
+      method: 'item/started',
+      params: { threadId: 't1', item: { id: `non-${type}`, type } },
+    });
+    assert.equal(parseAppServer(start, 'stdout'), null);
+  }
+  assert.equal(parseAppServer(noThread, 'stderr'), null);
+  const codex = new CodexConnector();
+  assert.deepEqual(codex.unsupportedOptionsFor({ transport: 'exec' }), { maxToolCalls: ['*'] });
+  assert.deepEqual(codex.unsupportedOptionsFor({ transport: 'app-server' }), {});
+});

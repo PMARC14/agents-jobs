@@ -27,8 +27,42 @@ export const USAGE_BATTERY_TTL_MS = 30 * 60 * 1000;
 export const USAGE_BACKOFF_MS = 5 * 60 * 1000;
 /** Never more than one probe per connector in this window, even for forced job-edge refreshes. */
 export const MIN_PROBE_GAP_MS = 60 * 1000;
+/** Identical non-rejected live rate-limit updates are written at most this often. */
+export const RATE_LIMIT_THROTTLE_MS = 30 * 1000;
 /** Power status is read at most this often (Windows needs a PowerShell start for it). */
 export const POWER_TTL_MS = 10 * 60 * 1000;
+
+export interface RateLimitThrottleEntry {
+  key: string;
+  writtenAt: number;
+}
+
+/** Whether an identical non-rejected rate-limit update should be skipped until the throttle window passes. */
+export function isRateLimitThrottled(
+  state: Map<string, RateLimitThrottleEntry>,
+  home: string,
+  key: string,
+  hitLimit: boolean,
+  nowMs: number
+): boolean {
+  if (hitLimit) return false;
+  const previous = state.get(resolve(home));
+  return (
+    !!previous &&
+    previous.key === key &&
+    nowMs >= previous.writtenAt &&
+    nowMs - previous.writtenAt < RATE_LIMIT_THROTTLE_MS
+  );
+}
+
+export function markRateLimitWritten(
+  state: Map<string, RateLimitThrottleEntry>,
+  home: string,
+  key: string,
+  nowMs: number
+): void {
+  state.set(resolve(home), { key, writtenAt: nowMs });
+}
 
 export interface UsageProbe<T> {
   ok: boolean;

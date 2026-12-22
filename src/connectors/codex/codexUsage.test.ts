@@ -511,3 +511,38 @@ test('mergeCodexSessionLog checks other open sessions when the most recently wri
     rmSync(codexHome, { recursive: true, force: true });
   }
 });
+
+test('codex usage: recordCodexRateLimits throttles unchanged updates for 30 s', () => {
+  const home = mkdtempSync(join(tmpdir(), 'codex-rl-throttle-'));
+  try {
+    const file = join(home, 'cache', 'codex-usage.json');
+    const now = Date.parse('2026-11-24T20:00:00Z');
+    const reset = (h: number) => Math.floor(now / 1000) + h * 3600;
+    const makeParams = (p: number, s: number, reached: string | null = null) => ({
+      rateLimits: {
+        limitId: 'codex',
+        planType: 'plus',
+        rateLimitReachedType: reached,
+        primary: { usedPercent: p, resetsAt: reset(4), windowDurationMins: 300 },
+        secondary: { usedPercent: s, resetsAt: reset(100), windowDurationMins: 10080 },
+      },
+    });
+    const takenAt = () => JSON.parse(readFileSync(file, 'utf8')).takenAt;
+    recordCodexRateLimits(home, makeParams(20, 40), now);
+    assert.equal(takenAt(), now);
+    recordCodexRateLimits(home, makeParams(20, 40), now + 10_000);
+    assert.equal(takenAt(), now);
+    recordCodexRateLimits(home, makeParams(20, 40), now + 29_999);
+    assert.equal(takenAt(), now);
+    recordCodexRateLimits(home, makeParams(20, 40), now + 30_000);
+    assert.equal(takenAt(), now + 30_000);
+    recordCodexRateLimits(home, makeParams(21, 40), now + 31_000);
+    assert.equal(takenAt(), now + 31_000);
+    recordCodexRateLimits(home, makeParams(21, 40, 'primary'), now + 32_000);
+    assert.equal(takenAt(), now + 32_000);
+    recordCodexRateLimits(home, makeParams(21, 40, 'primary'), now + 33_000);
+    assert.equal(takenAt(), now + 33_000);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
