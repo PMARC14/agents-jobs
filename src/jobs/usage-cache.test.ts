@@ -70,7 +70,7 @@ test('concurrent usage calls keep the last good disk snapshot when the active pr
   }
 });
 
-test('usage cache shares five-minute results and backs off fifteen minutes on battery or failure', async () => {
+test('usage cache shares five-minute results, backs off five minutes on AC failure and longer on battery', async () => {
   const f = fixture();
   let time = 1000000,
     calls = 0,
@@ -110,7 +110,7 @@ test('usage cache shares five-minute results and backs off fifteen minutes on ba
     assert.ok(failed);
     assert.equal(failed.ok, false);
     assert.deepEqual(failed.parsed, { percent: 42 });
-    time += 899999;
+    time += 299999;
     await getUsage('fake', probe, opts);
     assert.equal(calls, 4);
     time++;
@@ -128,9 +128,68 @@ test('usage cache shares five-minute results and backs off fifteen minutes on ba
     const failurePath = join(f.home, 'cache', 'fake-usage.failure.json');
     assert.equal(JSON.parse(readFileSync(failurePath, 'utf8')).takenAt, time);
     fail = false;
-    time += 900000;
+    time += 300000;
     assert.equal((await getUsage('fake', probe, opts))?.ok, true);
     assert.equal(existsSync(failurePath), false, 'successful probes clear the failure backoff');
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('default TTL and failure retry honor 5 min on AC and 30 min on battery', async () => {
+  const f = fixture();
+  let time = 10_000_000,
+    calls = 0,
+    fail = false;
+  const probe = async () => {
+    calls++;
+    return fail
+      ? { ok: false, raw: 'down', parsed: null }
+      : { ok: true, raw: 'ok', parsed: { percent: calls } };
+  };
+  try {
+    // AC success: 5 min TTL
+    await getUsage('ac', probe, { home: f.home, now: () => time, onBattery: false });
+    assert.equal(calls, 1);
+    time += 5 * 60_000 - 1;
+    await getUsage('ac', probe, { home: f.home, now: () => time, onBattery: false });
+    assert.equal(calls, 1);
+    time += 1;
+    // AC failure: 5 min retry
+    fail = true;
+    assert.equal(
+      (await getUsage('ac', probe, { home: f.home, now: () => time, onBattery: false }))?.ok,
+      false
+    );
+    assert.equal(calls, 2);
+    time += 5 * 60_000 - 1;
+    await getUsage('ac', probe, { home: f.home, now: () => time, onBattery: false });
+    assert.equal(calls, 2);
+    time += 1;
+    fail = false;
+    assert.equal(
+      (await getUsage('ac', probe, { home: f.home, now: () => time, onBattery: false }))?.ok,
+      true
+    );
+    assert.equal(calls, 3);
+
+    // Battery failure: 30 min retry
+    let batCalls = 0;
+    const batProbe = async () => {
+      batCalls++;
+      return { ok: false, raw: 'down', parsed: null };
+    };
+    await getUsage('bat', batProbe, { home: f.home, now: () => time, onBattery: true });
+    assert.equal(batCalls, 1);
+    time += 5 * 60_000;
+    await getUsage('bat', batProbe, { home: f.home, now: () => time, onBattery: true });
+    assert.equal(batCalls, 1, 'battery keeps waiting past 5 min AC retry');
+    time += 25 * 60_000 - 1;
+    await getUsage('bat', batProbe, { home: f.home, now: () => time, onBattery: true });
+    assert.equal(batCalls, 1);
+    time += 1;
+    await getUsage('bat', batProbe, { home: f.home, now: () => time, onBattery: true });
+    assert.equal(batCalls, 2);
   } finally {
     f.cleanup();
   }

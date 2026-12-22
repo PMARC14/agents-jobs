@@ -320,7 +320,7 @@ test('Codex detection derives authentication from cached usage without a login c
   }
 });
 
-test('Codex detection fails open on unknown usage and backs off failed probes for fifteen minutes', async () => {
+test('Codex detection fails open on unknown usage and backs off failed probes for five minutes', async () => {
   for (const failure of ['timeout', 'unknown']) {
     const f = fixture();
     let calls = 0,
@@ -343,7 +343,7 @@ test('Codex detection fails open on unknown usage and backs off failed probes fo
     );
     try {
       assert.equal((await connector.detect()).available, true);
-      time += 14 * 60000;
+      time += 4 * 60000;
       assert.equal((await connector.detect()).available, true);
       assert.equal(calls, 1);
       time += 60000;

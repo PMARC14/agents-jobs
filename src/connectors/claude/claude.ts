@@ -157,8 +157,8 @@ export class ClaudeConnector implements Connector {
   }
 
   /** Both quota windows from the shared cache, for the usage tool. */
-  async usage(options: { explicit?: boolean } = {}) {
-    const snapshot = await this.snapshot(options.explicit);
+  async usage(options: { explicit?: boolean; force?: boolean } = {}) {
+    const snapshot = await this.snapshot(options.explicit, options.force);
     const now = this.now();
     const fresh = (window?: UsageWindow) =>
       window && usageWindow(window.usedPercent, window.resetsAt, now, window.windowMinutes);

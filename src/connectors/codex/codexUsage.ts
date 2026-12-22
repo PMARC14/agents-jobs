@@ -40,25 +40,42 @@ export interface CodexUsage {
 
 const TAIL_BYTES = 4 * 1024 * 1024;
 const MAX_FILES = 50;
+const MAX_WALK_FILES = 500;
+const MAX_WALK_DIRS = 500;
 
 function listSessionFiles(dir: string): { path: string; mtime: number }[] {
   const found: { path: string; mtime: number }[] = [];
+  let visitedDirs = 0;
+  let visitedFiles = 0;
   const walk = (current: string) => {
+    if (visitedDirs >= MAX_WALK_DIRS || visitedFiles >= MAX_WALK_FILES) return;
+    visitedDirs++;
     let entries;
     try {
       entries = readdirSync(current, { withFileTypes: true });
     } catch {
       return;
     }
+    // Descending order visits newer YYYY/MM/DD directories first when a walk cap applies.
+    entries.sort((a, b) => b.name.localeCompare(a.name));
+    const subdirs: string[] = [];
     for (const entry of entries) {
       const path = join(current, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.isFile() && entry.name.endsWith('.jsonl'))
+      if (entry.isDirectory()) {
+        subdirs.push(path);
+      } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        if (visitedFiles >= MAX_WALK_FILES) break;
+        visitedFiles++;
         try {
           found.push({ path, mtime: statSync(path).mtimeMs });
         } catch {
           /* file vanished */
         }
+      }
+    }
+    for (const sub of subdirs) {
+      if (visitedDirs >= MAX_WALK_DIRS || visitedFiles >= MAX_WALK_FILES) break;
+      walk(sub);
     }
   };
   walk(dir);
@@ -79,7 +96,8 @@ function readTail(path: string): string {
 }
 
 function findLatestSnapshot(
-  text: string
+  text: string,
+  options: { requireCodex?: boolean; requireTimestamp?: boolean } = {}
 ): { limits: Record<string, any>; timestamp?: number } | undefined {
   const lines = text.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -87,10 +105,16 @@ function findLatestSnapshot(
     try {
       const event = JSON.parse(lines[i]);
       const limits = event?.payload?.rate_limits ?? event?.rate_limits;
-      if (limits?.primary && limits?.secondary) {
-        const stamp = Date.parse(event.timestamp);
-        return { limits, timestamp: Number.isNaN(stamp) ? undefined : stamp };
+      if (!limits?.primary || !limits?.secondary) continue;
+      if (options.requireCodex) {
+        if (limits.limit_id !== 'codex') continue;
+      } else if (limits.limit_id != null && limits.limit_id !== 'codex') {
+        continue;
       }
+      const stamp = Date.parse(event.timestamp);
+      const timestamp = Number.isNaN(stamp) ? undefined : stamp;
+      if (options.requireTimestamp && timestamp === undefined) continue;
+      return { limits, timestamp };
     } catch {
       /* partial first line of the tail or malformed line */
     }
@@ -100,6 +124,14 @@ function findLatestSnapshot(
 
 function windowOf(raw: any, nowMs: number): UsageWindow {
   return usageWindow(Number(raw.used_percent), Number(raw.resets_at), nowMs, raw.window_minutes);
+}
+
+function parseWindow(raw: any, nowMs: number): UsageWindow | undefined {
+  if (raw?.used_percent == null || raw?.resets_at == null) return undefined;
+  const usedPercent = Number(raw.used_percent);
+  const resetsAt = Number(raw.resets_at);
+  if (!Number.isFinite(usedPercent) || !Number.isFinite(resetsAt)) return undefined;
+  return usageWindow(usedPercent, resetsAt, nowMs, raw.window_minutes);
 }
 
 const bar = (percent: number) => {
@@ -134,6 +166,92 @@ ${line('weekly', weekly)}`,
   };
 }
 
+interface CodexLimitsUpdate {
+  plan?: string;
+  primary?: UsageWindow;
+  secondary?: UsageWindow;
+  rateLimitReached?: string | null;
+  source: 'live' | 'session-log';
+  takenAt: number;
+  nowMs: number;
+  requireNewer?: boolean;
+  skipExpiredIncoming?: boolean;
+}
+
+function writeCodexLimits(home: string, update: CodexLimitsUpdate): CodexUsage | undefined {
+  const dir = join(resolve(home), 'cache');
+  const path = join(dir, 'codex-usage.json');
+  const failurePath = join(dir, 'codex-usage.failure.json');
+  // Same write lock as probes and other servers; a busy lock skips this update, and the next carries current values.
+  return withSnapshotWrite(
+    path,
+    () => {
+      let previous: any;
+      try {
+        previous = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined;
+      } catch {
+        /* Rewritten below. */
+      }
+      const prevTakenAt =
+        previous && Number.isFinite(previous.takenAt) ? (previous.takenAt as number) : undefined;
+      if (update.requireNewer && prevTakenAt !== undefined && update.takenAt <= prevTakenAt)
+        return undefined;
+      const old: CodexUsage | undefined =
+        previous?.parsed && typeof previous.parsed === 'object' ? previous.parsed : undefined;
+      // A carried window is recomputed for now; one that has reset since waits for a probe.
+      const carry = (w: UsageWindow | undefined) =>
+        w && Number.isFinite(w.resetsAt) && w.resetsAt * 1000 > update.nowMs
+          ? usageWindow(w.usedPercent, w.resetsAt, update.nowMs, w.windowMinutes)
+          : undefined;
+      const incomingPrimary = update.skipExpiredIncoming ? carry(update.primary) : update.primary;
+      const incomingSecondary = update.skipExpiredIncoming
+        ? carry(update.secondary)
+        : update.secondary;
+      if (update.skipExpiredIncoming && !incomingPrimary && !incomingSecondary) return undefined;
+      const fiveHour = incomingPrimary ?? carry(old?.fiveHour),
+        weekly = incomingSecondary ?? carry(old?.weekly);
+      if (!fiveHour || !weekly) return undefined; // Wait for a probe to supply the other window.
+      const parsed: CodexUsage = {
+        ...old,
+        available: true,
+        reason: undefined,
+        plan: update.plan ?? old?.plan,
+        fiveHour,
+        weekly,
+        rateLimitReached:
+          update.rateLimitReached !== undefined
+            ? update.rateLimitReached
+            : (old?.rateLimitReached ?? null),
+        snapshotAt: new Date(update.takenAt).toISOString(),
+        snapshotAgeSec: Math.max(0, Math.round((update.nowMs - update.takenAt) / 1000)),
+        meter: meterOf(fiveHour, weekly),
+        source: update.source,
+      };
+      atomicWrite(
+        path,
+        JSON.stringify({ takenAt: update.takenAt, ok: true, raw: previous?.raw ?? null, parsed })
+      );
+      // Clear an older probe failure, never one strictly newer than this snapshot.
+      try {
+        const failure = existsSync(failurePath)
+          ? JSON.parse(readFileSync(failurePath, 'utf8'))
+          : undefined;
+        if (!failure || !Number.isFinite(failure.takenAt) || failure.takenAt <= update.takenAt) {
+          rmSync(failurePath, { force: true });
+        }
+      } catch {
+        try {
+          rmSync(failurePath, { force: true });
+        } catch {
+          /* Advisory cache. */
+        }
+      }
+      return parsed;
+    },
+    () => undefined
+  );
+}
+
 /**
  * Merges a sparse `account/rateLimits/updated` notification from a running Codex job into the shared
  * snapshot that `getUsage('codex')` writes, so the band and scheduler stay current without a probe.
@@ -154,57 +272,69 @@ export function recordCodexRateLimits(home: string, params: any, nowMs: number):
   const primary = live(rl.primary),
     secondary = live(rl.secondary);
   if (!primary && !secondary) return;
-  const dir = join(resolve(home), 'cache');
-  const path = join(dir, 'codex-usage.json');
-  // Same write lock as probes and other servers; a busy lock skips this update, and the next carries current values.
-  withSnapshotWrite(
-    path,
-    () => {
-      let previous: any;
-      try {
-        previous = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined;
-      } catch {
-        /* Rewritten below. */
-      }
-      const old: CodexUsage | undefined =
-        previous?.parsed && typeof previous.parsed === 'object' ? previous.parsed : undefined;
-      // A carried window is recomputed for now; one that has reset since waits for a probe.
-      const carry = (w: UsageWindow | undefined) =>
-        w && Number.isFinite(w.resetsAt) && w.resetsAt * 1000 > nowMs
-          ? usageWindow(w.usedPercent, w.resetsAt, nowMs, w.windowMinutes)
-          : undefined;
-      const fiveHour = primary ?? carry(old?.fiveHour),
-        weekly = secondary ?? carry(old?.weekly);
-      if (!fiveHour || !weekly) return; // Wait for a probe to supply the other window.
-      const parsed: CodexUsage = {
-        ...old,
-        available: true,
-        reason: undefined,
-        plan: rl.planType ?? old?.plan,
-        fiveHour,
-        weekly,
-        rateLimitReached:
-          rl.rateLimitReachedType !== undefined
-            ? rl.rateLimitReachedType
-            : (old?.rateLimitReached ?? null),
-        snapshotAt: new Date(nowMs).toISOString(),
-        snapshotAgeSec: 0,
-        meter: meterOf(fiveHour, weekly),
-        source: 'live',
-      };
-      atomicWrite(
-        path,
-        JSON.stringify({ takenAt: nowMs, ok: true, raw: previous?.raw ?? null, parsed })
-      );
-      // Live windows prove the account works; an older probe failure must no longer win the read.
-      try {
-        rmSync(join(dir, 'codex-usage.failure.json'), { force: true });
-      } catch {
-        /* Advisory cache. */
-      }
-    },
-    () => undefined
-  );
+  writeCodexLimits(home, {
+    plan: rl.planType ?? undefined,
+    primary,
+    secondary,
+    rateLimitReached: rl.rateLimitReachedType,
+    source: 'live',
+    takenAt: nowMs,
+    nowMs,
+  });
+}
+
+/**
+ * Merges the newest `limit_id: "codex"` snapshot from Codex session rollout logs into the shared
+ * cache if it is newer than the cache's `takenAt`. Uses the log entry's own timestamp as `takenAt`,
+ * never `nowMs`; skips entries without a valid timestamp, other `limit_id`s, and expired windows.
+ */
+export function mergeCodexSessionLog(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+  nowMs = Date.now()
+): CodexUsage | undefined {
+  const cachePath = join(resolve(home), 'cache', 'codex-usage.json');
+  let prevTakenAt: number | undefined;
+  try {
+    const previous = existsSync(cachePath)
+      ? JSON.parse(readFileSync(cachePath, 'utf8'))
+      : undefined;
+    if (previous && Number.isFinite(previous.takenAt)) prevTakenAt = previous.takenAt;
+  } catch {
+    /* Missing or corrupt cache. */
+  }
+  const dir = join(env.CODEX_HOME || join(homedir(), '.codex'), 'sessions');
+  const files = listSessionFiles(dir).slice(0, MAX_FILES);
+  for (const file of files) {
+    if (prevTakenAt !== undefined && file.mtime < prevTakenAt - 1000) break;
+    let snapshot;
+    try {
+      snapshot = findLatestSnapshot(readTail(file.path), {
+        requireCodex: true,
+        requireTimestamp: true,
+      });
+    } catch {
+      continue;
+    }
+    if (!snapshot || snapshot.timestamp === undefined) continue;
+    // Another open session may still hold a newer entry.
+    if (prevTakenAt !== undefined && snapshot.timestamp <= prevTakenAt) continue;
+    const primary = parseWindow(snapshot.limits.primary, nowMs);
+    const secondary = parseWindow(snapshot.limits.secondary, nowMs);
+    if (!primary && !secondary) continue;
+    return writeCodexLimits(home, {
+      plan: snapshot.limits.plan_type ?? undefined,
+      primary,
+      secondary,
+      rateLimitReached: snapshot.limits.rate_limit_reached_type ?? null,
+      source: 'session-log',
+      takenAt: snapshot.timestamp,
+      nowMs,
+      requireNewer: true,
+      skipExpiredIncoming: true,
+    });
+  }
+  return undefined;
 }
 
 /** Maps a live `account/rateLimits/read` reply (camelCase) onto the usage shape; undefined if it has no windows. */
@@ -277,7 +407,10 @@ export function readLiveCodexUsage(
             ? error
             : JSON.stringify(error)
       ).slice(0, 500);
-    const timer = setTimeout(() => finish(), timeoutMs);
+    const timer = setTimeout(
+      () => finish({ available: false, source: 'live', reason: 'app-server timed out' }),
+      timeoutMs
+    );
     try {
       child = safeSpawn(
         exe,
