@@ -83,6 +83,25 @@ export function registerJobTools(
       error.message = `preset ${String(preset)}: ${error.message}`;
     return error;
   };
+  const checkUnsupported = (args: unknown) => {
+    if (!args || typeof args !== 'object') return;
+    const raw = args as Record<string, unknown>;
+    const transport =
+      raw.transport === 'exec' || raw.transport === 'app-server'
+        ? raw.transport
+        : (manager.config?.connectors?.[connector.id]?.defaultTransport ??
+          connector.defaultTransport ??
+          'exec');
+    const byTransport = connector.unsupportedOptionsFor?.({ transport }) ?? {};
+    const all = { ...connector.unsupportedOptions, ...byTransport };
+    for (const [option, values] of Object.entries(all)) {
+      if (raw[option] !== undefined && values.includes('*'))
+        throw new JobError(
+          'invalid_arguments',
+          `${connector.id} does not support ${option}${byTransport[option]?.includes('*') ? ` with transport ${transport}` : ''}`
+        );
+    }
+  };
   /**
    * Runs before parsing on every server path. Without a preset it only checks transport. With one, the
    * preset fills the options left unset, then the merged launch is checked (schema, transport,
@@ -92,6 +111,7 @@ export function registerJobTools(
     const raw = args && typeof args === 'object' ? (args as Record<string, unknown>) : undefined;
     if (raw?.preset === undefined) {
       checkTransport(args);
+      checkUnsupported(args);
       return args;
     }
     const name = raw.preset;
@@ -111,6 +131,7 @@ export function registerJobTools(
             .join(', ')
         );
       checkTransport(merged);
+      checkUnsupported(merged);
       options.validate?.(parsed.data);
     } catch (error) {
       throw blame(name, error);
@@ -158,6 +179,7 @@ export function registerJobTools(
         // A preset launch was checked by prepareArgs, which every server path calls before parsing.
         if (name === 'agent' && parsed.preset === undefined) {
           checkTransport(args);
+          checkUnsupported(args);
           options.validate?.(parsed);
         }
         let selected =
@@ -306,6 +328,18 @@ export function registerJobTools(
           .positive()
           .default(120)
           .describe('Wall-clock limit in minutes; timeout kills the whole process tree.'),
+        ...(!unsupported.maxToolCalls?.includes('*')
+          ? {
+              maxToolCalls: z
+                .number()
+                .int()
+                .positive()
+                .optional()
+                .describe(
+                  `Stop the job once distinct tool calls exceed this count (reason: limit_reached). Keeps partial output and the worktree; resume with agent_message.${transports.includes('exec') && connector.unsupportedOptionsFor?.({ transport: 'exec' }).maxToolCalls?.includes('*') ? ' Supported on app-server only.' : ''}`
+                ),
+            }
+          : {}),
         ...(presetNames.length
           ? {
               preset: z

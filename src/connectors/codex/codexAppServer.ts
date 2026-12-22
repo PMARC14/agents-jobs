@@ -513,6 +513,8 @@ export function buildAppServer(
   };
 }
 
+const TOOL_ITEM_TYPES = new Set(['commandExecution', 'webSearch', 'mcpToolCall', 'fileChange']);
+
 export function parseAppServer(line: string, stream: 'stdout' | 'stderr'): JobEvent | null {
   if (stream !== 'stdout') return null;
   let message: any;
@@ -531,6 +533,16 @@ export function parseAppServer(line: string, stream: 'stdout' | 'stderr'): JobEv
       return {
         reasoning: [...(params.item.summary ?? []), ...(params.item.content ?? [])].join('\n'),
       };
+  }
+  if (message?.method === 'item/started' || message?.method === 'item/completed') {
+    const item = params?.item;
+    if (item && TOOL_ITEM_TYPES.has(item.type) && typeof item.id === 'string' && item.id) {
+      const id =
+        typeof params?.threadId === 'string' && params.threadId
+          ? `${params.threadId}:${item.id}`
+          : item.id;
+      return { toolCalls: [id] };
+    }
   }
   if (message?.method === 'error' && !params?.willRetry)
     return errorEvent(

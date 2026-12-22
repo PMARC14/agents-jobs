@@ -294,6 +294,7 @@ test('explicit failure reasons outrank auth text and auth fallback matches whole
     timeout: 'timeout',
     cancelled: 'cancelled',
     stalled: 'stalled',
+    limit_reached: 'limit_reached',
     'kill-failed': 'kill_failed',
     owner_gone: 'lost',
     superseded: 'superseded',

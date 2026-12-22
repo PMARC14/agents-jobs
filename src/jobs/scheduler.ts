@@ -59,6 +59,7 @@ export interface StartOptions {
   approvalTimeoutMin?: number;
   approvals?: 'never' | 'on-request';
   timeoutMin?: number;
+  maxToolCalls?: number;
   stallTimeoutMin?: number;
   onStall?: 'report' | 'kill';
   verify?: string;
@@ -94,6 +95,7 @@ export const presetView = (job: JobMeta) =>
           approvals: job.approvals,
           approvalTimeoutMin: job.approvalTimeoutMin,
           timeoutMin: job.timeoutMin,
+          maxToolCalls: job.maxToolCalls,
           stallTimeoutMin: job.stallTimeoutMin,
           onStall: job.onStall,
           verify: job.verifyCommand,
@@ -336,15 +338,35 @@ export class JobScheduler {
     )
       throw new JobError('invalid_arguments', 'verifyTimeoutMin must be positive');
     if (
+      options.maxToolCalls !== undefined &&
+      (!Number.isInteger(options.maxToolCalls) || options.maxToolCalls <= 0)
+    )
+      throw new JobError('invalid_arguments', 'maxToolCalls must be a positive integer');
+    if (
       !Number.isFinite(options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) ||
       (options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) < 0
     )
       throw new JobError('invalid_arguments', 'stallTimeoutMin must be non-negative');
-    for (const [option, values] of Object.entries(this.connector.unsupportedOptions ?? {})) {
-      if (values.includes((options as any)[option]))
+    const transport = followUpOf
+      ? (this.store.get(followUpOf).transport ?? 'exec')
+      : (options.transport ??
+        this.config.connectors[this.connector.id]?.defaultTransport ??
+        this.connector.defaultTransport ??
+        'exec');
+    const checkTarget = this.callbacks.connectorFor(connector) ?? this.connector;
+    const unsupportedByTransport = checkTarget.unsupportedOptionsFor?.({ transport }) ?? {};
+    const unsupported = { ...checkTarget.unsupportedOptions, ...unsupportedByTransport };
+    for (const [option, values] of Object.entries(unsupported)) {
+      const value = (options as any)[option];
+      if (value !== undefined && values.includes('*'))
         throw new JobError(
           'invalid_arguments',
-          `${this.connector.id} does not support ${option}: ${String((options as any)[option])}`
+          `${checkTarget.id} does not support ${option}${unsupportedByTransport[option]?.includes('*') ? ` with transport ${transport}` : ''}`
+        );
+      if (values.includes(value))
+        throw new JobError(
+          'invalid_arguments',
+          `${checkTarget.id} does not support ${option}: ${String(value)}`
         );
     }
     if (options.transport !== undefined && !['exec', 'app-server'].includes(options.transport))
@@ -444,6 +466,7 @@ export class JobScheduler {
         approvals: effectiveApprovals(connector, options.mode ?? 'read', options.approvals),
         steers: 0,
         timeoutMin,
+        ...(options.maxToolCalls !== undefined ? { maxToolCalls: options.maxToolCalls } : {}),
         stallTimeoutMin: options.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN,
         onStall: options.onStall ?? 'report',
         idempotencyKey: options.idempotencyKey,
@@ -499,6 +522,8 @@ export class JobScheduler {
             effort,
             label: options.label ?? original.label,
             timeoutMin: options.timeoutMin ?? original.timeoutMin,
+            maxToolCalls: options.maxToolCalls ?? original.maxToolCalls,
+            toolCalls: undefined,
             stallTimeoutMin:
               options.stallTimeoutMin ?? original.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN,
             onStall: options.onStall ?? original.onStall ?? 'report',
@@ -716,9 +741,10 @@ export class JobScheduler {
       if (
         !['paused', 'lost', 'failed'].includes(original.state) &&
         !(original.state === 'killed' && original.reason === 'stalled') &&
+        !(original.state === 'killed' && original.reason === 'limit_reached') &&
         !(original.state === 'completed' && original.verify?.passed === false)
       )
-        throw new Error('Only paused, lost, failed or stalled jobs can be requeued');
+        throw new Error('Only paused, lost, failed, stalled or limit_reached jobs can be requeued');
       if (original.reserved)
         throw new Error(
           'The process is still alive after kill-failed or owner loss; wait until cleanup is confirmed before requeueing'
@@ -765,6 +791,7 @@ export class JobScheduler {
         progressNote: undefined,
         approvalReason: undefined,
         steers: 0,
+        toolCalls: undefined,
         reason: undefined,
         failureReason: undefined,
         partial: undefined,
@@ -795,6 +822,18 @@ export class JobScheduler {
       );
       // Stamp after normalization so the usage key carries the target connector's model and effort.
       meta.usage = stampUsage(this.config.home, this.usagePools, meta, original.usage?.category);
+      const targetTransport = meta.transport ?? 'exec';
+      const targetUnsupportedByTransport =
+        targetConnector?.unsupportedOptionsFor?.({ transport: targetTransport }) ?? {};
+      const targetUnsupported = {
+        ...targetConnector?.unsupportedOptions,
+        ...targetUnsupportedByTransport,
+      };
+      if (meta.maxToolCalls !== undefined && targetUnsupported.maxToolCalls?.includes('*'))
+        throw new JobError(
+          'invalid_arguments',
+          `${agent} does not support maxToolCalls${targetUnsupportedByTransport.maxToolCalls?.includes('*') ? ` with transport ${targetTransport}` : ''}`
+        );
       targetConnector?.validateLaunch?.(meta);
       meta.manualRequeue = true;
       meta.requeuedFrom = original.id;
