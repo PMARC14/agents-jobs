@@ -1,11 +1,14 @@
 import {
-  appendFileSync,
+  closeSync,
   existsSync,
+  fstatSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   statSync,
   unlinkSync,
+  writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { mkdirPrivate } from '../jobs/private-fs.js';
@@ -124,8 +127,116 @@ function safeSummary(message: any, full: boolean) {
   return summary;
 }
 
+/** Exact UTF-8 JSON byte length without allocating a serialized copy of the whole message. */
+function jsonStringByteLength(text: string): number {
+  let bytes = 2; // quotes
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0x22 || code === 0x5c) bytes += 2;
+    else if (code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d)
+      bytes += 2;
+    else if (code < 0x20) bytes += 6;
+    else if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else bytes += 6; // lone high surrogate becomes \uXXXX
+    } else if (code >= 0xdc00 && code <= 0xdfff)
+      bytes += 6; // lone low surrogate becomes \uXXXX
+    else bytes += 3;
+  }
+  return bytes;
+}
+
+function jsonByteLength(value: unknown, seen = new Set<unknown>()): number {
+  if (value === null || value === undefined) return 4;
+  switch (typeof value) {
+    case 'boolean':
+      return value ? 4 : 5;
+    case 'number':
+      return Number.isFinite(value) ? String(value).length : 4;
+    case 'string':
+      return jsonStringByteLength(value);
+    case 'object': {
+      if (seen.has(value)) return 4;
+      const toJSON = (value as { toJSON?: unknown }).toJSON;
+      if (typeof toJSON === 'function') {
+        seen.add(value);
+        try {
+          return jsonByteLength(toJSON.call(value), seen);
+        } finally {
+          seen.delete(value);
+        }
+      }
+      seen.add(value);
+      try {
+        if (Array.isArray(value)) {
+          let bytes = 2;
+          for (let i = 0; i < value.length; i++) {
+            if (i > 0) bytes += 1;
+            const item = value[i];
+            const kind = typeof item;
+            bytes +=
+              item === undefined || kind === 'function' || kind === 'symbol'
+                ? 4
+                : jsonByteLength(item, seen);
+          }
+          return bytes;
+        }
+        let bytes = 2;
+        let first = true;
+        for (const [key, entry] of Object.entries(value)) {
+          const kind = typeof entry;
+          if (entry === undefined || kind === 'function' || kind === 'symbol') continue;
+          if (!first) bytes += 1;
+          first = false;
+          bytes += jsonStringByteLength(key) + 1 + jsonByteLength(entry, seen);
+        }
+        return bytes;
+      } finally {
+        seen.delete(value);
+      }
+    }
+    default:
+      return 4;
+  }
+}
+
+const openLogs = new Set<TrafficLog>();
+let exitHookInstalled = false;
+function trackOpenLog(log: TrafficLog) {
+  openLogs.add(log);
+  if (exitHookInstalled) return;
+  exitHookInstalled = true;
+  process.once('exit', () => {
+    for (const active of [...openLogs]) active.close();
+  });
+}
+
+function unlinkIfExists(path: string) {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+function renameIfExists(from: string, to: string) {
+  try {
+    renameSync(from, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
 export class TrafficLog {
   readonly path: string;
+  private fd: number | undefined;
+  private size = 0;
+  private dirCreated = false;
   constructor(
     connector: string,
     home = process.env.AGENTS_JOBS_HOME || join(homedir(), '.agents-jobs'),
@@ -134,30 +245,63 @@ export class TrafficLog {
   ) {
     this.path = join(home, 'logs', `${connector}-${process.pid}.ndjson`);
   }
+  private open(): number {
+    if (this.fd !== undefined) return this.fd;
+    if (!this.dirCreated) {
+      mkdirPrivate(dirname(this.path));
+      this.dirCreated = true;
+    }
+    const fd = openSync(this.path, 'a', 0o600);
+    this.size = fstatSync(fd).size;
+    this.fd = fd;
+    trackOpenLog(this);
+    return fd;
+  }
+  private rotate() {
+    this.close();
+    unlinkIfExists(this.path + '.2');
+    renameIfExists(this.path + '.1', this.path + '.2');
+    renameIfExists(this.path, this.path + '.1');
+    this.open();
+  }
+  close() {
+    openLogs.delete(this);
+    if (this.fd === undefined) return;
+    const fd = this.fd;
+    this.fd = undefined;
+    this.size = 0;
+    try {
+      closeSync(fd);
+    } catch {
+      /* Already closed. */
+    }
+  }
   private append(entry: object) {
     try {
-      mkdirPrivate(join(this.path, '..'));
-      const line = JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\n';
-      if (
-        existsSync(this.path) &&
-        statSync(this.path).size + Buffer.byteLength(line) > this.maxBytes
-      ) {
-        if (existsSync(this.path + '.2')) unlinkSync(this.path + '.2');
-        if (existsSync(this.path + '.1')) renameSync(this.path + '.1', this.path + '.2');
-        renameSync(this.path, this.path + '.1');
+      const buf = Buffer.from(JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\n');
+      let fd = this.open();
+      if (this.size > 0 && this.size + buf.length > this.maxBytes) {
+        this.rotate();
+        fd = this.fd!;
       }
-      appendFileSync(this.path, line, { mode: 0o600 });
+      let offset = 0;
+      while (offset < buf.length) {
+        offset += writeSync(fd, buf, offset, buf.length - offset);
+      }
+      this.size += buf.length;
     } catch (error) {
+      this.close();
+      this.dirCreated = false;
       // Logging must never break a worker or corrupt the JSON-RPC stdout stream.
       process.stderr.write(`Traffic log write failed: ${(error as Error).message}\n`);
     }
   }
-  message(dir: 'in' | 'out', message: any) {
+  message(dir: 'in' | 'out', message: any, size?: number) {
     this.append({
       dir,
       method: message.method,
       id: message.id,
-      size: Buffer.byteLength(JSON.stringify(message)),
+      size: size ?? jsonByteLength(message),
       summary: bounded(JSON.stringify(safeSummary(message, this.full)), this.full ? 16384 : 2048),
     });
   }

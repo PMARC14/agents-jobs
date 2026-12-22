@@ -23,7 +23,7 @@ import type {
 import type { JobsConfig } from './config.js';
 import { workerEnv } from './worker-env.js';
 import { JobError } from './errors.js';
-import { atomicWrite, sameOwner, terminal, type JobStore } from './store.js';
+import { atomicWrite, ReasoningWriter, sameOwner, terminal, type JobStore } from './store.js';
 import { withLock } from './lock.js';
 import { mkdirPrivate, PRIVATE_FILE } from './private-fs.js';
 import {
@@ -128,6 +128,8 @@ const CONTROL_STOP_WAIT_MS = KILL_TIMEOUT_MS + 5000;
 const ACK_GRACE_MS = 60_000;
 const CONTROL_APPROVAL_WAIT_MS = 15000;
 const CONTROL_STEER_WAIT_MS = 15000;
+/** Safety-net full scan interval when a folder's mtimeNs appears unchanged. */
+const CONTROL_FULL_CHECK_MS = 5000;
 const STEER_CHECK =
   'check agent_status (verbose: true, for the steer count), agent_read or the job folder steer.log before resending';
 /** A foreign answer returns once the owner's sampler (500 ms) cleared the input, so a follow cannot re-deliver it. */
@@ -623,6 +625,8 @@ export class JobSupervisor {
   }
   /** Request ids this manager took, per job; a later tick must not apply one twice even if its file lingers. */
   private readonly handledControl = new Map<string, Set<string>>();
+  /** Last observed control/ mtimeNs per job so idle ticks skip readdirSync. */
+  private readonly controlStamps = new Map<string, { mtimeNs: bigint; checkedAt: number }>();
   private handled(jobId: string): Set<string> {
     let ids = this.handledControl.get(jobId);
     if (!ids) this.handledControl.set(jobId, (ids = new Set()));
@@ -832,12 +836,23 @@ export class JobSupervisor {
    */
   private applyControl(jobId: string): void {
     const dir = this.controlDir(jobId);
+    const stat = statSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (!stat) {
+      this.controlStamps.delete(jobId);
+      return;
+    }
+    const now = Date.now();
+    const cached = this.controlStamps.get(jobId);
+    if (cached && cached.mtimeNs === stat.mtimeNs && now - cached.checkedAt < CONTROL_FULL_CHECK_MS)
+      return;
     let names: string[];
     try {
       names = readdirSync(dir);
     } catch {
+      this.controlStamps.delete(jobId);
       return;
     }
+    let retry = false;
     for (const name of names) {
       if (!name.endsWith('.json') || name.endsWith('.ack.json')) continue;
       const id = name.slice(0, -'.json'.length),
@@ -856,6 +871,7 @@ export class JobSupervisor {
       try {
         request = JSON.parse(readFileSync(file, 'utf8'));
       } catch {
+        retry = true;
         continue;
       } // Half-written: the next tick reads it again.
       if (!this.addressedHere(request)) continue;
@@ -916,6 +932,8 @@ export class JobSupervisor {
           }
         });
     }
+    if (retry) this.controlStamps.delete(jobId);
+    else this.controlStamps.set(jobId, { mtimeNs: stat.mtimeNs, checkedAt: now });
   }
 
   /**
@@ -952,7 +970,10 @@ export class JobSupervisor {
     } catch {
       /* No control folder. */
     }
-    if (all) this.handledControl.delete(jobId);
+    if (all) {
+      this.handledControl.delete(jobId);
+      this.controlStamps.delete(jobId);
+    }
   }
 
   /**
@@ -1085,6 +1106,30 @@ export class JobSupervisor {
             : prompt,
       });
       const sampleBridge = bridgeSampler(this.store, job);
+      const reasoning = new ReasoningWriter(this.store.path(job.id, 'reasoning'));
+      let approvalStamp: bigint | undefined;
+      let approvalCheckedAt = -Infinity;
+      const settleWithReasoning = (
+        outcome: ProcessOutcome,
+        settledEvent: JobEvent,
+        settledStalledKill = false,
+        settledHookInactive = false,
+        settledSampleFailed = false
+      ) => {
+        try {
+          reasoning.settle();
+        } catch (error) {
+          this.logger.warn(`Job ${job.id} reasoning compaction failed`, error);
+        }
+        return this.settle(
+          job,
+          outcome,
+          settledEvent,
+          settledStalledKill,
+          settledHookInactive,
+          settledSampleFailed
+        );
+      };
       const receive = (parsed: JobEvent | null) => {
         if (!parsed) return;
         if (parsed.toolStep) {
@@ -1095,14 +1140,7 @@ export class JobSupervisor {
             );
           return;
         }
-        if (parsed.reasoning) {
-          const path = this.store.path(job.id, 'reasoning');
-          const previous = readFileSync(path);
-          const combined = Buffer.concat([previous, Buffer.from(parsed.reasoning + '\n')]);
-          let tail = combined.subarray(Math.max(0, combined.length - 256 * 1024));
-          while (tail.length && (tail[0] & 0xc0) === 0x80) tail = tail.subarray(1);
-          atomicWrite(path, tail);
-        }
+        if (parsed.reasoning) reasoning.append(parsed.reasoning);
         event = { ...event, ...parsed, usageLimit: parsed.usageLimit ?? event.usageLimit };
         if (parsed.final && !parsed.error && !parsed.usageLimit) {
           event.error = undefined;
@@ -1189,10 +1227,12 @@ export class JobSupervisor {
           job.process = identity;
           job.startedAt = Date.now();
           lastGrowth = job.startedAt;
-          sizes = [
-            statSync(this.store.path(job.id, 'stdout')).size,
-            statSync(this.store.path(job.id, 'stderr')).size,
-          ];
+          if (!this.connector.isNoise) {
+            sizes = [
+              statSync(this.store.path(job.id, 'stdout')).size,
+              statSync(this.store.path(job.id, 'stderr')).size,
+            ];
+          }
           this.store.save(job, this.owner);
           if (this.config.wakeHold) void this.hold.start();
           timer = setTimeout(() => void process.stop('timeout'), job.timeoutMin * 60000);
@@ -1272,13 +1312,13 @@ export class JobSupervisor {
               shell = await this.resolveVerifyShell();
             } catch (error) {
               if (this.active.get(job.id)?.cancelled) {
-                await this.settle(job, { kind: 'cancel', code: null }, event);
+                await settleWithReasoning({ kind: 'cancel', code: null }, event);
                 return;
               }
               throw error;
             }
             if (this.active.get(job.id)?.cancelled) {
-              await this.settle(job, { kind: 'cancel', code: null }, event);
+              await settleWithReasoning({ kind: 'cancel', code: null }, event);
               return;
             }
             const started = Date.now();
@@ -1332,15 +1372,15 @@ export class JobSupervisor {
               timedOut: checked.kind === 'timeout',
             };
             if (checked.kind === 'cancel') {
-              await this.settle(job, checked, event);
+              await settleWithReasoning(checked, event);
               return;
             }
             if (checked.killFailed) {
-              await this.settle(job, checked, event);
+              await settleWithReasoning(checked, event);
               return;
             }
           }
-          await this.settle(job, outcome, event, stalledKill, hookInactive, sampleFailed);
+          await settleWithReasoning(outcome, event, stalledKill, hookInactive, sampleFailed);
         })
         .catch(error => {
           this.logger.warn(`Failed saving job ${job.id}`, error);
@@ -1359,6 +1399,7 @@ export class JobSupervisor {
           }
         })
         .finally(() => {
+          reasoning.close();
           // Only this attempt's own entry: a replacement worker may already be registered.
           if (!killFailed && this.active.get(job.id) === entry) this.active.delete(job.id);
           if (!this.active.size) this.hold.stop();
@@ -1378,8 +1419,29 @@ export class JobSupervisor {
                 questionStopping = true;
                 void process.stop();
               }
-              const approvalChanged =
-                this.mailbox(job) && sampleApproval(this.store.dir(job.id), job);
+              const now = Date.now();
+              let approvalChanged = false;
+              if (this.mailbox(job)) {
+                const dir = this.store.dir(job.id);
+                const dirStamp = job.pendingApproval
+                  ? undefined
+                  : statSync(dir, { bigint: true, throwIfNoEntry: false })?.mtimeNs;
+                const dueApproval =
+                  !!job.pendingApproval ||
+                  dirStamp === undefined ||
+                  approvalStamp === undefined ||
+                  dirStamp !== approvalStamp ||
+                  now - approvalCheckedAt >= CONTROL_FULL_CHECK_MS;
+                if (dueApproval) {
+                  approvalChanged = sampleApproval(dir, job);
+                  if (!job.pendingApproval && !approvalChanged) {
+                    approvalStamp = dirStamp;
+                    approvalCheckedAt = now;
+                  } else {
+                    approvalStamp = undefined;
+                  }
+                }
+              }
               if (bridgeChanged || approvalChanged) this.store.save(job, this.owner);
             } catch (error) {
               this.logger.warn(`Job ${job.id} bridge sample failed`, error);
@@ -1396,21 +1458,23 @@ export class JobSupervisor {
             stalledKill
           )
             return;
-          const current = [
-            statSync(this.store.path(job.id, 'stdout')).size,
-            statSync(this.store.path(job.id, 'stderr')).size,
-          ];
           const now = Date.now();
           // Connectors that classify notifications track progress on complete, non-noise lines.
-          if (!this.connector.isNoise && (current[0] > sizes[0] || current[1] > sizes[1])) {
-            lastGrowth = now;
-            if (job.stalled) {
-              job.stalled = false;
-              job.stalledSince = undefined;
-              this.store.save(job, this.owner);
+          if (!this.connector.isNoise) {
+            const current = [
+              statSync(this.store.path(job.id, 'stdout')).size,
+              statSync(this.store.path(job.id, 'stderr')).size,
+            ];
+            if (current[0] > sizes[0] || current[1] > sizes[1]) {
+              lastGrowth = now;
+              if (job.stalled) {
+                job.stalled = false;
+                job.stalledSince = undefined;
+                this.store.save(job, this.owner);
+              }
             }
+            sizes = current;
           }
-          sizes = current;
           if (
             !job.stalled &&
             now - lastGrowth >= (job.stallTimeoutMin ?? DEFAULT_STALL_TIMEOUT_MIN) * 60000
