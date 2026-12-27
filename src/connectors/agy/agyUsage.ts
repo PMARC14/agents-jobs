@@ -1,5 +1,6 @@
 import { getUsage, type UsageCacheOptions } from '../../jobs/usage-cache.js';
 import { usageWindow, type UsageWindow as CommonUsageWindow } from '../../jobs/usage.js';
+import { lookup } from 'dns/promises';
 import { existsSync, readdirSync, readFileSync, unlinkSync } from 'fs';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
@@ -127,9 +128,38 @@ export type UsageRunner = (timeoutMs: number) => Promise<string>;
 export const agyUsageEnv = (base = process.env): NodeJS.ProcessEnv =>
   probeEnv(AGY_ENV_PASSTHROUGH, base, AGY_NO_AUTO_UPDATE);
 
+const SIGN_IN_HOST = 'oauth2.googleapis.com';
+
+/**
+ * Throws while Google's sign-in host cannot be resolved, as in the first seconds after the PC wakes. agy
+ * (1.6.4) then fails to renew its hourly token and opens the sign-in page, even in print mode. Behind a
+ * proxy the local lookup says nothing, so it is skipped.
+ */
+export async function assertSignInReachable(
+  env: NodeJS.ProcessEnv = process.env,
+  resolveHost: (host: string) => Promise<unknown> = lookup,
+  timeoutMs = 3000
+): Promise<void> {
+  if (env.HTTPS_PROXY || env.https_proxy || env.ALL_PROXY || env.all_proxy) return;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      resolveHost(SIGN_IN_HOST),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('lookup timed out')), timeoutMs);
+      }),
+    ]);
+  } catch {
+    throw new Error('agy /usage skipped: no network');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Spawns agy directly (no shell). Starts no model turn; takes about a second. */
-const runAgyUsage: UsageRunner = timeoutMs =>
-  new Promise((resolveRun, reject) => {
+const runAgyUsage: UsageRunner = async timeoutMs => {
+  await assertSignInReachable();
+  return new Promise((resolveRun, reject) => {
     const child = spawnCommand('agy', ['-p', '/usage', '--output-format', 'json'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: agyUsageEnv(),
@@ -151,6 +181,7 @@ const runAgyUsage: UsageRunner = timeoutMs =>
       resolveRun(out || err);
     });
   });
+};
 
 export function isUnauthenticated(raw: string): boolean {
   if (!raw) return false;

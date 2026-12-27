@@ -13,9 +13,11 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   agyUsageEnv,
+  assertSignInReachable,
   computeAgyUsage,
   fetchAgyQuota,
   getAgyUsage,
+  isUnauthenticated,
   parseAgyQuota,
 } from './agyUsage.js';
 
@@ -69,6 +71,38 @@ test('parses /usage into used percentages, resets and a meter line', () => {
   assert.equal(q.groups[0].fiveHour?.resetIn, 'in 2h 39m');
   assert.equal(q.groups.length, 2);
   assert.equal(q.summary, 'agy gem 5h 2% · wk 25% · 3p 5h 0% · wk 0%');
+});
+
+test('without a network agy is not asked, and the last numbers stay', async () => {
+  const offline = async () => {
+    throw new Error('getaddrinfo ENOTFOUND');
+  };
+  await assert.rejects(assertSignInReachable({}, offline), /no network/);
+  await assert.rejects(
+    assertSignInReachable({}, () => new Promise(() => {}), 20),
+    /no network/
+  );
+  await assertSignInReachable({}, async () => 'found');
+  await assertSignInReachable({ HTTPS_PROXY: 'http://proxy' }, offline);
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-usage-'));
+  try {
+    const usageCache = { home: dir, onBattery: false };
+    await fetchAgyQuota({ usageCache, run: async () => usageJson, now: NOW });
+    const later = await fetchAgyQuota({
+      usageCache,
+      run: async () => {
+        await assertSignInReachable({}, offline);
+        return 'agy was started';
+      },
+      now: NOW + 900000,
+    });
+    assert.equal(later.available, true);
+    assert.equal(later.groups[0].fiveHour?.usedPercent, 2);
+    assert.equal(isUnauthenticated('agy /usage skipped: no network'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('failures are reported as unavailable', async () => {
