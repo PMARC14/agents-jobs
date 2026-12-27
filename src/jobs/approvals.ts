@@ -162,6 +162,11 @@ export function answerApproval(dir: string, id: string | number, decision: Appro
   publishAnswer(dir, `approval-${id}`, decision);
 }
 
+/** Quick while an answer may come at once, then slower: a person or a busy orchestrator can take many minutes. */
+const QUICK_POLL_MS = 100;
+const SLOW_POLL_MS = 500;
+const QUICK_POLL_FOR_MS = 10_000;
+
 export type ApprovalKind = 'commandExecution' | 'fileChange' | 'permissions';
 export type ApprovalResult = { allow: true } | { allow: false; reason: string };
 
@@ -181,7 +186,11 @@ export async function requestApproval(
   const cancelled: ApprovalResult = { allow: false, reason: 'Permission prompt cancelled' };
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Invalid approval timeout');
   let deadline = Date.now() + timeoutMs; // bounds only the wait for the lock until it is held
-  const sleep = () => sleepMs(Math.min(100, Math.max(1, deadline - Date.now())));
+  let waitingSince = Date.now();
+  const sleep = () => {
+    const poll = Date.now() - waitingSince < QUICK_POLL_FOR_MS ? QUICK_POLL_MS : SLOW_POLL_MS;
+    return sleepMs(Math.min(poll, Math.max(1, deadline - Date.now())));
+  };
   let mutex;
   while (!(mutex = await tryAcquireMutex(join(dir, 'approval.lock'), dir))) {
     if (signal?.aborted) return cancelled;
@@ -192,7 +201,8 @@ export async function requestApproval(
   }
   try {
     // The approval's own deadline starts once it holds the lock, not while it queued.
-    deadline = Date.now() + timeoutMs;
+    waitingSince = Date.now();
+    deadline = waitingSince + timeoutMs;
     const approval = {
       id: randomUUID(),
       kind: call.kind,
