@@ -104,7 +104,7 @@ function startProgressUpdates(operationName: string, progressToken?: string | nu
   return { interval: progressInterval, progressToken, state, reporter };
 }
 
-function stopProgressUpdates(
+async function stopProgressUpdates(
   progressData: {
     interval: NodeJS.Timeout;
     reporter: ProgressReporter;
@@ -112,14 +112,15 @@ function stopProgressUpdates(
     state?: any;
   },
   success: boolean = true
-) {
+): Promise<void> {
   const operationName = progressData.state?.currentOperationName || ''; // Get from state
   if (progressData.state) {
     progressData.state.isProcessing = false;
   }
   clearInterval(progressData.interval);
 
-  void progressData.reporter.send(
+  // Sent before the result: a client drops progress for a request that has been answered.
+  await progressData.reporter.send(
     success ? `${operationName} completed successfully` : `${operationName} failed`
   );
 }
@@ -196,7 +197,7 @@ server.setRequestHandler(
             );
 
         // Stop progress updates
-        if (progressData) stopProgressUpdates(progressData, true);
+        if (progressData) await stopProgressUpdates(progressData, true);
 
         if (typeof result === 'string') {
           return {
@@ -222,7 +223,7 @@ server.setRequestHandler(
         }
       } catch (error) {
         // Stop progress updates on error
-        if (progressData) stopProgressUpdates(progressData, false);
+        if (progressData) await stopProgressUpdates(progressData, false);
 
         Logger.error(`Error in tool '${toolName}':`, error);
         trafficLog.error(`tools/call ${toolName}`, error);

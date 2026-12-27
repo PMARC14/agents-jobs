@@ -193,3 +193,28 @@ test('sampleApproval does not revive a withdrawn approval when removal failed an
     f.cleanup();
   }
 });
+
+test('requestApproval polls quickly at first and slows down while nobody answers', async t => {
+  const f = fixture();
+  const dir = join(f.home, 'jobs', 'approval-backoff');
+  mkdirSync(dir, { recursive: true });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const waits: number[] = [];
+  try {
+    const result = await requestApproval(
+      dir,
+      { kind: 'commandExecution', summary: 'Bash: ls' },
+      60_000,
+      () => true,
+      async ms => {
+        waits.push(ms);
+        t.mock.timers.tick(ms);
+      }
+    );
+    assert.deepEqual(result, { allow: false, reason: 'Approval timed out' });
+    // 10 s at 100 ms, then 50 s at 500 ms; polling at 100 ms throughout would take 600 reads.
+    assert.deepEqual(waits, [...Array(100).fill(100), ...Array(100).fill(500)]);
+  } finally {
+    f.cleanup();
+  }
+});
