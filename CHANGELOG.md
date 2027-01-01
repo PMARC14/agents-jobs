@@ -7,6 +7,7 @@ agents-jobs is a fork of [codex-mcp-tool](https://github.com/x51xxx/codex-mcp-to
 Changes since the fork:
 
 - The default agy model is Gemini Helium (`gemini-helium-medium`), which replaces Gemini 4 Hydrogen. A config that still names a Hydrogen model keeps working while agy lists it.
+- Quota band: an optional Claude Code mod (`quota-band@agents-jobs`, in `plugins/quota-band`) shows Codex and agy quota and active jobs above the prompt from the shared usage cache. The repository is its plugin marketplace.
 - Background jobs: launch, watch, send follow-ups to, steer, stop, retry and resume jobs; one shared `agent_*` toolset manages all connectors by `jobId`.
 - Connectors for Codex, agy and Claude Code, each with its own launch and usage tools.
 - Job modes (`read`, `write`, `trusted`, `full`) with approvals, a questions channel (`ask_orchestrator`) and a bridge that routes worker questions and approval prompts to the orchestrator.

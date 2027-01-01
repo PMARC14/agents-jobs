@@ -1,0 +1,27 @@
+{
+  "name": "quota-band",
+  "displayName": "agents-jobs quota band",
+  "version": "0.3.0",
+  "description": "One dim line above the Claude Code prompt with Codex and agy (Antigravity) quota and active agents-jobs jobs, read from the agents-jobs usage cache",
+  "author": {
+    "name": "pmarc14",
+    "url": "https://github.com/PMARC14"
+  },
+  "homepage": "https://github.com/PMARC14/agents-jobs/tree/main/plugins/quota-band",
+  "repository": "https://github.com/PMARC14/agents-jobs",
+  "license": "MIT",
+  "keywords": [
+    "codex",
+    "antigravity",
+    "agy",
+    "quota",
+    "usage",
+    "mcp",
+    "background-agents"
+  ],
+  "icon": "./.claude-plugin/icon.png",
+  "network": {
+    "hosts": []
+  },
+  "types": "./types/index.d.ts"
+}

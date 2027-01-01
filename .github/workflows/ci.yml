@@ -1,7 +1,7 @@
 name: CI
 
 # Limited CI minutes; Windows minutes bill double:
-# - every non-draft PR update runs lint/build/pack on Linux (docs-only changes skip CI);
+# - every non-draft PR update runs lint/build/pack and plugin checks on Linux (docs-only changes skip CI);
 # - PR updates also run POSIX tests on Linux;
 # - the `run-ci-full` label, or Actions > CI > Run workflow with "full", adds the Windows test suite.
 on:
@@ -30,6 +30,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # plugin version check diffs against the PR base
       - uses: actions/setup-node@v7
         with:
           node-version-file: '.nvmrc'
@@ -39,6 +41,13 @@ jobs:
       - run: npm run format:check
       - run: npm run build
       - run: npm pack --dry-run
+      - name: Plugin checks
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -n "$BASE_SHA" ]]; then node scripts/check-plugin-versions.mjs --base "$BASE_SHA"; fi
+          npm run test:plugins
 
   posix-tests:
     if: github.event.action != 'labeled' || github.event.label.name == 'run-ci' || github.event.label.name == 'run-ci-full'

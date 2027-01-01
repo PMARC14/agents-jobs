@@ -1,0 +1,12 @@
+{
+  "name": "agents-jobs",
+  "owner": { "name": "pmarc14", "url": "https://github.com/PMARC14" },
+  "description": "Claude Code add-ons for the agents-jobs MCP server.",
+  "plugins": [
+    {
+      "name": "quota-band",
+      "source": "./plugins/quota-band",
+      "description": "Codex and agy quota plus active agents-jobs jobs in one line above the prompt; /quota-band hides or shows it"
+    }
+  ]
+}

@@ -23,6 +23,7 @@
 - [Agy approval hook](#agy-approval-hook)
 - [Claude connector](#claude-connector)
 - [Windows: Smart App Control](#windows-smart-app-control)
+- [Quota band plugin](#quota-band-plugin)
 - [Update a live installation](#update-a-live-installation)
 - [Smoke suite](#smoke-suite)
 - [Glossary](#glossary)
@@ -460,6 +461,10 @@ Smart App Control (SAC) and other application-control policies (WDAC, App Contro
 - **Cleanup limit.** Direct launches use the existing process-tree cleanup on cancellation. A finished job can leave processes running. Helper timeouts can terminate only the direct child. Server shutdown does not guarantee cleanup of descendants.
 - **Cached refusal.** The server skips the refused launcher for 24 hours or until its size or modification time changes. It keeps the refusal in memory and saves it beside the executable as `jobwrap-<hash>.blocked` when possible. The server checks the file on first use. `health.issues` reports a known refusal without starting a launcher check.
 - **Never delete an allowed launcher.** When SAC allows the current `jobwrap-<hash>.exe`, keep that file: a new compile is a new file and may be refused. Delete only launchers whose hash no longer matches the source (see [Development cleanup](development-cleanup.md#stale-launchers)). To recheck the current executable sooner, remove only its refusal marker and restart the server.
+
+## Quota band plugin
+
+The repository is also a Claude Code plugin marketplace (`.claude-plugin/marketplace.json`, name `agents-jobs`). Its one plugin, [`quota-band`](../plugins/quota-band/README.md), reads `cache/<connector>-usage.json`, `cache/<connector>-usage.failure.json` and `jobs/*/meta.json` under `AGENTS_JOBS_HOME`, and runs `node <entry> usage-refresh` for old snapshots. Changes to those files or to `usage-refresh` must keep the band working: run `npm run test:plugins`.
 
 ## Update a live installation
 

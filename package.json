@@ -13,6 +13,7 @@
     "dev": "npm run build && node dist/index.js",
     "test": "npm run build && node scripts/test-run.mjs --test-concurrency=4 \"dist/**/*.test.js\"",
     "smoke": "npm run build && node scripts/smoke.mjs",
+    "test:plugins": "node scripts/check-plugin-versions.mjs --no-diff && node --test scripts/check-plugin-versions.test.mjs && node scripts/run-quota-band-tests.mjs",
     "lint": "tsc --noEmit",
     "format": "prettier --write \"src/**/*.{ts,js,json,md}\" \"docs/**/*.{md,json}\" \"*.{md,json}\"",
     "format:check": "prettier --check \"src/**/*.{ts,js,json,md}\" \"docs/**/*.{md,json}\" \"*.{md,json}\"",
